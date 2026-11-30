@@ -22,6 +22,15 @@ SUITES = {
         'cloud_functions/tests/test_unit_dhcp_service.py',
     ),
     'solo': ('tools/functional_tests/test_solo_workout.py',),
+    'guacamole-tls': (
+        'cloud_functions/tests/test_guacamole_certificate_issuer.py',
+        'common/tests/test_guacamole_tls_startup.py',
+        'build_files/cloud_deployment/tests/test_shared_guacamole_tls_setup.py',
+        'build_files/cloud_deployment/tests/test_migrate_guacamole_tls.py',
+        'build_files/cloud_deployment/tests/test_clean_guacamole_image.py',
+        'build_files/cloud_deployment/tests/test_guacamole_image_setup.py',
+        'cloud_functions/tests/test_community_proxy_bootstrap.py',
+    ),
 }
 
 
@@ -29,7 +38,7 @@ def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(
         prog='python -m tools.functional_tests',
         description=(
-            'Validate community and solo lab lifecycles locally. These scenarios '
+            'Validate community and solo lab lifecycles and Guacamole TLS locally. These scenarios '
             'run application code with fake cloud services and Guacamole transport; '
             'they do not create resources or require GCP credentials.'
         ),
@@ -50,7 +59,7 @@ def main(argv: list[str] | None = None) -> int:
         *(path for name in names for path in SUITES[name]),
     ]))
     print('Offline functional tests: ' + ', '.join(names), flush=True)
-    print('Real lab lifecycle and Guacamole configuration; fake cloud and HTTP transport.', flush=True)
+    print('Real lab lifecycle, Guacamole configuration and TLS logic; fake cloud and HTTP transport.', flush=True)
     print('No GCP credentials, resources, deployment, or remote WireGuard peer are required.', flush=True)
     if args.list_scenarios:
         print('\n'.join(scenarios))

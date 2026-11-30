@@ -79,6 +79,6 @@ checks pass. You can also inspect and explicitly delete a retained test lab:
 For account setup, peer enrollment, individual commands, and additional
 troubleshooting, see [the operations guide](../../docs/operations/local-backend-debugging.md).
 
-For fast predeployment checks of community and solo orchestration without GCP
-credentials or resources, run `python -m tools.functional_tests`. See the
-[offline functional test guide](../functional_tests/README.md) for its scope.
+For fast predeployment checks of community and solo orchestration and Guacamole
+TLS without GCP credentials or resources, run `python -m tools.functional_tests`.
+See the [offline functional test guide](../functional_tests/README.md) for its scope.

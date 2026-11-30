@@ -1,3 +1,4 @@
+import base64
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -10,6 +11,7 @@ from cryptography.x509.oid import NameOID
 from google.api_core.exceptions import NotFound, PreconditionFailed
 
 from cloud_fn_utilities.periodic_maintenance import guacamole_certificate_issuer as issuer
+from common.services.guacamole_tls_startup import GUACAMOLE_TLS_AGENT
 
 
 DOMAIN = 'agoge-labs.example'
@@ -162,6 +164,54 @@ def test_unchanged_lineage_stays_unwritten_and_can_resume_publication(monkeypatc
 
     state.save.assert_not_called()
     assert publisher.publish.call_args.args[0] == bundle
+
+
+def test_renewed_certificate_can_be_consumed_by_guacamole_proxy(monkeypatch, tmp_path, config):
+    """Exercise renewal, version activation and the proxy's actual payload decoder."""
+    old, renewed = _issue(days=10), _issue()
+    state = Mock()
+    state.acquire.return_value = True
+    state.restore.return_value = 0
+    monkeypatch.setattr(issuer, 'ACME_ROOT', tmp_path / 'issuer')
+
+    def certbot(issuer_config, root):
+        lineage = root / 'config' / 'live' / issuer_config.domain
+        lineage.mkdir(parents=True)
+        (lineage / 'fullchain.pem').write_text(renewed.fullchain)
+        (lineage / 'privkey.pem').write_text(renewed.privkey)
+
+    monkeypatch.setattr(issuer, '_certbot', certbot)
+    secret = SimpleNamespace(etag='etag', version_aliases={'active': 3})
+    client = Mock()
+    client.get_secret.return_value = secret
+    client.access_secret_version.return_value = _version(config, 3, old)
+    client.add_secret_version.return_value = SimpleNamespace(name=f'{config.secret_path}/versions/4')
+
+    issuer._renew(config, state, issuer.CertificatePublisher(client, config))
+
+    request = client.add_secret_version.call_args.kwargs['request']
+    assert request['parent'] == config.secret_path
+    payload = request['payload']['data']
+    aliases = client.update_secret.call_args.kwargs['request']['secret']['version_aliases']
+    assert aliases == {'active': 4, 'previous': 3}
+    state.save.assert_called_once()
+    state.release.assert_called_once()
+
+    # The same payload that Secret Manager would return is read by the real
+    # embedded guest code. No credentials, network or VM are used.
+    agent = {'__name__': 'embedded_test'}
+    exec(compile(GUACAMOLE_TLS_AGENT, 'embedded-guacamole-tls.py', 'exec'), agent)
+    agent['request'] = transport = Mock(side_effect=[
+        {'access_token': 'test-token'},
+        {'payload': {'data': base64.b64encode(payload).decode('ascii')}},
+    ])
+    chain, key = agent['certificate_bundle']({'secret': config.secret_path, 'impersonate': None})
+    assert (chain, key) == (renewed.fullchain.encode('ascii'), renewed.privkey.encode('ascii'))
+    assert transport.call_args.args[0].endswith(config.secret_path + '/versions/active:access')
+    consumed = issuer.CertificateBundle(chain.decode('ascii'), key.decode('ascii'))
+    assert consumed.certificate(config.domain, datetime.now(UTC)) == renewed.certificate(
+        config.domain, datetime.now(UTC),
+    )
 
 
 def test_acme_archive_preserves_certbot_lineage_symlinks(tmp_path, config):

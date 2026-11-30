@@ -2,6 +2,7 @@ import base64
 import json
 from pathlib import Path
 import subprocess
+import sys
 from unittest.mock import Mock
 
 import pytest
@@ -56,6 +57,7 @@ def test_community_fetch_uses_its_identity_only_to_impersonate_the_reader(agent)
                       {'Authorization': 'Bearer reader-token'})
 
 
+@pytest.mark.skipif(sys.platform != 'linux', reason='Atomic certificate exchange uses Linux renameat2')
 @pytest.mark.parametrize('reload_succeeds', [True, False])
 def test_activate_validates_and_atomically_rolls_out_or_restores_certbot_pair(
     agent, tmp_path, reload_succeeds,
