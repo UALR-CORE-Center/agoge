@@ -10,7 +10,8 @@ from common.constants.states import UnitStates
 from common.exceptions import Conflict, NotFound, NotReady, Unauthorized
 from common.services.wireguard_endpoint import WireGuardEndpointRegistry
 from common.tests.test_wireguard_endpoint_registry import _FakeDatabase
-from core.digital_twin import DigitalTwinCreate, DigitalTwins
+from core import digital_twin as twin_core
+from core.digital_twin import DigitalTwinCreate, DigitalTwinHeadsetReport, DigitalTwins
 from dependencies import get_cloud_env, teacher_required
 from routers import digital_twin
 
@@ -149,6 +150,18 @@ def test_idempotent_session_uses_a_distinct_broker_identity_per_site(cluster):
     assert first.topic_root != second.topic_root
 
 
+def test_new_session_rejects_a_broker_configuration_changed_during_start(cluster):
+    cluster.service.settings = Mock()
+    cluster.service.settings.read.return_value = {'revision': 'new-settings'}
+    cluster.broker.settings_revision = 'old-settings'
+
+    with pytest.raises(Conflict, match='Digital twin settings changed'):
+        cluster.service.create(DigitalTwinCreate(name='Twin'), TEACHER)
+
+    assert cluster.service.list(TEACHER) == []
+    cluster.broker.provision.assert_not_called()
+
+
 def test_broker_url_change_leaves_session_pending_revocation(cluster):
     session = cluster.service.create(DigitalTwinCreate(name='Twin'), TEACHER)
     original_url = cluster.broker.broker_url
@@ -176,19 +189,141 @@ def test_expired_session_rejects_credentials_and_is_revoked_by_cleanup(cluster):
     cluster.broker.revoke.assert_called_once_with(session.id)
 
 
+def test_monitor_reports_connection_counts_and_only_persists_observed_telemetry_time(cluster):
+    session = cluster.service.create(DigitalTwinCreate(name='Twin'), TEACHER)
+    cluster.broker.connection_counts.return_value = (1, 2)
+    cluster.broker.sample_telemetry.return_value = True
+    with pytest.raises(Unauthorized):
+        cluster.service.monitor(session.id, OTHER_TEACHER)
+    cluster.broker.connection_counts.assert_not_called()
+    cluster.broker.sample_telemetry.assert_not_called()
+
+    active = cluster.service.monitor(session.id, TEACHER)
+    assert active.broker_status == 'reachable'
+    assert active.telemetry_status == 'available'
+    assert active.publisher_connected is True
+    assert active.headset_count == 2
+    assert active.last_published_at.timestamp() == cluster.now[0]
+    assert active.last_received_at is None
+    assert active.headsets == []
+    assert 'password' not in active.model_dump()
+
+    cluster.now[0] += 15
+    cluster.broker.connection_counts.side_effect = NotReady('Broker unavailable')
+    offline = cluster.service.monitor(session.id, TEACHER)
+    assert offline.broker_status == 'unavailable'
+    assert offline.telemetry_status == 'unavailable'
+    assert offline.publisher_connected is None
+    assert offline.headset_count is None
+    assert offline.last_published_at == active.last_published_at
+    cluster.broker.sample_telemetry.assert_called_once_with(session.id, session.topic_root)
+
+
+def test_monitor_upgrades_older_session_under_broker_operation_lease(cluster):
+    session = cluster.service.create(DigitalTwinCreate(name='Twin'), TEACHER)
+    record = cluster.db.collections[DbCollections.DIGITAL_TWIN_SESSION.value][session.id]
+    del record['observer_ready']
+    cluster.broker.connection_counts.return_value = (None, None)
+    cluster.broker.provision_observer.side_effect = NotReady('Broker unavailable')
+
+    failed = cluster.service.monitor(session.id, TEACHER)
+    assert failed.broker_status == 'reachable'
+    assert failed.telemetry_status == 'unavailable'
+    assert failed.headset_count is None
+    assert not record.get('observer_ready')
+    assert record['operation_token'] is None
+
+    cluster.broker.provision_observer.side_effect = None
+    cluster.broker.sample_telemetry.return_value = False
+    ready = cluster.service.monitor(session.id, TEACHER)
+    assert ready.telemetry_status == 'available'
+    assert ready.last_published_at is None
+    assert record['observer_ready'] is True
+    cluster.service.monitor(session.id, TEACHER)
+    assert cluster.broker.provision_observer.call_count == 2
+
+
+def test_headset_heartbeat_is_independent_of_actual_telemetry_receipt(cluster):
+    session = cluster.service.create(DigitalTwinCreate(
+        name='Twin', viewer_emails=['one@example.org', 'two@example.org'],
+    ), TEACHER)
+    cluster.broker.connection_counts.return_value = (1, 2)
+    cluster.broker.sample_telemetry.return_value = False
+    now = cluster.now[0]
+    device_id = 'e' * 32
+    credentials = cluster.service.join(session.connection_id, 'ONE@example.org', device_id)
+    other = cluster.service.join(session.connection_id, 'two@example.org', device_id)
+    assert other.client_id != credentials.client_id
+    assert credentials.session_id == session.id
+
+    def report(state):
+        cluster.service.report_headset(
+            session.id, 'one@example.org', DigitalTwinHeadsetReport(state=state, device_id=device_id),
+        )
+        monitor = cluster.service.monitor(session.id, TEACHER)
+        headset, = monitor.headsets
+        assert headset.client_id == credentials.client_id
+        assert monitor.last_received_at == headset.last_received_at
+        return headset
+
+    headset = report('connected')
+    assert headset.status == 'connected'
+    assert headset.last_received_at is None
+    assert report('received').last_received_at.timestamp() == now
+    cluster.now[0] += 1
+    assert report('received').last_received_at.timestamp() == now
+    cluster.now[0] += 15
+    headset = report('connected')
+    assert headset.status == 'receiving'
+    assert headset.last_received_at.timestamp() == now
+    assert headset.last_reported_at.timestamp() == now + 16
+    cluster.now[0] += 30
+    assert report('connected').status == 'connected'
+    cluster.now[0] += 46
+    assert cluster.service.monitor(session.id, TEACHER).headsets[0].status == 'quiet'
+    assert report('disconnected').status == 'disconnected'
+
+
+def test_headset_admission_limits_each_viewer_and_preserves_session_last_receipt(cluster, monkeypatch):
+    monkeypatch.setattr(twin_core, 'MAX_HEADSETS_PER_VIEWER', 1)
+    session = cluster.service.create(DigitalTwinCreate(
+        name='Twin', viewer_emails=['one@example.org', 'two@example.org'],
+    ), TEACHER)
+    cluster.broker.connection_counts.return_value = (0, 0)
+    cluster.broker.sample_telemetry.return_value = False
+    first = DigitalTwinHeadsetReport(device_id='a' * 32)
+    replacement = DigitalTwinHeadsetReport(device_id='b' * 32, state='connected')
+    cluster.service.report_headset(session.id, 'one@example.org', first)
+    cluster.service.report_headset(session.id, 'two@example.org', replacement)
+    with pytest.raises(Conflict):
+        cluster.service.report_headset(session.id, 'one@example.org', replacement)
+    with pytest.raises(NotFound):
+        cluster.service.report_headset('f' * 32, 'one@example.org', replacement)
+
+    monitor = cluster.service.monitor(session.id, TEACHER)
+    assert len(monitor.headsets) == 2
+    assert monitor.last_received_at.timestamp() == cluster.now[0]
+    cluster.now[0] += 46
+    cluster.service.report_headset(session.id, 'one@example.org', replacement)
+    updated = cluster.service.monitor(session.id, TEACHER)
+    assert len(updated.headsets) == 2
+    assert all(headset.last_received_at is None for headset in updated.headsets)
+    assert updated.last_received_at == monitor.last_received_at
+
+
 def test_api_credentials_are_instructor_or_verified_viewer_only(cluster, monkeypatch):
     app = FastAPI()
     app.include_router(digital_twin.digital_twin_router)
     app.dependency_overrides[get_cloud_env] = lambda: PROJECT
     client = TestClient(app)
-    monkeypatch.setattr(digital_twin, 'DigitalTwins', lambda env: cluster.service)
+    probe = Mock(return_value=cluster.service)
+    monkeypatch.setattr(digital_twin, 'DigitalTwins', probe)
 
     assert client.get('/digital-twins/').status_code in (401, 403)
     assert client.get('/digital-twins/config/').status_code in (401, 403)
 
     app.dependency_overrides[teacher_required] = lambda: TEACHER
-    probe = Mock(side_effect=NotReady('The broker is disabled'))
-    monkeypatch.setattr(digital_twin.DigitalTwinBroker, 'from_environment', probe)
+    probe.side_effect = NotReady('The broker is disabled')
     assert client.get('/digital-twins/config/').json()['data'] == {'enabled': False}
     probe.side_effect = None
     assert client.get('/digital-twins/config/').json()['data'] == {'enabled': True}
@@ -205,8 +340,16 @@ def test_api_credentials_are_instructor_or_verified_viewer_only(cluster, monkeyp
     }
 
     assert client.post(f"/digital-twins/{session['id']}/publisher/").status_code == 200
+    cluster.broker.connection_counts.return_value = (0, 0)
+    cluster.broker.sample_telemetry.return_value = False
+    monitor_url = f"/digital-twins/{session['id']}/monitor/"
+    own_monitor = client.get(monitor_url)
+    assert own_monitor.status_code == 200
+    assert own_monitor.headers['cache-control'] == 'no-store'
+    assert own_monitor.json()['data']['headset_count'] == 0
     app.dependency_overrides[teacher_required] = lambda: OTHER_TEACHER
     assert client.post(f"/digital-twins/{session['id']}/publisher/").status_code == 403
+    assert client.get(monitor_url).status_code == 403
 
     claims = {'email': 'viewer@example.org', 'email_verified': False}
     monkeypatch.setattr(digital_twin.auth, 'verify_id_token', lambda _token: claims)
@@ -218,8 +361,20 @@ def test_api_credentials_are_instructor_or_verified_viewer_only(cluster, monkeyp
     assert joined.status_code == 200
     assert joined.headers['cache-control'] == 'no-store'
     assert joined.json()['data']['username'].endswith('-subscriber')
+    assert 'client_id' not in joined.json()['data']
+    device_id = 'e' * 32
+    headset_credentials = client.post(
+        '/digital-twins/join/', headers=credentials, json={**join_data, 'device_id': device_id},
+    ).json()['data']
+    assert headset_credentials['session_id'] == session['id']
+    assert headset_credentials['client_id'].startswith('agoge-vr-')
+    receipt_url = f"/digital-twins/{session['id']}/receipt/"
+    receipt = client.post(receipt_url, headers=credentials, json={'device_id': device_id})
+    assert receipt.status_code == 200
+    assert receipt.json()['data'] == {'reported': True}
     claims['email'] = OTHER_TEACHER.email
     assert client.post('/digital-twins/join/', headers=credentials, json=join_data).status_code == 404
+    assert client.post(receipt_url, headers=credentials, json={'device_id': device_id}).status_code == 404
 
     monkeypatch.setenv('AGOGE_MQTT_CLEANUP_TOKEN', 'test-cleanup-token')
     assert client.post('/digital-twins/cleanup/').status_code == 401

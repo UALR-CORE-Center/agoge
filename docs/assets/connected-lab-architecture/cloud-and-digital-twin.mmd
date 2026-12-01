@@ -1,0 +1,8 @@
+flowchart LR
+    Local["Equipment or simulator"]
+    Local <-->|"Private WireGuard tunnel"| Cloud["Agoge cloud workloads"]
+    Local -->|"Publishes telemetry over TLS"| Broker["Shared MQTT broker"]
+    Broker -->|"Session telemetry"| VR["Authorized VR headsets"]
+    classDef telemetry fill:#e5f4ee,stroke:#287466,color:#10243b
+    class Broker,VR telemetry
+    linkStyle 1,2 stroke:#287466

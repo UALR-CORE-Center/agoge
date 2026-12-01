@@ -19,6 +19,7 @@ from common.services.lab_connection_number import (
 )
 from common.utilities.gcp.cloud_logger import LoggerNames
 from core.digital_twin_broker import DigitalTwinBroker
+from core.mqtt_project_settings import MqttProjectSettings
 from core.unit_access import UnitAccess
 
 
@@ -26,6 +27,10 @@ SESSION_ID_PATTERN = r'^[a-f0-9]{32}$'
 BROKER_OPERATION_SECONDS = 180
 NUMBER_SCAN_SIZE = 50
 CLEANUP_BATCH_SIZE = 20
+HEADSET_REPORT_INTERVAL_SECONDS = 10
+HEADSET_REPORT_FRESHNESS_SECONDS = 45
+MAX_MONITORED_HEADSETS = 128
+MAX_HEADSETS_PER_VIEWER = 8
 SESSION_STATES = Literal['provisioning', 'active', 'ending']
 MQTT_ROLE = Literal['publisher', 'subscriber']
 UNAVAILABLE_UNIT_STATES = {
@@ -50,6 +55,13 @@ class DigitalTwinCreate(BaseModel):
 class DigitalTwinJoin(BaseModel):
     model_config = ConfigDict(extra='forbid')
     connection_id: str = Field(pattern=LAB_CONNECTION_NUMBER_PATTERN)
+    device_id: str | None = Field(default=None, pattern=SESSION_ID_PATTERN)
+
+
+class DigitalTwinHeadsetReport(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    device_id: str = Field(pattern=SESSION_ID_PATTERN)
+    state: Literal['connected', 'received', 'disconnected'] = 'received'
 
 
 class DigitalTwinSession(BaseModel):
@@ -72,6 +84,29 @@ class DigitalTwinCredentials(BaseModel):
     expires_at: datetime
 
 
+class DigitalTwinViewerCredentials(DigitalTwinCredentials):
+    session_id: str | None = None
+    client_id: str | None = None
+
+
+class DigitalTwinHeadsetStatus(BaseModel):
+    client_id: str
+    status: Literal['connected', 'disconnected', 'receiving', 'quiet']
+    last_reported_at: datetime
+    last_received_at: datetime | None
+
+
+class DigitalTwinMonitor(BaseModel):
+    broker_status: Literal['reachable', 'unavailable']
+    telemetry_status: Literal['available', 'unavailable']
+    checked_at: datetime
+    publisher_connected: bool | None
+    headset_count: int | None
+    last_published_at: datetime | None
+    last_received_at: datetime | None
+    headsets: list[DigitalTwinHeadsetStatus]
+
+
 class DigitalTwins:
     """Manage MQTT sessions separately from the WireGuard and cloud-build lifecycles."""
 
@@ -79,7 +114,6 @@ class DigitalTwins:
         self.project = env_dict.get('project', '')
         if not isinstance(self.project, str) or not re.fullmatch(r'[a-z][a-z0-9-]{4,28}[a-z0-9]', self.project):
             raise NotReady('Digital twin requires a configured GCP project')
-        self.broker = broker if broker is not None else DigitalTwinBroker.from_environment()
         if db is None:
             from common.document_database.factory import DocumentDatabaseFactory
             db = DocumentDatabaseFactory.create_db_object(
@@ -87,6 +121,8 @@ class DigitalTwins:
                 database_name=DATABASE_NAME, log_name=LoggerNames.API,
             )
         self.db = db
+        self.settings = MqttProjectSettings(self.project, db) if broker is None else None
+        self.broker = broker if broker is not None else DigitalTwinBroker.from_project(self.settings)
         self.clock = clock
         self.numbers = LabConnectionNumberPool(self.db.db)
 
@@ -115,6 +151,8 @@ class DigitalTwins:
         now = self.clock()
 
         def reserve(transaction, scan_limit):
+            if self.settings and self.settings.read(transaction).get('revision') != self.broker.settings_revision:
+                raise Conflict('Digital twin settings changed. Start the session again.')
             existing = self._read(session, transaction)
             if existing:
                 self._require_owner(existing, requester)
@@ -187,15 +225,166 @@ class DigitalTwins:
         self._require_owner(record, requester)
         return self._credentials(record, 'publisher')
 
-    def join(self, connection_id, email):
+    def join(self, connection_id, email, device_id=None):
         alias = self._read(self.numbers.twin_claim(connection_id))
         if not alias:
             raise NotFound('Digital twin session is unavailable')
         record = self._session(alias['session_id'])
-        if email.lower() not in {record.get('owner_email'), *record.get('viewer_emails', [])}:
-            # A numerically guessed ID must not disclose whether another session exists.
-            raise NotFound('Digital twin session is unavailable')
-        return self._credentials(record, 'subscriber')
+        self._require_viewer(record, email)
+        credentials = self._credentials(record, 'subscriber')
+        if device_id is None:
+            return credentials
+        return DigitalTwinViewerCredentials(
+            **credentials.model_dump(),
+            session_id=record['id'],
+            client_id=self._headset_client_id(record['id'], email, device_id),
+        )
+
+    def report_headset(self, session_id, email, data: DigitalTwinHeadsetReport):
+        session = self._session_document(session_id)
+        client_id = self._headset_client_id(session_id, email, data.device_id)
+        viewer_key = hashlib.sha256(f'{session_id}:{email.lower()}'.encode()).hexdigest()
+
+        def report(transaction):
+            record = self._read(session, transaction)
+            self._require_viewer(record, email)
+            now = self.clock()
+            self._require_active(record, now, transaction)
+            self._require_matching_broker(record)
+            reports = dict(record.get('headset_reports', {}))
+            previous = reports.get(client_id, {})
+            if not previous:
+                self._admit_headset(reports, viewer_key, now)
+
+            connected = data.state != 'disconnected'
+            last_received = previous.get('received_at')
+            if data.state == 'received' and (
+                last_received is None or now - last_received >= HEADSET_REPORT_INTERVAL_SECONDS
+            ):
+                last_received = now
+            if (
+                connected == previous.get('connected') and last_received == previous.get('received_at')
+                and now - previous['reported_at'] < HEADSET_REPORT_INTERVAL_SECONDS
+            ):
+                return
+            reports[client_id] = {
+                'connected': connected, 'reported_at': now, 'received_at': last_received,
+                'viewer_key': viewer_key,
+            }
+            updates = {'headset_reports': reports}
+            if last_received is not None and last_received > record.get('headsets_received_at', 0):
+                updates['headsets_received_at'] = last_received
+            transaction.set(session, updates, merge=list(updates))
+
+        self.db.transaction(report)
+        return {'reported': True}
+
+    @staticmethod
+    def _admit_headset(reports, viewer_key, now):
+        viewer_reports = [client_id for client_id, entry in reports.items() if entry.get('viewer_key') == viewer_key]
+        if len(viewer_reports) >= MAX_HEADSETS_PER_VIEWER:
+            candidates = viewer_reports
+        elif len(reports) >= MAX_MONITORED_HEADSETS:
+            candidates = reports
+        else:
+            return
+        # Keep the session document bounded while letting viewers replace old devices.
+        oldest = min(candidates, key=lambda key: (reports[key]['connected'], reports[key]['reported_at']))
+        entry = reports[oldest]
+        if entry['connected'] and entry['reported_at'] > now - HEADSET_REPORT_FRESHNESS_SECONDS:
+            raise Conflict('The headset reporting limit was reached for this session')
+        del reports[oldest]
+
+    def monitor(self, session_id, requester):
+        record = self._session(session_id)
+        self._require_owner(record, requester)
+        self._require_active(record, self.clock())
+        self._require_matching_broker(record)
+        broker_status = 'reachable'
+        telemetry_status = 'unavailable'
+        publisher_count = headset_count = None
+        try:
+            publisher_count, headset_count = self.broker.connection_counts(session_id)
+        except NotReady:
+            broker_status = 'unavailable'
+        else:
+            try:
+                if not record.get('observer_ready'):
+                    self._prepare_observer(session_id, requester)
+                observed = self.broker.sample_telemetry(session_id, record['topic_root'])
+            except (Conflict, NotReady):
+                pass
+            else:
+                telemetry_status = 'available'
+                if observed:
+                    self._note_observation(session_id)
+
+        record = self._session(session_id)
+        now = self.clock()
+        self._require_active(record, now)
+        reports = record.get('headset_reports', {})
+        headsets = [
+            self._headset_status(client_id, entry, now)
+            for client_id, entry in sorted(reports.items())
+        ]
+        return DigitalTwinMonitor(
+            broker_status=broker_status, telemetry_status=telemetry_status,
+            checked_at=datetime.fromtimestamp(now, timezone.utc),
+            publisher_connected=bool(publisher_count) if publisher_count is not None else None,
+            headset_count=headset_count,
+            last_published_at=self._monitor_timestamp(record.get('telemetry_observed_at')),
+            last_received_at=self._monitor_timestamp(record.get('headsets_received_at')),
+            headsets=headsets,
+        )
+
+    def _prepare_observer(self, session_id, requester):
+        token, record = self._start_operation(session_id, requester, ending=False, prepare_observer=True)
+        if token is None:
+            return
+        try:
+            self._require_matching_broker(record)
+            self.broker.provision_observer(session_id)
+        except Exception:
+            self._finish_operation(session_id, token, complete=False, ending=False)
+            raise
+        self._finish_operation(session_id, token, complete=True, ending=False)
+
+    def _note_observation(self, session_id):
+        session = self._session_document(session_id)
+        observed_at = self.clock()
+
+        def note(transaction):
+            record = self._read(session, transaction)
+            self._require_active(record, observed_at, transaction)
+            if observed_at > record.get('telemetry_observed_at', 0):
+                transaction.set(session, {'telemetry_observed_at': observed_at}, merge=True)
+
+        self.db.transaction(note)
+
+    @classmethod
+    def _headset_status(cls, client_id, entry, now):
+        reported, received = entry['reported_at'], entry['received_at']
+        stale_before = now - HEADSET_REPORT_FRESHNESS_SECONDS
+        if not entry['connected']:
+            status = 'disconnected'
+        elif reported < stale_before:
+            status = 'quiet'
+        elif received is not None and received >= stale_before:
+            status = 'receiving'
+        else:
+            status = 'connected'
+        return DigitalTwinHeadsetStatus(
+            client_id=client_id, status=status, last_reported_at=datetime.fromtimestamp(reported, timezone.utc),
+            last_received_at=cls._monitor_timestamp(received),
+        )
+
+    @staticmethod
+    def _headset_client_id(session_id, email, device_id):
+        return 'agoge-vr-' + hashlib.sha256(f'{session_id}:{email.lower()}:{device_id}'.encode()).hexdigest()[:24]
+
+    @staticmethod
+    def _monitor_timestamp(value):
+        return datetime.fromtimestamp(value, timezone.utc) if value is not None else None
 
     def cleanup(self):
         records = self.db.query(DbCollections.DIGITAL_TWIN_SESSION, filters=[('open', DbOperators.EQUAL, True)])
@@ -255,7 +444,7 @@ class DigitalTwins:
         endpoint = self._read(self._document(DbCollections.WIREGUARD_ENDPOINT, record['connection_id']), transaction)
         return self._live_endpoint(endpoint, unit_id)
 
-    def _start_operation(self, session_id, requester, *, ending):
+    def _start_operation(self, session_id, requester, *, ending, prepare_observer=False):
         session = self._session_document(session_id)
         token = uuid4().hex
 
@@ -274,7 +463,7 @@ class DigitalTwins:
             if not ending:
                 if not self._usable(record, now, transaction):
                     raise Conflict('The digital twin session has ended or expired')
-                if record['status'] == 'active':
+                if record['status'] == 'active' and (not prepare_observer or record.get('observer_ready')):
                     return None, record
             updates = {'operation_token': token, 'operation_until': now + BROKER_OPERATION_SECONDS}
             if ending:
@@ -307,6 +496,7 @@ class DigitalTwins:
                 return tombstone
             if complete:
                 updates['status'] = 'active' if self._usable(record, self.clock(), transaction) else 'ending'
+                updates['observer_ready'] = True
             transaction.set(session, updates, merge=True)
             return {**record, **updates}
 
@@ -323,8 +513,7 @@ class DigitalTwins:
         )
 
     def _credentials(self, record, role: MQTT_ROLE):
-        if record['status'] != 'active' or not self._usable(record, self.clock()):
-            raise NotFound('Digital twin session is unavailable')
+        self._require_active(record, self.clock())
         self._require_matching_broker(record)
         credential = self.broker.credentials(record['id'], role)
         return DigitalTwinCredentials(
@@ -334,6 +523,16 @@ class DigitalTwins:
             password=credential.password,
             expires_at=datetime.fromtimestamp(record['expires_at'], timezone.utc),
         )
+
+    def _require_active(self, record, now, transaction=None):
+        if not record or record['status'] != 'active' or not self._usable(record, now, transaction):
+            raise NotFound('Digital twin session is unavailable')
+
+    @staticmethod
+    def _require_viewer(record, email):
+        # A numerically guessed ID must not disclose whether another session exists.
+        if email.lower() not in {record.get('owner_email'), *record.get('viewer_emails', [])}:
+            raise NotFound('Digital twin session is unavailable')
 
     def _require_matching_broker(self, record):
         if record['broker_url'] != self.broker.broker_url:

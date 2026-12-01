@@ -3,11 +3,11 @@ import {cleanup, fireEvent, render, screen, waitFor, within} from "@testing-libr
 import {MemoryRouter} from "react-router-dom";
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {URL_TEACHER_CONNECTED_LABS} from "../../../router/urls";
-import {DigitalTwinSession} from "../../../services/DigitalTwin/digital-twin.service";
+import {DigitalTwinConnectionStatus, DigitalTwinSession} from "../../../services/DigitalTwin/digital-twin.service";
 import ConnectedLabs from "./ConnectedLabs";
 
 const {service, copy} = vi.hoisted(() => ({
-    service: {list: vi.fn(), create: vi.fn(), end: vi.fn(), publisher: vi.fn(), retry: vi.fn()},
+    service: {list: vi.fn(), create: vi.fn(), end: vi.fn(), publisher: vi.fn(), retry: vi.fn(), monitor: vi.fn()},
     copy: vi.fn(),
 }));
 vi.mock("../../../services/DigitalTwin/digital-twin.service", () => ({digitalTwinService: service}));
@@ -84,5 +84,48 @@ describe("instructor digital twin sessions", () => {
         fireEvent.click(screen.getByRole("button", {name: "End session"}));
         await waitFor(() => expect(screen.queryByText(session.connection_id)).toBeNull());
         expect(service.end).toHaveBeenCalledWith(session.id);
+    });
+
+    it("checks broker connections on request and displays headset receipts independently of the connection count", async () => {
+        const cloudSession = {...session, unit_id: "cloud-01"};
+        const receipt = new Date(Date.now() - 5000).toISOString();
+        const monitorStatus: DigitalTwinConnectionStatus = {
+            broker_status: "reachable", telemetry_status: "available", checked_at: new Date().toISOString(),
+            publisher_connected: true, headset_count: 2, last_published_at: receipt, last_received_at: receipt,
+            headsets: [{client_id: "headset-01", status: "receiving", last_reported_at: new Date().toISOString(), last_received_at: receipt}],
+        };
+        service.list.mockResolvedValue({enabled: true, sessions: [cloudSession]});
+        service.monitor.mockResolvedValueOnce(monitorStatus).mockRejectedValueOnce(new Error("Broker check failed"));
+        renderPage("?unit=cloud-01");
+
+        const openMonitor = await screen.findByRole("button", {name: "Monitor connections"});
+        expect(service.monitor).not.toHaveBeenCalled();
+        fireEvent.click(openMonitor);
+        const monitor = within(screen.getByRole("region", {name: "Connection monitor"}));
+        await monitor.findByText("Connected");
+        expect(service.monitor).toHaveBeenCalledWith(cloudSession.id);
+        expect(monitor.getByText("Connected headsets").nextElementSibling?.textContent).toBe("2");
+        const receiptRow = within(monitor.getByRole("row", {name: /headset-01/}));
+        expect(receiptRow.getByText("Recent receipt")).toBeTruthy();
+        expect(receiptRow.getByText(new Date(receipt).toLocaleString())).toBeTruthy();
+
+        fireEvent.click(monitor.getByRole("button", {name: "Refresh monitor"}));
+        expect((await monitor.findByRole("alert")).textContent).toContain("Showing the last successful check.");
+        fireEvent.click(screen.getByRole("button", {name: "Hide connection monitor"}));
+        expect(screen.queryByRole("region", {name: "Connection monitor"})).toBeNull();
+    });
+
+    it("shows a count as unavailable when the broker cannot report its connections", async () => {
+        service.list.mockResolvedValue({enabled: true, sessions: [session]});
+        service.monitor.mockResolvedValue({
+            broker_status: "unavailable", telemetry_status: "unavailable", checked_at: new Date().toISOString(),
+            publisher_connected: null, headset_count: null, last_published_at: null, last_received_at: null, headsets: [],
+        } satisfies DigitalTwinConnectionStatus);
+        renderPage();
+        fireEvent.click(await screen.findByRole("button", {name: "Monitor connections"}));
+
+        const countLabel = await screen.findByText("Connected headsets");
+        expect(countLabel.nextElementSibling?.textContent).toBe("Unavailable");
+        expect(screen.getByText("Lab publisher").nextElementSibling?.textContent).toBe("Unknown");
     });
 });

@@ -1,4 +1,4 @@
-import {Add, ContentCopy, Refresh, SettingsInputAntenna} from "@mui/icons-material";
+import {Add, ContentCopy, MonitorHeartOutlined, Refresh, SettingsInputAntenna} from "@mui/icons-material";
 import {LoadingButton} from "@mui/lab";
 import {
     Alert, Box, Button, Chip, CircularProgress, Container, Dialog, DialogActions, DialogContent,
@@ -11,10 +11,11 @@ import {URL_TEACHER_CONNECTED_LABS, URL_TEACHER_UNIT} from "../../../router/urls
 import {
     DigitalTwinRequest, DigitalTwinSession, digitalTwinService, PublisherSettings,
 } from "../../../services/DigitalTwin/digital-twin.service";
+import DigitalTwinMonitor from "./DigitalTwinMonitor";
 import StartDigitalTwinDialog from "./StartDigitalTwinDialog";
 
 const statusLabels: Record<DigitalTwinSession["status"], string> = {
-    active: "Ready for telemetry",
+    active: "Session active",
     provisioning: "Preparing connection",
     ending: "Ending session",
 };
@@ -38,6 +39,7 @@ export default function ConnectedLabs() {
     const [starting, setStarting] = useState(Boolean(digitalTwinName));
     const [launchName, setLaunchName] = useState(digitalTwinName);
     const [busyId, setBusyId] = useState<string | null>(null);
+    const [monitorSessionId, setMonitorSessionId] = useState<string | null>(null);
     const [endSession, setEndSession] = useState<DigitalTwinSession | null>(null);
     const [publisher, setPublisher] = useState<PublisherSettings | null>(null);
 
@@ -140,6 +142,8 @@ export default function ConnectedLabs() {
                 {visibleSessions.map(session => {
                     const expired = Date.parse(session.expires_at) <= Date.now();
                     const available = enabled && session.status === "active" && !expired;
+                    const monitorOpen = available && monitorSessionId === session.id;
+                    const monitorId = `connection-monitor-${session.id}`;
                     return (
                         <Paper key={session.id} variant="outlined" component="section" aria-label={session.name} sx={{p: 2}}>
                             <Stack spacing={1.25}>
@@ -170,6 +174,13 @@ export default function ConnectedLabs() {
                                 )}
                                 <Stack direction={{xs: "column", sm: "row"}} alignItems={{sm: "center"}} spacing={1}>
                                     {available && (
+                                        <Button variant="outlined" startIcon={<MonitorHeartOutlined />}
+                                            aria-expanded={monitorOpen} aria-controls={monitorOpen ? monitorId : undefined}
+                                            onClick={() => setMonitorSessionId(monitorOpen ? null : session.id)}>
+                                            {monitorOpen ? "Hide connection monitor" : "Monitor connections"}
+                                        </Button>
+                                    )}
+                                    {available && (
                                         <Button variant="outlined" startIcon={<SettingsInputAntenna />} disabled={busyId !== null}
                                             onClick={() => void handleAction(session, "publisher")}>Configure publisher</Button>
                                     )}
@@ -181,6 +192,7 @@ export default function ConnectedLabs() {
                                         {session.status === "ending" ? "Retry ending" : "End digital twin"}
                                     </Button>
                                 </Stack>
+                                {monitorOpen && <DigitalTwinMonitor key={session.id} id={monitorId} sessionId={session.id} />}
                             </Stack>
                         </Paper>
                     );

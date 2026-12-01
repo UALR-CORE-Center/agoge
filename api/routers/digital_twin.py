@@ -11,11 +11,13 @@ from core.digital_twin import (
     SESSION_ID_PATTERN,
     DigitalTwinCreate,
     DigitalTwinCredentials,
+    DigitalTwinHeadsetReport,
     DigitalTwinJoin,
+    DigitalTwinMonitor,
     DigitalTwinSession,
+    DigitalTwinViewerCredentials,
     DigitalTwins,
 )
-from core.digital_twin_broker import DigitalTwinBroker
 from dependencies import get_cloud_env, security, teacher_required
 
 
@@ -59,10 +61,10 @@ def _cleanup_authorized(credentials: HTTPAuthorizationCredentials | None = Secur
 
 
 @digital_twin_router.get('/config/', dependencies=[Depends(teacher_required)])
-def digital_twin_config(response: Response):
+def digital_twin_config(response: Response, env_dict: dict = Depends(get_cloud_env)):
     def configuration():
         try:
-            DigitalTwinBroker.from_environment()
+            DigitalTwins(env_dict)
         except NotReady:
             return {'enabled': False}
         return {'enabled': True}
@@ -90,12 +92,14 @@ def create_digital_twin(
     return _request(response, lambda: DigitalTwins(env_dict).create(data, requester))
 
 
-@digital_twin_router.post('/join/', response_model=AgogeResponse[DigitalTwinCredentials])
+@digital_twin_router.post(
+    '/join/', response_model=AgogeResponse[DigitalTwinViewerCredentials], response_model_exclude_none=True,
+)
 def join_digital_twin(
     data: DigitalTwinJoin, response: Response,
     env_dict: dict = Depends(get_cloud_env), email: str = Depends(_viewer_email),
 ):
-    return _request(response, lambda: DigitalTwins(env_dict).join(data.connection_id, email))
+    return _request(response, lambda: DigitalTwins(env_dict).join(data.connection_id, email, data.device_id))
 
 
 @digital_twin_router.post('/cleanup/', dependencies=[Depends(_cleanup_authorized)])
@@ -123,6 +127,22 @@ def digital_twin_publisher(
     env_dict: dict = Depends(get_cloud_env), requester=Depends(teacher_required),
 ):
     return _request(response, lambda: DigitalTwins(env_dict).publisher(session_id, requester))
+
+
+@digital_twin_router.get('/{session_id}/monitor/', response_model=AgogeResponse[DigitalTwinMonitor])
+def monitor_digital_twin(
+    response: Response, session_id: str = Path(pattern=SESSION_ID_PATTERN),
+    env_dict: dict = Depends(get_cloud_env), requester=Depends(teacher_required),
+):
+    return _request(response, lambda: DigitalTwins(env_dict).monitor(session_id, requester))
+
+
+@digital_twin_router.post('/{session_id}/receipt/')
+def report_digital_twin_headset(
+    data: DigitalTwinHeadsetReport, response: Response, session_id: str = Path(pattern=SESSION_ID_PATTERN),
+    env_dict: dict = Depends(get_cloud_env), email: str = Depends(_viewer_email),
+):
+    return _request(response, lambda: DigitalTwins(env_dict).report_headset(session_id, email, data))
 
 
 @digital_twin_router.delete('/{session_id}/')

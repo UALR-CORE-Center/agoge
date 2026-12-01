@@ -23,7 +23,9 @@ A Cloud Connection extends a cloud lab to its assigned external environment.
 WireGuard carries traffic between the cloud gateway and the enrolled remote peer.
 Learners access their own cloud workstations through the normal Agoge interface.
 
-![Agoge assigns a private WireGuard tunnel to the lab. Learners reach the assigned equipment through their cloud workstation.](../assets/connected-lab-architecture/cloud-connection.png)
+[![Learners reach the lab from a cloud workstation through the cloud gateway and lab WireGuard peer.](../assets/connected-lab-architecture/cloud-connection.png)](../assets/connected-lab-architecture/cloud-connection.png)
+
+[Mermaid source for the Cloud Connection diagram](../assets/connected-lab-architecture/cloud-connection.mmd)
 
 See the [managed WireGuard guide](wireguard-provisioning.md) for registration,
 gateway provisioning, and readiness checks.
@@ -37,13 +39,15 @@ its telemetry. The Digital Twin Only session uses zero per-lab cloud VMs,
 WireGuard gateways, and Guacamole proxies. The Agoge application and shared
 broker serve all sessions.
 
-![The instructor shares the session ID with students. The equipment publishes telemetry through the shared MQTT broker and authorized headsets receive it.](../assets/connected-lab-architecture/digital-twin-only.png)
+[![Agoge provisions MQTT access. The instructor shares the Lab Connection ID and authorized headsets subscribe to the lab publisher’s telemetry.](../assets/connected-lab-architecture/digital-twin-only.png)](../assets/connected-lab-architecture/digital-twin-only.png)
+
+[Mermaid source for the Digital Twin Only diagram](../assets/connected-lab-architecture/digital-twin-only.mmd)
 
 Agoge displays the Digital Twin Only **Lab Connection ID** only on the
 instructor page. The instructor shares that ID with students to enter in their
 headset. A compatible headset client joins through the configured Agoge site
-using an approved viewer account. The ID identifies the session. The publisher can send telemetry
-for the session and the authorized headset has read-only access.
+using an approved viewer account. The publisher can send telemetry for the
+session and authorized headsets can subscribe to it.
 
 ## Connected cloud lab with digital twin
 
@@ -52,13 +56,58 @@ WireGuard connection to the cloud and publishes telemetry through MQTT. The
 two capabilities share the same **Lab Connection ID**. Each keeps its own
 authorization and connectivity state.
 
-![One Lab Connection ID identifies a session with two paths. WireGuard connects the equipment to cloud workloads, and MQTT delivers telemetry to authorized headsets.](../assets/connected-lab-architecture/cloud-and-digital-twin.png)
+[![The lab uses a private WireGuard path to cloud workloads and an MQTT path through the broker to authorized headsets.](../assets/connected-lab-architecture/cloud-and-digital-twin.png)](../assets/connected-lab-architecture/cloud-and-digital-twin.png)
 
-For example, a Fischertechnik lab can stream equipment state to headsets during
-a VR activity. A space lab can connect an on-premises flight controller and
-NOS3 simulation environment to its cloud-hosted COSMOS ground station while
-streaming telemetry to headsets for visualization. Each headset uses the
-digital twin's read-only telemetry connection.
+[Mermaid source for the combined lab diagram](../assets/connected-lab-architecture/cloud-and-digital-twin.mmd)
+
+### fischertechnik lab
+
+The two diagrams below summarize the current and proposed site wiring from the
+student lab diagrams. The device models, subnets, and VLANs describe this lab.
+
+#### Documented current state
+
+The PLC, SIMATIC HMI, and TXT 4.0 share an isolated factory LAN. The Raspberry
+Pi gateway connects to the campus-side NETGEAR switch through its single
+Ethernet port. The gateway can establish a WireGuard tunnel while the factory
+LAN remains isolated, leaving its PLC and telemetry unreachable from the Pi.
+
+[![The factory LAN contains the PLC, HMI, and TXT 4.0. The Raspberry Pi is on the separate campus-connected LAN with a tunnel to Agoge.](../assets/connected-lab-architecture/fischertechnik-current.png)](../assets/connected-lab-architecture/fischertechnik-current.png)
+
+[Mermaid source for the fischertechnik current state diagram](../assets/connected-lab-architecture/fischertechnik-current.mmd)
+
+#### Proposed site network
+
+The RUTM10 takes the campus uplink and terminates WireGuard at the site firewall.
+The TSW212 switch connects the PLC, HMI, and Pi on the OT VLAN. The TXT 4.0
+joins that VLAN over Wi-Fi. The IT workstation sits on its own VLAN. The Pi can
+reach the PLC over OPC UA and the TXT 4.0 over local MQTT. For the Agoge twin,
+the Pi or a lab gateway can forward selected state to the shared Agoge broker
+over TLS. The optional fischertechnik Cloud bridge has its own destination.
+
+[![The RUTM10 separates the target OT and IT VLANs, connects to the campus uplink, and runs the WireGuard tunnel to Agoge.](../assets/connected-lab-architecture/fischertechnik-proposed.png)](../assets/connected-lab-architecture/fischertechnik-proposed.png)
+
+[Mermaid source for the fischertechnik proposed network diagram](../assets/connected-lab-architecture/fischertechnik-proposed.mmd)
+
+### Proposed space lab
+
+The flight controller and NOS3 simulation run on premises. WireGuard carries
+traffic between the site and a cloud-hosted COSMOS ground station. A local
+publisher sends selected telemetry to the shared Agoge broker for headset
+visualization.
+
+[![The on-premises flight controller and NOS3 connect to cloud COSMOS through WireGuard and publish telemetry to VR headsets through MQTT.](../assets/connected-lab-architecture/space-lab-proposed.png)](../assets/connected-lab-architecture/space-lab-proposed.png)
+
+[Mermaid source for the proposed space lab diagram](../assets/connected-lab-architecture/space-lab-proposed.mmd)
+
+## Connection monitoring
+
+The instructor can check the broker's current publisher and headset counts in
+**Connected Labs**. When Agoge sees fresh traffic on the session topic, the
+monitor reports the most recent observation. Compatible headset clients can
+also report when they received live telemetry, giving the instructor a
+per-device receipt time. The monitor retains connection metadata and timestamps
+only.
 
 ## IDs, topics, and broker setup
 

@@ -1,0 +1,9 @@
+flowchart LR
+    Local["On-premises flight controller and NOS3"]
+    Local <-->|"Private WireGuard tunnel"| Ground["Cloud COSMOS ground station"]
+    Local -->|"Selected telemetry"| Publisher["On-site MQTT publisher"]
+    Publisher -->|"MQTT over TLS"| Broker["Shared MQTT broker"]
+    Broker -->|"Session telemetry"| VR["Authorized VR headsets"]
+    classDef telemetry fill:#e5f4ee,stroke:#287466,color:#10243b
+    class Publisher,Broker,VR telemetry
+    linkStyle 1,2,3 stroke:#287466

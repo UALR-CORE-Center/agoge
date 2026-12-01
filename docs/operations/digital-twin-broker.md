@@ -17,6 +17,8 @@ every Agoge site on that broker. See the
    permissions.
 2. Enable the Mosquitto Dynamic Security plugin and initialize a writable,
    persistent configuration file with an administrative account for Agoge.
+   Use Mosquitto 2.1 or newer for live publisher and headset counts in the
+   instructor monitor.
    You can initialize it with
    `mosquitto_ctrl dynsec init /var/lib/mosquitto/agoge-dynsec.json agoge-admin`.
    Point `plugin_opt_config_file` at the initialized file and give Mosquitto
@@ -41,7 +43,33 @@ telemetry broker. If the broker requires retained snapshots, have MQTT v5
 publishers set a short Message
 Expiry Interval. See the [Mosquitto configuration reference](https://mosquitto.org/man/mosquitto-conf-5.html).
 
-## Configure the Agoge API on Cloud Run
+## Configure Digital Twin in Project Settings
+
+Open **Admin → Project Settings → Digital Twin → Edit** for the Agoge site.
+Enter the broker URL, optional headset WebSocket URL, and broker management
+username and password. Generate a random **Session credential key** of at
+least 32 bytes once for the site, for example with `openssl rand -hex 32`.
+Keep this key stable while sessions are open. Password and key fields show
+whether a value is configured. Leave a field blank while editing to keep its
+current value.
+
+Before the first save of a password or key through the UI, enable Secret
+Manager in the site project and create a secret named `agoge-mqtt-credentials`.
+Grant the site's `agoge-api` Cloud Run runtime service account Secret Accessor
+and Secret Version Adder on that secret. Agoge writes a secret version and
+stores the version reference alongside the project's settings. See [Secret
+Manager access control](https://cloud.google.com/secret-manager/docs/access-control).
+
+UI-configured broker hostnames must match the site's shared DNS suffix or a
+hostname allowed by the deployment. Set `AGOGE_MQTT_ALLOWED_HOSTS` on the API
+to a comma-separated list of approved broker hostnames outside that suffix.
+End and clean up open Digital Twin sessions before changing the connection
+settings or rotating credentials.
+
+### Deployment-managed settings
+
+Agoge supports deployment environment values for settings that have yet to be
+saved for the site. The cleanup token is managed by the deployment.
 
 | Setting | Value |
 | --- | --- |
@@ -89,8 +117,57 @@ See [Cloud Scheduler HTTP targets](https://cloud.google.com/scheduler/docs/creat
    the returned receive-only credentials. Leave Mosquitto’s
    `use_username_as_clientid` setting disabled to preserve the unique headset IDs.
 
-To verify the connections, start a short Digital Twin Only session with one
-approved viewer. Publish a test telemetry frame, confirm that two headset
-connections with distinct MQTT client IDs can receive it, then end the session
-and check that the broker disconnects both headset clients and rejects
-reconnect attempts with the old credentials.
+## Monitor a session
+
+In **Teachers → Connected Labs**, open **Monitor connections** on an active
+session. The panel refreshes while it is open and the tab is visible. It shows
+broker reachability, the publisher connection, the broker's subscriber count,
+the most recent live telemetry observed during a check, and headset reports.
+The short MQTT check samples new messages on the session's topic and stores
+the time of the latest observation. Messages sent between checks may be missed.
+A check records timestamps and connection status without saving telemetry
+payloads. Earlier Mosquitto versions can still support telemetry sampling, with
+broker-side connection counts marked unavailable.
+
+### Headset reporting
+
+To show its own activity in the monitor, the headset generates a random
+32-character lowercase hexadecimal `device_id` once per installation and
+includes it in the join request. The response adds `session_id` and `client_id`.
+Use the returned `client_id` for MQTT. After a successful subscription, send
+this HTTPS request with the approved viewer's current Firebase ID token.
+
+```http
+POST /digital-twins/<session_id>/receipt/
+Authorization: Bearer <Firebase ID token>
+Content-Type: application/json
+
+{"device_id":"<same device_id used to join>","state":"connected"}
+```
+
+- Report `connected` after the broker acknowledges the subscription and as a
+  heartbeat while the headset is idle.
+- Report `received` when the client receives a new live telemetry message.
+  Exclude retained snapshots and send the report in place of the next
+  heartbeat. Batch reports at about one every 15 seconds during normal use.
+- Report `disconnected` on graceful exit. The monitor marks missing reports as
+  stale. The broker's aggregate connection count is independent of these reports.
+
+### Verify with two viewers
+
+Start a short Digital Twin Only session with an approved viewer and connect
+the lab publisher. With the monitor open, run two headsets or two instances of
+the test viewer from the repository root. Each run registers a distinct test
+device and prompts for an approved viewer's Firebase ID token.
+Use the site's API base URL, including its site path.
+
+```sh
+python -m tools.functional_tests.digital_twin_headset \
+  --api-url https://<site-api-base-url> --connection-id <lab-connection-id>
+```
+
+Check that the publisher shows as connected, the headset count is two, and
+live test telemetry updates the observation and both receipt times. Disconnect
+one viewer and refresh to see the headset count drop. End the session and
+verify the broker disconnects the remaining clients and rejects reconnect
+attempts with the old credentials.

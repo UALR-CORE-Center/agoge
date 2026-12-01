@@ -1,0 +1,12 @@
+flowchart TD
+    Campus["Campus network"] ---|"WAN uplink"| Router["RUTM10 firewall and WireGuard peer"]
+    Router <-->|"Private tunnel"| Cloud["Agoge WireGuard gateway"]
+    Router ---|"IT VLAN 30, 192.168.2.0/24"| Admin["Admin workstation"]
+    Router ---|"OT VLAN 10 trunk, 192.168.0.0/24"| Switch["TSW212 OT switch"]
+    Router ---|"OT Wi-Fi"| TXT["TXT 4.0 local MQTT broker"]
+    Switch --- Equipment["Siemens PLC and SIMATIC HMI"]
+    Switch --- Pi["Raspberry Pi gateway"]
+    classDef ot fill:#e5f4ee,stroke:#287466,color:#10243b
+    classDef it fill:#fcf4e7,stroke:#9b703e,color:#10243b
+    class Switch,TXT,Equipment,Pi ot
+    class Admin it

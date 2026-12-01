@@ -1,6 +1,5 @@
 import {
     URL_ADMIN_API_PROJECT_BASE,
-    URL_ADMIN_MANAGE_PROJECT,
     URL_UNIT_API_ITEM,
     URL_WORKOUT_API_ITEM
 } from "../../router/urls";
@@ -11,6 +10,7 @@ import {transformToUnit} from "../../utilities/transformers/unit.transform";
 import {transformToWorkout, transformToWorkoutList} from "../../utilities/transformers/workout.transform";
 import {Workout} from "../Workout/workout.model";
 import {apiService} from "../api-request.service";
+import {ProjectSettingsUpdate} from "./projectSettings.model";
 
 const build_in_place = async(buildId: string) => {
     /*Todo: Figure out what endpoint/data desired*/
@@ -48,6 +48,10 @@ const get_project_settings = async () => {
     );
 }
 
+const update_project_settings = async (settings: ProjectSettingsUpdate) => {
+    await apiService.patch(URL_ADMIN_API_PROJECT_BASE, settings, true);
+}
+
 export const adminService = {
     patch,
     build_in_place,
@@ -55,4 +59,5 @@ export const adminService = {
     delete_workout,
     restore_workout,
     get_project_settings,
+    update_project_settings,
 }

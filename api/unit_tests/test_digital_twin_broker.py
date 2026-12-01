@@ -1,3 +1,6 @@
+from types import SimpleNamespace
+from unittest.mock import Mock
+
 import pytest
 
 from common.exceptions import NotReady
@@ -48,6 +51,9 @@ def test_provision_retries_use_same_accounts_and_limit_each_role(broker, monkeyp
         {"acltype": "publishClientReceive", "topic": f"{TOPIC}/#", "allow": True},
     ]
     assert first[1]["password"] != first[3]["password"]
+    assert first[4]["username"].endswith("-observer")
+    assert first[4]["roles"] == [{"rolename": first[3]["username"]}]
+    assert first[4]["password"] != first[3]["password"]
 
 
 def test_broker_rejects_permissive_defaults(broker, monkeypatch):
@@ -82,4 +88,44 @@ def test_revoke_removes_clients_and_roles_even_on_retry(broker, monkeypatch):
 
     monkeypatch.setattr(broker, "_exchange", exchange)
     broker.revoke(SESSION)
-    assert commands == ["deleteClient", "deleteClient", "deleteRole", "deleteRole"]
+    assert commands == ["deleteClient", "deleteClient", "deleteClient", "deleteRole", "deleteRole"]
+
+
+def test_connection_counts_use_sockets_and_keep_older_broker_count_unknown(broker, monkeypatch):
+    def exchange(controls, _expected):
+        assert [control["command"] for control in controls] == ["getClient", "getClient"]
+        assert [control["username"].rsplit("-", 1)[1] for control in controls] == ["publisher", "subscriber"]
+        return [
+            {"data": {"client": {"username": controls[0]["username"]}}},
+            {"data": {"client": {"connections": [{"address": "192.0.2.1"}] * 2}}},
+        ]
+
+    monkeypatch.setattr(broker, "_exchange", exchange)
+    assert broker.connection_counts(SESSION) == (None, 2)
+
+
+def test_sample_ignores_retained_and_unrelated_messages(broker, monkeypatch):
+    client = Mock()
+    broker_client = Mock(return_value=client)
+    monkeypatch.setattr(broker, "_mqtt_client", broker_client)
+    client.subscribe.return_value = (0, 1)
+    ok = SimpleNamespace(is_failure=False)
+    events = iter([
+        lambda: client.on_connect(client, None, None, ok, None),
+        lambda: client.on_subscribe(client, None, 1, [ok], None),
+        lambda: client.on_message(client, None, SimpleNamespace(topic=TOPIC + "/state", retain=True)),
+        lambda: client.on_message(client, None, SimpleNamespace(topic=TOPIC + "-other/state", retain=False)),
+        lambda: client.on_message(client, None, SimpleNamespace(topic=TOPIC + "/state", retain=False)),
+    ])
+
+    def loop(**_kwargs):
+        next(events)()
+        return 0
+
+    client.loop.side_effect = loop
+    assert broker.sample_telemetry(SESSION, TOPIC) is True
+    assert client.loop.call_count == 5
+    assert broker_client.call_args.args[0].endswith("-observer")
+    assert client.subscribe.call_args.args == (TOPIC + "/#",)
+    assert client.subscribe.call_args.kwargs["options"].retainHandling == 2
+    client.disconnect.assert_called_once()
