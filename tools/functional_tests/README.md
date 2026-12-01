@@ -178,6 +178,21 @@ the retained test resources. Ordinary lab provisioning can also create
 its uniquely named DNS records in the project's configured shared DNS
 project. A hard process termination can interrupt cleanup.
 
+### Full live test logs
+
+Every live invocation automatically writes its combined terminal output
+(stdout and stderr, including worker and subprocess diagnostic messages) to a
+uniquely named private temporary log file. The path is printed before the run
+starts and again when it finishes. The output continues streaming to the
+terminal as before; the file is retained on success, failure, or interruption.
+Use the printed path with `less` or `tail -f` to inspect the complete log without
+depending on terminal scrollback. Logs can contain project and lab details;
+review them before sharing. Offline tests and `--list` do not create logs.
+
+Local builds may wait up to 600 seconds for an accepted Compute create operation
+instead of the deployed worker's 150-second limit. The same operation is awaited;
+the runner does not submit a duplicate VM creation or bypass a provider error.
+
 The three live suites are invoked separately; `--suite all` is offline only.
 The legacy interactive `tools.debug_lab` CLI is still pinned to its original
 test project. Live functional build mode validates the explicitly selected

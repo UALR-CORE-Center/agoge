@@ -26,6 +26,10 @@ _PENDING_CREATES = 'pending_compute_creates'
 # The deployed Pub/Sub function has a 540-second timeout. A worker that
 # stopped before recording an operation cannot issue a request after this.
 _SUBMISSION_WINDOW_SECONDS = 600
+# Local debug executes synchronously without a deployed function deadline.
+# Give accepted creates longer to finish, without changing the production poll.
+_CREATE_WAIT_SECONDS = 150
+_LOCAL_CREATE_WAIT_SECONDS = 600
 
 
 def server_owner(db, server_id):
@@ -55,6 +59,7 @@ class BuildExecution:
     unit_id: str
     attempt_id: str | None
     server_id: str | None = None
+    local_debug: bool = False
 
     def _check(self, owner, unit, server=None):
         if (
@@ -201,7 +206,7 @@ def _change_pending_create(db, collection, target_id, key, token, *, operation_i
     db.transaction(change)
 
 
-def _wait_for_create(client, pending, *, seconds=150):
+def _wait_for_create(client, pending, *, seconds=_CREATE_WAIT_SECONDS):
     """Return whether the accepted operation ended, or raise its terminal error."""
     return client.wait_for_operation(
         pending['operation_id'],
@@ -262,7 +267,11 @@ def _tracked_compute_create(execution, client, resource_name, operation_type, se
         change(operation_id=operation.name)
 
     try:
-        finished = _wait_for_create(client, pending)
+        # This is the same accepted, durably tracked operation. A longer wait
+        # in a trusted local worker neither resubmits the create nor changes
+        # the deployed function's wait budget.
+        wait_seconds = _LOCAL_CREATE_WAIT_SECONDS if execution.local_debug else _CREATE_WAIT_SECONDS
+        finished = _wait_for_create(client, pending, seconds=wait_seconds)
     except ComputeQuotaFailure as error:
         error.add_context(resource=resource_name, resource_type=client.resource_type.name)
         if error.action != 'wait':

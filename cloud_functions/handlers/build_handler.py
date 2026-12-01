@@ -148,7 +148,8 @@ class BuildHandler:
             workout = self.db.get(collection, build_id) or {}
             unit_id = workout.get('parent_id') or build_id
         attempt_id = self.event_attributes.get(self.event_attr_keys.BUILD_ATTEMPT_ID)
-        return BuildExecution(self.db, collection, build_id, unit_id, attempt_id, server_id), stage
+        return BuildExecution(self.db, collection, build_id, unit_id, attempt_id, server_id,
+                              local_debug=self.debug_mode), stage
 
     @staticmethod
     def _failure_stage(error, stage):

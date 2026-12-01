@@ -11,6 +11,8 @@ COMMON_SCENARIOS = (
     'common/tests/test_api_readiness.py',
     'build_files/cloud_deployment/tests/test_deployment_command_output.py',
     'tools/functional_tests/test_live_runner.py',
+    'tools/functional_tests/test_live_log.py',
+    'cloud_functions/tests/test_lab_build_incident_workers.py',
     'tools/functional_tests/test_live_lab_lifecycle.py',
 )
 SUITES = {
@@ -84,14 +86,19 @@ def main(argv: list[str] | None = None) -> int:
             cli.error('--profile is only supported for live solo/community builds')
         if args.suite in ('community', 'solo') and args.profile is None:
             cli.error('Live solo/community builds require an explicit --profile')
-        add_source_paths()
-        if args.suite == 'guacamole-tls':
-            from .live_guacamole_tls import run
+        from .live_log import capture_live
 
-            return run(args.project, verbose=args.verbose)
-        from .live_lab_lifecycle import run
+        def run_live():
+            add_source_paths()
+            if args.suite == 'guacamole-tls':
+                from .live_guacamole_tls import run
 
-        return run(args.suite, args.project, args.profile, verbose=args.verbose)
+                return run(args.project, verbose=args.verbose)
+            from .live_lab_lifecycle import run
+
+            return run(args.suite, args.project, args.profile, verbose=args.verbose)
+
+        return capture_live(run_live)
     if args.project is not None or args.profile is not None:
         cli.error('--project and --profile require --live')
 

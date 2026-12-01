@@ -8,6 +8,20 @@ import pytest
 
 from tools import functional_tests
 from tools.functional_tests import __main__ as runner
+from tools.functional_tests import live_log
+
+
+@pytest.fixture(autouse=True)
+def capture_calls(monkeypatch):
+    # Native file-descriptor capture is exercised in its own subprocess tests.
+    calls = []
+
+    def capture(run):
+        calls.append('capture')
+        return run()
+
+    monkeypatch.setattr(live_log, 'capture_live', capture)
+    return calls
 
 
 @pytest.fixture
@@ -29,7 +43,7 @@ def live_calls(monkeypatch):
 
 
 @pytest.mark.parametrize('verbose', [False, True])
-def test_live_tls_dispatch_requires_an_explicit_selected_project(live_calls, monkeypatch, verbose):
+def test_live_tls_dispatch_requires_an_explicit_selected_project(live_calls, monkeypatch, verbose, capture_calls):
     def unexpected_pytest(*args, **kwargs):
         pytest.fail('Live runner should not start the offline pytest scenarios')
 
@@ -40,6 +54,7 @@ def test_live_tls_dispatch_requires_an_explicit_selected_project(live_calls, mon
 
     assert runner.main(args) == 7
     assert live_calls == [('example-dev-123456', verbose)]
+    assert capture_calls == ['capture']
 
 
 @pytest.mark.parametrize('args', [
@@ -63,7 +78,7 @@ def test_invalid_live_options_fail_before_dispatch(args, live_calls, monkeypatch
     assert not live_calls
 
 
-def test_default_remains_the_offline_community_solo_and_tls_suites(live_calls, monkeypatch, capsys):
+def test_default_remains_the_offline_community_solo_and_tls_suites(live_calls, monkeypatch, capsys, capture_calls):
     pytest_calls = []
 
     def run_pytest(args):
@@ -75,6 +90,7 @@ def test_default_remains_the_offline_community_solo_and_tls_suites(live_calls, m
     assert runner.main([]) == 0
     assert not live_calls
     assert len(pytest_calls) == 1
+    assert not capture_calls
     selected = [arg for arg in pytest_calls[0] if arg.endswith('.py')]
     assert len(selected) == len(set(selected))
     for name in ('test_community_shared_proxy.py', 'test_solo_workout.py',
@@ -83,7 +99,7 @@ def test_default_remains_the_offline_community_solo_and_tls_suites(live_calls, m
     assert 'Offline functional tests: community, solo, guacamole-tls' in capsys.readouterr().out
 
 
-def test_offline_list_does_not_dispatch_live_or_pytest(live_calls, monkeypatch, capsys):
+def test_offline_list_does_not_dispatch_live_or_pytest(live_calls, monkeypatch, capsys, capture_calls):
     def unexpected_pytest(*args, **kwargs):
         pytest.fail('Listing scenarios should not start pytest')
 
@@ -91,13 +107,14 @@ def test_offline_list_does_not_dispatch_live_or_pytest(live_calls, monkeypatch, 
 
     assert runner.main(['--suite', 'guacamole-tls', '--list']) == 0
     assert not live_calls
+    assert not capture_calls
     output = capsys.readouterr().out
     assert 'cloud_functions/tests/test_guacamole_certificate_issuer.py' in output
     assert 'tools/functional_tests/test_solo_workout.py' not in output
 
 
 @pytest.mark.parametrize('suite', ['community', 'solo'])
-def test_live_build_suite_requires_profile_and_dispatches_selected_project(suite, monkeypatch, tmp_path):
+def test_live_build_suite_requires_profile_and_dispatches_selected_project(suite, monkeypatch, tmp_path, capture_calls):
     calls = []
     fake_module = ModuleType('tools.functional_tests.live_lab_lifecycle')
     fake_module.run = lambda suite, project, profile_path, verbose=False: calls.append(
@@ -111,6 +128,7 @@ def test_live_build_suite_requires_profile_and_dispatches_selected_project(suite
     assert runner.main(['--live', '--suite', suite, '--project', project,
                         '--profile', str(profile), '--verbose']) == 4
     assert calls == [(suite, project, profile, True)]
+    assert capture_calls == ['capture']
 
 
 @pytest.mark.parametrize('args', [
