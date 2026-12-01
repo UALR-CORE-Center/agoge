@@ -9,7 +9,7 @@ import pytest
 from common.constants.database import DbCollections
 from common.constants.pub_sub import PubSub
 from common.constants.states import ServerStates, UnitStates, WorkoutStates
-from tools.functional_tests.live_solo_lifecycle import run_solo
+from tools.functional_tests.live_solo_lifecycle import run_solo, _catalog_snapshot, SoloLifecycleError
 
 UNIT, WORKOUT = 'abcdefghij', 'klmnopqrst'
 INSTRUCTOR = 'teacher@example.test'
@@ -129,3 +129,101 @@ def test_failed_cleanup_is_failure_not_success(boundary):
     backend.delete_labs.side_effect = RuntimeError('simulated cleanup failure')
     assert run_solo(backend, profile) == 1
     backend.delete_labs.assert_called_once_with(INSTRUCTOR, [UNIT], execute=True)
+
+
+def standard_rules(catalog):
+    """The generated ordinary Solo rules from FirewallRulesValidator."""
+    catalog['networks'][0]['subnets'] = [{'name': 'default', 'ip_subnet': '10.1.1.0/24'}]
+    local = {'name': 'allow-all-local', 'network': 'external', 'target_tags': [], 'source_tags': [],
+             'protocol': None, 'ports': ['tcp/any', 'udp/any', 'icmp/any'], 'ip_ranges': ['10.1.1.0/24'],
+             'priority': 999, 'direction': 'INGRESS', 'action': None}
+    catalog['firewall_rules'] = [local,
+        {**local, 'name': 'allow-internal-egress', 'direction': 'EGRESS'},
+        {'name': 'allow-student-entry', 'network': 'external', 'target_tags': ['student-entry'],
+         'protocol': None, 'ports': ['tcp/80,443,8443,4822'], 'ip_ranges': ['0.0.0.0/0'],
+         'priority': 1000, 'direction': None, 'action': None, 'source_tags': []},
+    ]
+    return catalog
+
+
+def test_standard_generated_firewall_rules_are_accepted_and_proxy_ports_narrowed(boundary, capsys):
+    backend, profile, catalog, _, _ = boundary
+    standard_rules(catalog)
+    catalog['servers'][0]['tags'] = ['student-entry', 'ordinary']
+    original = deepcopy(catalog)
+    snapshot = _catalog_snapshot(backend, profile.template, catalog)
+    # Pass the single wrapper-provided snapshot rather than loading it again.
+    backend.db.get.assert_not_called()
+    assert snapshot['firewall_rules'][:2] == original['firewall_rules'][:2]
+    assert snapshot['firewall_rules'][2] == {**original['firewall_rules'][2], 'ports': ['tcp/443']}
+    assert snapshot['servers'][0]['tags'] == ['ordinary']
+    assert catalog == original
+    assert 'catalog template is unchanged' in capsys.readouterr().out
+
+
+def test_profile_supplied_snapshot_is_used_for_whole_lifecycle(boundary):
+    backend, profile, catalog, _, _ = boundary
+    profile.catalog_override = standard_rules(deepcopy(catalog))
+    profile.catalog_override['firewall_rules'][2]['ip_ranges'] = ['203.0.113.10/32']
+    assert run_solo(backend, profile) == 0
+    used = backend.unit_class.return_value.build.call_args.kwargs['catalog_override']
+    assert used['firewall_rules'][2]['ip_ranges'] == ['203.0.113.10/32']
+    assert used['firewall_rules'][2]['ports'] == ['tcp/443']
+    assert profile.catalog_override['firewall_rules'][2]['ports'] == ['tcp/80,443,8443,4822']
+    assert all(call.kwargs.get('collection_name') != DbCollections.CATALOG for call in backend.db.get.call_args_list)
+
+
+@pytest.mark.parametrize('rule_index,change', [
+    (0, {'ip_ranges': ['0.0.0.0/0']}),
+    (0, {'ip_ranges': ['10.0.0.0/8']}),
+    (0, {'direction': 'EGRESS'}),
+    (0, {'action': 'deny'}),
+    (0, {'network': 'foreign-network'}),
+    (2, {'target_tags': []}),
+    (2, {'target_tags': ['student-entry', 'ordinary']}),
+    (2, {'ports': ['tcp/22,443']}),
+    (2, {'ports': ['tcp/any']}),
+    (2, {'ports': ['udp/443']}),
+    (2, {'name': 'custom-public-service'}),
+    (2, {'ip_ranges': []}),
+    (2, {'source_tags': ['some-other-source']}),
+])
+def test_custom_or_unbounded_firewall_is_refused_before_build(boundary, rule_index, change):
+    backend, profile, catalog, _, _ = boundary
+    standard_rules(catalog)['firewall_rules'][rule_index].update(change)
+    assert run_solo(backend, profile) == 1
+    backend.unit_class.assert_not_called()
+    backend.delete_labs.assert_not_called()
+
+
+def test_non_private_network_is_refused(boundary):
+    backend, profile, catalog, _, _ = boundary
+    standard_rules(catalog)
+    catalog['networks'][0]['subnets'][0]['ip_subnet'] = '8.8.8.0/24'
+    for rule in catalog['firewall_rules'][:2]:
+        rule['ip_ranges'] = ['8.8.8.0/24']
+    with pytest.raises(SoloLifecycleError, match='private IPv4 subnet'):
+        _catalog_snapshot(backend, profile.template, catalog)
+
+
+def test_actual_catalog_firewall_validator_defaults_are_accepted(boundary):
+    from api.utilities.infrastructure_as_code.object_validators.firewall_rules import FirewallRulesValidator
+    from common.models.agoge import FirewallRuleModel
+
+    backend, profile, catalog, _, _ = boundary
+    catalog['networks'] = [
+        {'name': 'external', 'subnets': [{'name': 'default', 'ip_subnet': '10.1.1.0/24'}]},
+        {'name': 'private', 'subnets': [{'name': 'default', 'ip_subnet': '10.1.2.0/24'}]},
+    ]
+    generated = FirewallRulesValidator(catalog).load()
+    generated['firewall_rules'] = [FirewallRuleModel.model_validate(rule).model_dump()
+                                   for rule in generated['firewall_rules']]
+    original = deepcopy(generated)
+    accepted = _catalog_snapshot(backend, profile.template, generated)
+    assert generated == original
+    assert len(accepted['firewall_rules']) == 5
+    assert len({rule['name'] for rule in accepted['firewall_rules']}) == 5
+    assert next(rule for rule in accepted['firewall_rules'] if rule['name'] == 'allow-student-entry')['ports'] == ['tcp/443']
+    assert [rule['ip_ranges'] for rule in accepted['firewall_rules'][:4]] == [
+        ['10.1.1.0/24'], ['10.1.1.0/24'], ['10.1.2.0/24'], ['10.1.2.0/24'],
+    ]

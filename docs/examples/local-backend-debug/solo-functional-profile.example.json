@@ -1,6 +1,6 @@
 {
   "project": "test-dev-787001",
-  "template": "REPLACE_WITH_SMALL_SOLO_CATALOG_ID",
+  "template": "REPLACE_WITH_EXACT_SOLO_LAB_NAME_OR_ID",
   "instructor": "pdhuff@ualr.edu",
   "count": 1,
   "expires_hours": 2,

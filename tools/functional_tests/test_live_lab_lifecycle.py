@@ -7,6 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from common.constants.database import DbCollections, DbOperators
 from tools.functional_tests import live_lab_lifecycle as live
 
 
@@ -31,6 +32,7 @@ def backend(monkeypatch):
     backend.db.get.return_value = {'unit_type': 'community', 'servers': [
         {'wireguard_gateway': True, 'community_server': True}, {'name': 'student'},
     ]}
+    backend.db.query.return_value = []
     backend.run_lab.return_value = {'outcome': 'deleted', 'exit_code': 0,
                                     'completed_steps': live.COMMUNITY_STEPS.copy(), 'unit_id': UNIT_ID}
     backend.delete_labs.return_value = {'deleted': 1, 'failed': 0}
@@ -44,6 +46,7 @@ def backend(monkeypatch):
     {'student_emails': ['same@example.test', 'SAME@example.test']},
     {'student_emails': ['one@example.test']}, {'remote_peer_id': ''},
     {'duration_hours': 0}, {'expires_hours': False}, {'wireguard_api_url': 'https://example.test'},
+    {'template': 'name\nnew line'},
 ])
 def test_profile_refusal_never_loads_cloud(tmp_path, backend, updates):
     _, load = backend
@@ -66,6 +69,7 @@ def test_community_dispatch_and_project_pin(tmp_path, backend):
     assert profile.catalog_override['servers'] is not service.db.get.return_value['servers']
     assert service.run_lab.call_args.kwargs['read_input'] is live._auto_yes
     service.delete_labs.assert_not_called()
+    service.db.query.assert_not_called()
 
 
 @pytest.mark.parametrize('outcome,steps', [
@@ -111,6 +115,63 @@ def test_catalog_type_and_gateway_validation_precede_build(tmp_path, backend, re
     service.delete_labs.assert_not_called()
 
 
+def test_exact_document_id_wins_even_if_another_catalog_has_that_display_name(tmp_path, backend):
+    service, _ = backend
+    service.db.query.return_value = [{'id': 'another-id', 'summary': {'name': 'test-lab'}}]
+    assert live.run('community', PROJECT, make_profile(tmp_path)) == 0
+    assert service.run_lab.call_args.args[0].template == 'test-lab'
+    service.db.query.assert_not_called()
+
+
+@pytest.mark.parametrize('name', ['My Test Lab', 'Linux / Desktop'])
+def test_exact_display_name_resolves_snapshot_without_querying_other_catalogs(tmp_path, backend, capsys, name):
+    service, _ = backend
+    catalog = {**service.db.get.return_value, 'id': 'resolved-doc',
+               'summary': {'name': name}, 'unrelated': 'not printed'}
+    service.db.get.return_value = None
+    service.db.query.return_value = [catalog]
+    assert live.run('community', PROJECT, make_profile(tmp_path, template=name)) == 0
+    if '/' in name:
+        service.db.get.assert_not_called()
+    else:
+        service.db.get.assert_called_once_with(collection_name=DbCollections.CATALOG, doc_id=name)
+    service.db.query.assert_called_once_with(collection_name=DbCollections.CATALOG,
+                                           filters=[('summary.name', DbOperators.EQUAL, name)], limit=2)
+    profile = service.run_lab.call_args.args[0]
+    assert profile.template == 'resolved-doc'
+    assert profile.catalog_override == catalog and profile.catalog_override is not catalog
+    output = capsys.readouterr().out
+    assert 'Resolved catalog template ID: resolved-doc' in output
+    assert 'not printed' not in output
+
+
+def test_ambiguous_display_name_across_unit_types_refuses_build(tmp_path, backend, capsys):
+    service, _ = backend
+    service.db.get.return_value = None
+    service.db.query.return_value = [
+        {'id': 'first', 'summary': {'name': 'Duplicate'}, 'unit_type': 'community'},
+        {'id': 'second', 'summary': {'name': 'Duplicate'}, 'unit_type': 'solo'},
+    ]
+    assert live.run('community', PROJECT, make_profile(tmp_path, template='Duplicate')) == 2
+    assert 'Multiple catalog templates' in capsys.readouterr().err
+    service.run_lab.assert_not_called()
+    service.delete_labs.assert_not_called()
+
+
+@pytest.mark.parametrize('records', [
+    [], [{'summary': {'name': 'Exact'}}],
+    [{'id': 'not/a/doc-id', 'summary': {'name': 'Exact'}}],
+    [{'id': 'doc-id', 'summary': {'name': 'exact'}}],
+])
+def test_missing_or_malformed_display_name_match_refuses_build(tmp_path, backend, records):
+    service, _ = backend
+    service.db.get.return_value = None
+    service.db.query.return_value = records
+    assert live.run('community', PROJECT, make_profile(tmp_path, template='Exact')) == 2
+    service.run_lab.assert_not_called()
+    service.delete_labs.assert_not_called()
+
+
 def test_prompt_approval_excludes_recent_cleanup():
     for prompt in ('Join student 1 (student@example.test) to lab abcdefghij? [Y/n/q]: ',
                    'Start student 2 workout? [Y/n/q]: ', 'Stop student 1 workout? [Y/n/q]: ',
@@ -132,5 +193,23 @@ def test_solo_uses_single_capacity_and_synthetic_student(tmp_path, backend, monk
     assert selected_backend is service
     assert profile.count == 1 and profile.command == 'solo-lifecycle'
     assert profile.student_email.endswith('@example.test')
+    assert profile.catalog_override == service.db.get.return_value
+    assert profile.catalog_override is not service.db.get.return_value
     assert live.load_profile('solo', PROJECT, path).student_email != profile.student_email
     service.run_lab.assert_not_called()
+
+
+def test_solo_display_name_passes_resolved_snapshot(tmp_path, backend, monkeypatch):
+    service, _ = backend
+    catalog = {'id': 'solo-doc', 'unit_type': 'solo', 'summary': {'name': 'A Solo Lab'}}
+    service.db.get.return_value = None
+    service.db.query.return_value = [catalog]
+    module = ModuleType('tools.functional_tests.live_solo_lifecycle')
+    module.run_solo = Mock(return_value=0)
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    path = make_profile(tmp_path, suite='solo', template='A Solo Lab')
+    assert live.run('solo', PROJECT, path) == 0
+    _, profile = module.run_solo.call_args.args
+    assert profile.template == 'solo-doc'
+    assert profile.catalog_override == catalog and profile.catalog_override is not catalog
+    service.db.get.assert_called_once_with(collection_name=DbCollections.CATALOG, doc_id='A Solo Lab')

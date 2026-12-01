@@ -1,6 +1,7 @@
 """Project-scoped live Solo infrastructure lifecycle (no guest exercises)."""
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
+from ipaddress import ip_network
 import re
 import sys
 from time import monotonic
@@ -23,8 +24,101 @@ def _require(condition, message):
         raise SoloLifecycleError(message)
 
 
-def _catalog_snapshot(backend, template):
-    catalog = backend.db.get(collection_name=DbCollections.CATALOG, doc_id=template)
+_PRIVATE_NETWORKS = tuple(ip_network(cidr) for cidr in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'))
+_RULE_FIELDS = {'name', 'network', 'target_tags', 'source_tags', 'protocol', 'ports', 'ip_ranges',
+                'direction', 'action', 'priority'}
+
+
+def _ordinary_firewall_rules(spec, server):
+    """Keep standard isolated-VPC rules and narrow proxy entry to HTTPS.
+
+    FirewallRulesValidator normally puts these three rules in every catalog lab.
+    Match their effective settings, not simply their names. Never allow custom
+    public services or reinterpret a deny rule as an allow rule.
+    """
+    rules = spec.get('firewall_rules') or []
+    if not rules:
+        return
+    _require(isinstance(rules, list), 'Invalid catalog firewall rules.')
+    network_map = {}
+    try:
+        for network in spec['networks']:
+            name = network['name']
+            subnets = network['subnets']
+            _require(name not in network_map and bool(subnets), 'Invalid or duplicate firewall network.')
+            cidr = ip_network(subnets[0]['ip_subnet'], strict=True)
+            _require(cidr.version == 4 and any(cidr.subnet_of(private) for private in _PRIVATE_NETWORKS),
+                     'Standard lab firewall rules require a private IPv4 subnet.')
+            network_map[name] = cidr
+    except (ValueError, KeyError, TypeError, IndexError) as error:
+        raise SoloLifecycleError('Use valid private lab network/subnet configuration.') from error
+
+    normalized = []
+    seen = set()
+    resource_names = set()
+    narrowed_proxy = False
+    for rule in rules:
+        _require(isinstance(rule, dict) and not (set(rule) - _RULE_FIELDS), 'Unexpected catalog firewall fields.')
+        name = rule.get('name')
+        network = rule.get('network')
+        direction = rule.get('direction') or 'INGRESS'
+        _require((name, network) not in seen and network in network_map and rule.get('action') in (None, 'allow')
+                 and not rule.get('source_tags') and rule.get('priority') in (None, 999, 1000),
+                 'Only ordinary isolated lab firewall rules are accepted.')
+        tags = rule.get('target_tags') or []
+        ports = rule.get('ports') or []
+        ranges = rule.get('ip_ranges') or []
+        _require(isinstance(tags, list) and isinstance(ports, list) and isinstance(ranges, list),
+                 'Invalid catalog firewall rule settings.')
+        try:
+            cidrs = [ip_network(cidr, strict=True) for cidr in ranges]
+        except (ValueError, TypeError) as error:
+            raise SoloLifecycleError('Invalid firewall source or destination range.') from error
+        if name in ('allow-all-local', 'allow-internal-egress'):
+            expected_direction = 'EGRESS' if name == 'allow-internal-egress' else 'INGRESS'
+            _require(direction == expected_direction and not tags and rule.get('protocol') is None
+                     and set(ports) == {'tcp/any', 'udp/any', 'icmp/any'}
+                     and cidrs == [network_map[network]],
+                     'The standard internal firewall rules must match their private lab subnet.')
+        elif name == 'allow-student-entry':
+            _require(network == BuildConstants.Networks.WORKOUT_EXTERNAL_NAME and direction == 'INGRESS'
+                     and tags == ['student-entry'] and rule.get('protocol') in (None, 'tcp')
+                     and bool(cidrs) and all(cidr.version == 4 for cidr in cidrs),
+                     'The student-entry rule must apply only to the Guacamole proxy.')
+            parsed_ports = set()
+            for value in ports:
+                _require(isinstance(value, str) and re.fullmatch(r'tcp/[0-9]+(?:,[0-9]+)*', value),
+                         'Only standard Guacamole entry ports are accepted.')
+                parsed_ports.update(value.removeprefix('tcp/').split(','))
+            _require('443' in parsed_ports and parsed_ports <= {'80', '443', '8443', '4822'},
+                     'Unexpected student-entry service port.')
+            # The local lifecycle waits for HTTPS when restarting a proxy.
+            # Neither HTTP nor ancillary daemon ports are needed by this test.
+            narrowed_proxy = ports != ['tcp/443']
+            rule['ports'] = ['tcp/443']
+        else:
+            raise SoloLifecycleError('Custom firewall rules are not supported by the Solo lifecycle test.')
+        # Standard generators reuse names across networks, while the actual
+        # Compute firewall names use a Workout prefix only. Give duplicate
+        # rules unique names in this copy so they cannot overwrite each other.
+        if name in resource_names:
+            rule['name'] = f'{name}-{len(normalized) + 1}'
+        resource_names.add(rule['name'])
+        normalized.append(rule)
+        seen.add((name, network))
+    spec['firewall_rules'] = normalized
+    # Only the app-generated display proxy may carry its entry tag. Never
+    # target the ordinary student VM with the public HTTPS rule.
+    server['tags'] = [tag for tag in server.get('tags') or [] if tag != 'student-entry']
+    if narrowed_proxy:
+        print('Using standard internal firewall rules; proxy ingress is narrowed to HTTPS in the disposable test copy. '
+              'The catalog template is unchanged.', flush=True)
+
+
+def _catalog_snapshot(backend, template, catalog_override=None):
+    catalog = catalog_override if catalog_override is not None else backend.db.get(
+        collection_name=DbCollections.CATALOG, doc_id=template,
+    )
     _require(isinstance(catalog, dict) and catalog.get('unit_type') == BuildConstants.UnitType.SOLO.value,
              'Select a reviewed Solo catalog template in the development project.')
     spec = deepcopy(catalog)
@@ -44,7 +138,6 @@ def _catalog_snapshot(backend, template):
         'guacamole_secret_version_name', 'service_accounts', 'can_ip_forward', 'routes', 'startup_script',
         'startup_scripts', 'guacamole_startup_script', 'metadata', 'sshkey', 'hostname', 'firewall_rules',
     )), 'The test VM must be ordinary; shared resources, injected scripts and custom identities are not accepted.')
-    _require(not spec.get('firewall_rules'), 'Use a template with no custom firewall rules.')
     nics = server.get('nics') or []
     _require(len(nics) == 1 and not any(nic.get('direct_connect') or nic.get('external_nat')
                                        or nic.get('external_ip_name') or nic.get('ip_aliases') for nic in nics),
@@ -57,6 +150,7 @@ def _catalog_snapshot(backend, template):
     # A student VM running a reviewed image does not need access to a cloud identity.
     # Apply this only to our immutable catalog copy, never to the stored template.
     server['no_service_account'] = True
+    _ordinary_firewall_rules(spec, server)
     return spec
 
 
@@ -115,7 +209,7 @@ def run_solo(backend, profile):
     phase = 'checking test template'
     requester = None
     try:
-        spec = _catalog_snapshot(backend, profile.template)
+        spec = _catalog_snapshot(backend, profile.template, getattr(profile, 'catalog_override', None))
         server_name = spec['servers'][0]['name']
         requester = backend._requester(profile.instructor)
         print('Live Solo: one test VM and one private Guacamole proxy; no guest connectivity or application deployment.',

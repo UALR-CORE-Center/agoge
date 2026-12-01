@@ -41,8 +41,8 @@ def load_profile(suite, project, profile_path):
     if profile.get('project') != project:
         raise ValueError('Profile project must exactly match the explicitly selected project.')
     template = _text(profile, 'template')
-    if '/' in template or any(ord(c) < 32 for c in template) or template != template.strip():
-        raise ValueError('Use a catalog template document ID.')
+    if not template.isprintable() or len(template.encode('utf-8')) > 1500:
+        raise ValueError('Use a valid catalog document ID or exact template display name.')
     instructor = debug_cli._email(_text(profile, 'instructor'))
     capacity = 2 if suite == 'community' else 1
     count = profile.get('count', capacity)
@@ -76,10 +76,44 @@ def load_profile(suite, project, profile_path):
     return args
 
 
-def _validate_template(backend, suite, args):
-    from common.constants.database import DbCollections
+def _document_id(value):
+    return (isinstance(value, str) and bool(value) and value.isprintable()
+            and len(value.encode('utf-8')) <= 1500 and '/' not in value
+            and value not in ('.', '..') and not re.fullmatch(r'__.*__', value))
 
-    catalog = backend.db.get(collection_name=DbCollections.CATALOG, doc_id=args.template)
+
+def _resolve_catalog(backend, selection):
+    """Prefer an exact document ID, otherwise require one exact display name."""
+    from common.constants.database import DbCollections, DbOperators
+
+    # Display names can contain slashes and other non-document-path syntax.
+    # Never use such a name as a Firestore document path.
+    if _document_id(selection):
+        catalog = backend.db.get(collection_name=DbCollections.CATALOG, doc_id=selection)
+        if catalog:
+            return selection, catalog
+    matches = backend.db.query(
+        collection_name=DbCollections.CATALOG,
+        filters=[('summary.name', DbOperators.EQUAL, selection)], limit=2,
+    ) or []
+    if not matches:
+        raise ValueError('No catalog template matches the document ID or exact display name.')
+    if len(matches) != 1:
+        raise ValueError('Multiple catalog templates share that exact display name; use a document ID.')
+    catalog = matches[0]
+    # CatalogModel requires id; Agoge saves and copies these documents using
+    # that id as their document key. Use the queried snapshot itself for the
+    # eventual build so a second catalog read cannot change the specification.
+    summary = catalog.get('summary') or {}
+    identifier = catalog.get('id')
+    if not _document_id(identifier) or summary.get('name') != selection:
+        raise ValueError('The matching catalog entry is invalid; use a valid document ID.')
+    return identifier, catalog
+
+
+def _validate_template(backend, suite, args):
+    identifier, catalog = _resolve_catalog(backend, args.template)
+
     if not catalog or catalog.get('unit_type') != suite:
         raise ValueError(f'Selected catalog template must be a {suite} lab.')
     if suite == 'community':
@@ -89,9 +123,12 @@ def _validate_template(backend, suite, args):
         if (len(servers) != 2 or len(gateways) != 1 or gateways[0].get('community_server') is not True
                 or len(students) != 1 or catalog.get('ctf') or students[0].get('community_proxy')):
             raise ValueError('Community lifecycle requires exactly one shared WireGuard gateway and one student server.')
-        # Build from the validated snapshot, not a mutable catalog document
-        # that could change between the preflight and the resource writes.
-        args.catalog_override = deepcopy(catalog)
+    # Both lifecycle runners consume the validated snapshot, not a subsequent
+    # catalog lookup. Keep the document ID separate from the user-facing name.
+    if identifier != args.template:
+        print(f'Resolved catalog template ID: {identifier}', flush=True)
+    args.template = identifier
+    args.catalog_override = deepcopy(catalog)
 
 
 def _auto_yes(prompt):

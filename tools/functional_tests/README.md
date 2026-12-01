@@ -111,8 +111,11 @@ Compute/Firestore/Secret Manager and configured shared-resource permissions,
 and sufficient quota. They do not enable APIs, modify roles, or install Agoge.
 
 Each live build uses a separate JSON profile with an explicit project matching
-`--project`, a catalog template ID, and instructor email. Use small, reviewed
+`--project`, a catalog template name or ID, and instructor email. Use small, reviewed
 test-only catalog templates, not a production course or a complex existing lab.
+Set `template` to the exact display name from the lab catalog (case-sensitive),
+for example `"template": "Test Guac"`, or keep the existing document ID.
+An exact ID takes precedence; ambiguous names require the document ID.
 The runner creates a new Unit marked `test: true`, not a replacement for an
 existing Unit. It uses the normal application cloud operation wait limits,
 prints progress and total elapsed time, and runs the stages without requesting
@@ -152,8 +155,12 @@ cp docs/examples/local-backend-debug/solo-functional-profile.example.json .local
 ```
 
 Set `template` to a reviewed, simple solo catalog spec already in the selected
-project: one ordinary VM, one private NIC and a network, without custom
-firewalls, scripts, cloud identities, nested targets, or remote equipment.
+project: one ordinary VM, one private NIC and a network. Standard
+Agoge-generated lab firewall rules are supported. On the disposable template
+copy, the Guacamole proxy entry rule is narrowed to HTTPS and never targets
+the student VM. The stored catalog template is unchanged. Custom rules that do
+not match that standard configuration, scripts, cloud identities, nested targets,
+and remote equipment are not accepted by this simple lifecycle test.
 The test allocates one synthetic student by default and disables the student
 VM service account on the test-only copy of the spec. It verifies the private
 workout VM and its Guacamole proxy, checks Firestore and actual Compute
