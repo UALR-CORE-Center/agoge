@@ -20,7 +20,7 @@ Choose expiration dates and capacities conservatively. Allow time for late work,
 | --- | --- |
 | View active or expired Labs | **Teachers → Manage Labs** |
 | Build a Lab from a template | **Teachers → New Lab** |
-| Create a specification | **Teachers → New Lab → Create specification** |
+| Create a specification | **Teachers → New Lab → Create specification → Lab type → Continue** |
 | View, edit, or download a specification | **Teachers → New Lab → select the specification name** |
 | Validate or replace a JSON file | **Teachers → New Lab → specification row menu** |
 | Manage reusable server images | **Teachers → Manage Servers** |
@@ -201,10 +201,10 @@ unsaved changes. You can download an incomplete draft to finish it locally.
 
 ## Validate and upload a lab specification
 
-To add an entry from a JSON file, choose **Create specification → Upload from
-file**. Choose **Download JSON template** in the upload dialog for a starting
-file. Use **Manage Servers** on the destination site to find available image
-names.
+To add an entry from a JSON file, select **Create specification** and choose
+**Upload from file** in the chooser dialog. Choose **Download JSON template**
+in the upload dialog for a starting file. Use **Manage Servers** on the
+destination site to find available image names.
 
 1. Choose or drop the JSON file, then select **Validate**. Agoge checks the
    specification and looks up its boot images, assessment scripts, and
@@ -228,11 +228,14 @@ configuration issue before saving. After saving a cloud lab template, use
 
 ## Create a new lab template
 
-Open **Teachers → New Lab** and choose **Create specification** above the
-catalog. The editor opens over the catalog with the settings for the selected
-type.
+1. Open **Teachers → New Lab** and choose **Create specification** above the
+   catalog.
+2. In the chooser dialog, open the **Lab type** dropdown, select an option,
+   and choose **Continue**. The editor opens over the catalog with the
+   settings for that lab type. You can also choose **Upload from file**
+   in the chooser to import JSON.
 
-| Type | What the specification defines |
+| Lab type | What the specification defines |
 | --- | --- |
 | **Solo lab** | An isolated cloud Workout for each learner |
 | **Community lab** | Learner Workouts on a shared network, optionally with shared servers |
@@ -240,12 +243,18 @@ type.
 | **Digital Twin Only** | A VR telemetry session using the shared broker, without lab VMs |
 | **Cloud-connected lab with digital twin** | A cloud-connected lab with a VR telemetry session using the same Lab Connection ID |
 
+In the editor, **Workspace type** under **Lab Summary** controls how
+learner workspaces run. Its choices depend on the **Lab type** you chose
+at creation and include Solo, Community, and CTF where applicable.
+
 For cloud-connected specifications, choose the student workstation image in the
-editor. Select the remote lab when you build. Digital Twin Only specifications
-have summary and instruction fields. See the
+editor and select the remote lab when you build. A **Digital Twin Only**
+specification contains summary and instruction fields. The editor describes
+the connection and telemetry settings for the selected lab type. You set the
+digital twin session duration and viewers when you [start the session](#start-a-digital-twin).
+Use **Editor drafts** to resume an earlier edit. See the
 [Connected Lab architecture](../operations/connected-lab-architecture.md)
-for the resources each configuration uses. Use **Editor drafts** to resume an
-earlier edit.
+for the resources each configuration uses.
 
 For **Solo lab** and **Community lab**, the editor shows the configuration on
 one page. Add networks before configuring server interfaces. Agoge saves the

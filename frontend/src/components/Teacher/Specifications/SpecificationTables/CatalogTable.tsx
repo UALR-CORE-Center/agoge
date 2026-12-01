@@ -1,6 +1,6 @@
-import {Add, ArrowDropDown, Build, DeleteOutline, EditOutlined, MoreHoriz} from '@mui/icons-material';
+import {Add, Build, DeleteOutline, EditOutlined, MoreHoriz} from '@mui/icons-material';
 import {
-    Alert, Button, Container, Dialog, DialogActions, DialogContent, DialogTitle, Divider,
+    Alert, Button, Container, Dialog, DialogActions, DialogContent, DialogTitle,
     Link, List, ListItem, ListItemButton, ListItemText, Menu, MenuItem, Paper, Skeleton, Stack,
     Table, TableBody, TableCell, TableContainer, TableHead, TablePagination, TableRow,
     TextField, Tooltip, Typography,
@@ -88,7 +88,8 @@ export default function CatalogTable() {
     const [building, setBuilding] = useState(false);
     const [buildError, setBuildError] = useState<string | null>(null);
     const [upload, setUpload] = useState<UploadRequest | null>(null);
-    const [createMenu, setCreateMenu] = useState<HTMLElement | null>(null);
+    const [createOpen, setCreateOpen] = useState(false);
+    const [createLabType, setCreateLabType] = useState<LabType | ''>('');
     const [details, setDetails] = useState<SpecificationDialog | null>(null);
     const [editMenu, setEditMenu] = useState<{anchor: HTMLElement; spec: Specification} | null>(null);
     const [deleteTarget, setDeleteTarget] = useState<Specification | null>(null);
@@ -168,7 +169,7 @@ export default function CatalogTable() {
     }
 
     async function openEditor(action: SpecificationStates, spec?: Specification, type?: LabType) {
-        setCreateMenu(null);
+        setCreateOpen(false);
         setEditMenu(null);
         const label = LAB_TYPES.find(option => option.id === type)?.label;
         const title = action === SpecificationStates.CREATE ? `Create specification: ${label}`
@@ -231,6 +232,7 @@ export default function CatalogTable() {
     const currentPage = Math.min(page, Math.max(0, Math.ceil(filtered.length / pageSize) - 1));
     const menuSpec = editMenu?.spec;
     const canEdit = (spec: Specification) => spec.can_edit ?? (spec.can_replace !== false);
+    const selectedLabType = LAB_TYPES.find(type => type.id === createLabType);
 
     return (
         <Container maxWidth="lg" sx={{px: {xs: 1, sm: 3}, py: 2}}>
@@ -240,9 +242,8 @@ export default function CatalogTable() {
                     <Stack direction="row" flexWrap="wrap" useFlexGap spacing={1}>
                         <Button variant="contained" startIcon={<Build />} disabled={loading || building}
                                 onClick={() => { setBuildSearch(''); setPickBuild(true); }}>Build lab</Button>
-                        <Button variant="outlined" startIcon={<Add />} endIcon={<ArrowDropDown />}
-                                aria-haspopup="menu" aria-expanded={Boolean(createMenu)}
-                                disabled={busy} onClick={event => setCreateMenu(event.currentTarget)}>
+                        <Button variant="outlined" startIcon={<Add />} aria-haspopup="dialog"
+                                disabled={busy} onClick={() => { setCreateLabType(''); setCreateOpen(true); }}>
                             Create specification
                         </Button>
                     </Stack>
@@ -334,15 +335,30 @@ export default function CatalogTable() {
                 <Link component={RouterLink} to={URL_TEACHER_SPECIFICATION_EDIT} sx={{alignSelf: 'flex-start'}}>Editor drafts</Link>
             </Stack>
 
-            <Menu open={Boolean(createMenu)} anchorEl={createMenu} onClose={() => setCreateMenu(null)}>
-                {LAB_TYPES.map(type => (
-                    <MenuItem key={type.id} onClick={() => void openEditor(SpecificationStates.CREATE, undefined, type.id)}>
-                        {type.label}
-                    </MenuItem>
-                ))}
-                <Divider />
-                <MenuItem onClick={() => { setCreateMenu(null); setError(null); setUpload({}); }}>Upload from file</MenuItem>
-            </Menu>
+            <Dialog open={createOpen} onClose={() => setCreateOpen(false)} aria-labelledby="create-specification-title"
+                    fullWidth maxWidth="sm">
+                <DialogTitle id="create-specification-title">Create specification</DialogTitle>
+                <DialogContent>
+                    <TextField select required fullWidth margin="dense" id="create-specification-lab-type"
+                               label="Lab type" value={createLabType}
+                               onChange={event => setCreateLabType(event.target.value as LabType | '')}
+                               slotProps={{select: {native: true}, inputLabel: {shrink: true}}}
+                               helperText={selectedLabType?.description ?? 'Choose whether the lab uses cloud workstations, a remote connection, or a digital twin.'}>
+                        <option value="" disabled>Choose a lab type</option>
+                        {LAB_TYPES.map(type => <option key={type.id} value={type.id}>{type.label}</option>)}
+                    </TextField>
+                </DialogContent>
+                <DialogActions sx={{flexWrap: 'wrap'}}>
+                    <Button onClick={() => { setCreateOpen(false); setError(null); setUpload({}); }} sx={{mr: 'auto'}}>
+                        Upload from file
+                    </Button>
+                    <Button onClick={() => setCreateOpen(false)}>Cancel</Button>
+                    <Button variant="contained" disabled={!selectedLabType}
+                            onClick={() => selectedLabType && void openEditor(SpecificationStates.CREATE, undefined, selectedLabType.id)}>
+                        Continue
+                    </Button>
+                </DialogActions>
+            </Dialog>
 
             <Menu open={Boolean(editMenu)} anchorEl={editMenu?.anchor} onClose={() => setEditMenu(null)}>
                 {menuSpec?.can_replace === true && (

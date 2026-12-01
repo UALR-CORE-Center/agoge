@@ -209,14 +209,35 @@ describe('Lab catalog', () => {
         expect(within(saved).getByRole('button', {name: 'Edit'})).toBeTruthy();
     });
 
-    it('opens the embedded editor for the selected creation type', async () => {
+    it.each([
+        ['digital_twin', 'Digital Twin Only'],
+        ['connected_cloud_digital_twin', 'Cloud-connected lab with digital twin'],
+    ])('opens the embedded editor for the selected %s creation type', async (type, label) => {
         mount();
         await catalogRow();
         fireEvent.click(screen.getByRole('button', {name: 'Create specification'}));
-        fireEvent.click(screen.getByRole('menuitem', {name: 'Digital Twin Only'}));
-        expect(mocks.editor).toHaveBeenCalledWith(SpecificationStates.CREATE, undefined, 'digital_twin');
-        const editor = await screen.findByRole('dialog', {name: 'Create specification: Digital Twin Only'});
+        const chooser = screen.getByRole('dialog', {name: 'Create specification'});
+        const typeField = within(chooser).getByRole('combobox', {name: /lab type/i});
+        const next = within(chooser).getByRole('button', {name: 'Continue'});
+        expect(within(typeField).getByRole('option', {name: 'Cloud-connected lab'})).toBeTruthy();
+        expect(within(typeField).getByRole('option', {name: label})).toBeTruthy();
+        expect(next).toHaveProperty('disabled', true);
+        fireEvent.change(typeField, {target: {value: type}});
+        expect(mocks.editor).not.toHaveBeenCalled();
+        fireEvent.click(next);
+        expect(mocks.editor).toHaveBeenCalledWith(SpecificationStates.CREATE, undefined, type);
+        const editor = await screen.findByRole('dialog', {name: `Create specification: ${label}`});
         expect(await within(editor).findByText('Editor edit-id')).toBeTruthy();
+    });
+
+    it('opens file upload from the create dialog without creating a draft', async () => {
+        mount();
+        await catalogRow();
+        fireEvent.click(screen.getByRole('button', {name: 'Create specification'}));
+        const chooser = screen.getByRole('dialog', {name: 'Create specification'});
+        fireEvent.click(within(chooser).getByRole('button', {name: 'Upload from file'}));
+        expect(await screen.findByRole('dialog', {name: 'Upload lab specification'})).toBeTruthy();
+        expect(mocks.editor).not.toHaveBeenCalled();
     });
 
     it('cancels replace from file without changing the row actions and confirms deletion by name', async () => {

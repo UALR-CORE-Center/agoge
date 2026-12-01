@@ -141,9 +141,11 @@ const SummaryForm: React.FC<Props> = (props: Props) => {
             {unitTypes.length > 1 && <FormGroupOutline showOverlay={props.disableForm}>
 
                 <FormGroup>
-                    <StyledFormFieldLabel>Unit Type<RequiredMark/></StyledFormFieldLabel>
+                    <StyledFormFieldLabel>Workspace type<RequiredMark/></StyledFormFieldLabel>
                     <Stack>
-                        <Typography variant={'subtitle2'}>Defines the type of unit setup.</Typography>
+                        <Typography variant={'subtitle2'}>
+                            Controls student workspaces. Choose cloud connection and digital twin options under Lab type when creating a specification.
+                        </Typography>
                         <ul style={{margin: theme.spacing(.5)}}>
                             {unitTypes.includes('solo' as EditorUnitType) && <li>
                                 <Typography variant={'subtitle2'}>

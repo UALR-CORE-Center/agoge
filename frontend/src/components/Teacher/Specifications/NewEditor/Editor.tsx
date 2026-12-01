@@ -349,7 +349,13 @@ function SpecificationDraft({editId, onClose, onSaved}: Props) {
             {draft && summaryForm.form && (
                 <Stack spacing={2.5} divider={<Divider flexItem />}>
                     <EditorSection title={EditorForms.Summary}>
-                        {labType && <Typography color="text.secondary" sx={{mb: 1}}>{labType.label}</Typography>}
+                        {labType && (
+                            <Box sx={{mb: 2}}>
+                                <Typography fontWeight={600}>Lab type</Typography>
+                                <Typography>{labType.label}</Typography>
+                                <Typography variant="body2" color="text.secondary">{labType.description}</Typography>
+                            </Box>
+                        )}
                         <SummaryForm {...childProps} formHook={summaryForm} unitTypes={unitTypes}
                             teacherFiles={teacherFiles} studentFiles={studentFiles} />
                     </EditorSection>
