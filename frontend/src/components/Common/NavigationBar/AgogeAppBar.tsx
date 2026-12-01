@@ -26,7 +26,7 @@ import {
     Box,
 } from '@mui/material';
 import React from 'react';
-import {useNavigate, useLocation, Link} from 'react-router-dom';
+import { useNavigate, useLocation, Link } from 'react-router-dom';
 
 import { useAuthContext } from '../../../context/AuthContext';
 import { THEME_MODE_CYCLE, ThemeMode, useThemeMode } from '../../../context/ThemeModeContext';
@@ -46,6 +46,7 @@ import {
 } from "../../../router/urls";
 import { AppUiObjectNames, Users } from "../../../types/AppObjectNames";
 import { useDrawer } from "../InfoDrawer/InfoDrawerContext";
+import { AgogeBrand } from "../Logo";
 import AppBarMenu from "./AppBarMenu";
 
 const THEME_MODE_DISPLAY: Record<ThemeMode, { label: string; icon: React.ReactElement }> = {
@@ -184,25 +185,25 @@ const AgogeAppBar: React.FC<AgogeAppBarProps> = ({ onSidebarToggle }) => {
             component="nav"
             sx={{ zIndex: (theme) => theme.zIndex.drawer + 1 }}
         >
-            <Toolbar sx={{ px: { xs: 1, sm: 2, md: 3 } }}>
-                <Typography
-                    variant="h6"
-                    noWrap
+            <Toolbar sx={{
+                px: { xs: 1, sm: 2, md: 3 },
+                '& > .MuiIconButton-root:not([aria-haspopup])': {
+                    px: { xs: 0.5, sm: 1 },
+                },
+            }}>
+                <Box
                     component={Link}
                     to={URL_TEACHER_HOME}
+                    aria-label="Agoge · CORE Center"
                     sx={{
-                        mr: 2,
-                        display: { xs: 'none', md: 'flex' },
-                        fontFamily: 'monospace',
-                        fontWeight: 700,
-                        letterSpacing: '.3rem',
-                        color: 'white',
+                        mr: { xs: 0.5, sm: 2 },
+                        flexShrink: 0,
+                        color: 'inherit',
                         textDecoration: 'none',
-                        cursor: 'pointer',
                     }}
                 >
-                    {AppUiObjectNames.APP_NAME.toUpperCase()}
-                </Typography>
+                    <AgogeBrand compact />
+                </Box>
                 <Box sx={{ flexGrow: 1 }} />
                 {firebaseUser ? (
                     <>

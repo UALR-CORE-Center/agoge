@@ -20,8 +20,8 @@ from common.constants.pub_sub import PubSub
 from common.constants.states import ServerStates
 from handlers import build_handler as handler_module
 
-from tests.test_build_server_create_failure import _manager
-from tests.test_lab_build_incident_workers import _build_events, _database, _handler
+from cloud_functions.tests.test_build_server_create_failure import _manager
+from cloud_functions.tests.test_lab_build_incident_workers import _build_events, _database, _handler
 
 
 def _execution(resume, server_id=None):

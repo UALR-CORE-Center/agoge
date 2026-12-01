@@ -21,6 +21,7 @@ from cloud_fn_utilities.state_managers import base_state_manager as state_module
 class MemoryDatabase:
     def __init__(self):
         self.records = {collection: {} for collection in DbCollections}
+        self.db = self
 
     def get(self, collection_name, doc_id):
         return deepcopy(self.records[collection_name].get(doc_id))
@@ -39,6 +40,30 @@ class MemoryDatabase:
             assert operator == DbOperators.EQUAL, f'Unexpected offline query: {operator}'
             records = [record for record in records if record.get(field) == value]
         return deepcopy(records)
+
+
+    def collection(self, name):
+        collection = DbCollections(name)
+
+        def document(identifier):
+            def get(transaction=None):
+                data = self.get(collection, identifier)
+                return SimpleNamespace(exists=data is not None, to_dict=lambda: deepcopy(data))
+            return SimpleNamespace(id=identifier, collection=collection, get=get)
+
+        return SimpleNamespace(document=document)
+
+    def transaction(self, operation_func, **kwargs):
+        return operation_func(self, **kwargs)
+
+    def set(self, reference, data, merge=False):
+        if merge:
+            self.update(reference.collection, reference.id, data)
+        else:
+            self.records[reference.collection][reference.id] = deepcopy(data)
+
+    def delete(self, reference):
+        self.records[reference.collection].pop(reference.id, None)
 
 
 class CloudBoundary:

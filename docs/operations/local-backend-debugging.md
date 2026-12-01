@@ -12,6 +12,9 @@ The runner is limited to **`test-dev-787001`** and its **`agoge-v1`** Firestore
 database. It explicitly sets the Python clients' project before importing the
 application, so a previous gcloud project selection cannot redirect the build.
 
+For unattended live solo or community functional tests in another explicitly
+selected development project, use the [functional test runner](../../tools/functional_tests/README.md).
+
 ## Validate community and solo behavior without GCP
 
 Run the functional scenarios before the live debug loop:
@@ -20,11 +23,12 @@ Run the functional scenarios before the live debug loop:
 .\venv\Scripts\python.exe -m tools.functional_tests
 ```
 
-This runs both community and solo lifecycle scenarios using the application's
-business logic with fake cloud, storage, and Guacamole HTTP boundaries. It needs
-no credentials or remote peer and creates no resources. Use `--suite community`
-or `--suite solo` to focus on one, and `--verbose` for scenario names. A failure
-returns a nonzero exit code. See [the runner documentation](../../tools/functional_tests/README.md)
+This runs community and solo lifecycle scenarios and Guacamole TLS tests using
+the application's business logic with fake cloud, storage, and Guacamole HTTP
+boundaries. It needs no credentials or remote peer and creates no resources.
+Use `--suite community`, `--suite solo`, or `--suite guacamole-tls` to focus on
+one, and `--verbose` for scenario names. A failure returns a nonzero exit code.
+See [the runner documentation](../../tools/functional_tests/README.md)
 for coverage and limits. Guest startup, IAM, DNS, firewall connectivity, and GCP
 operation timing still need the live workflow below.
 

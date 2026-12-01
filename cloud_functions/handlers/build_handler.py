@@ -170,7 +170,8 @@ class BuildHandler:
         attempt_id = self.event_attributes.get(self.event_attr_keys.BUILD_ATTEMPT_ID)
         # A local debug run builds in-process and has no topic to resume through.
         resume = None if self.debug_mode else self._resume_count()
-        return BuildExecution(self.db, collection, build_id, unit_id, attempt_id, server_id, resume), stage
+        return BuildExecution(self.db, collection, build_id, unit_id, attempt_id, server_id,
+                              resume=resume, local_debug=self.debug_mode), stage
 
     def _resume_count(self):
         try:

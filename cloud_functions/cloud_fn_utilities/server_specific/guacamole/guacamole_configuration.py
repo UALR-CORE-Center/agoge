@@ -2,6 +2,7 @@ import random
 import string
 import textwrap
 from typing import Dict, List, Optional
+from uuid import uuid4
 
 from common.constants.build_constants import BuildConstants
 from common.models.agoge import HumanInteractionModel
@@ -16,36 +17,152 @@ class GuacSQL:
         https://guacamole.apache.org/doc/gug/jdbc-auth.html
     """
 
+    legacy_swarm_recovery = textwrap.dedent("""\
+        # Serialize startup and manual retries on this proxy.
+        exec 9>/run/agoge-guacamole-startup.lock || exit 1
+        flock -n 9 || exit 1
+
+        # Read credentials from the image before Docker discards its old tasks.
+        load_legacy_mysql_credentials() {
+          local tasks env_lines='' entry
+          tasks="$(timeout 10s docker ps -aq --filter label=com.docker.swarm.service.name=guacamole_db)" || return 1
+          if [ -n "$tasks" ]; then
+            env_lines="$(timeout 10s docker inspect --type container \\
+              --format '{{range .Config.Env}}{{println .}}{{end}}' "${tasks%%$'\\n'*}" 2>/dev/null)"
+          fi
+          if [ -z "$env_lines" ]; then
+            env_lines="$(timeout 10s docker service inspect guacamole_db \\
+              --format '{{range .Spec.TaskTemplate.ContainerSpec.Env}}{{println .}}{{end}}' 2>/dev/null)"
+          fi
+          if [ -z "$env_lines" ] && [ -s /opt/guacamole/.env ]; then
+            env_lines="$(
+              source /opt/guacamole/.env >/dev/null 2>&1 || exit 1
+              printf 'MYSQL_ROOT_PASSWORD=%s\\nMYSQL_PASSWORD=%s\\n' "$MYSQL_ROOT_PASSWORD" "$MYSQL_PASSWORD"
+            )" || return 1
+          fi
+          while IFS= read -r entry; do
+            case "$entry" in
+              MYSQL_ROOT_PASSWORD=*) MYSQL_ROOT_PASSWORD="${entry#*=}" ;;
+              MYSQL_PASSWORD=*) MYSQL_PASSWORD="${entry#*=}" ;;
+            esac
+          done <<< "$env_lines"
+          [ -n "$MYSQL_ROOT_PASSWORD" ] && [ -n "$MYSQL_PASSWORD" ]
+        }
+
+        guac_ip="$(curl -fsS --max-time 10 -H 'Metadata-Flavor: Google' \\
+          http://metadata.google.internal/computeMetadata/v1/instance/network-interfaces/0/ip)" || exit 1
+        swarm="$(timeout 10s docker info \\
+          --format '{{.Swarm.LocalNodeState}}/{{.Swarm.ControlAvailable}}/{{.Swarm.NodeAddr}}/{{.Swarm.Nodes}}')" || exit 1
+        if [ -z "$guac_ip" ] || [ "${swarm##*/}" -gt 1 ]; then
+          echo "Guacamole recovery requires this proxy's IP and a single-node Swarm." >&2
+          exit 1
+        fi
+
+        local_swarm_ready=false
+        stack_deployed=false
+        if [ "$swarm" = "active/true/$guac_ip/1" ] && \\
+           [ "$(timeout 10s docker node inspect self --format '{{.Status.State}}')" = ready ]; then
+          local_swarm_ready=true
+          if timeout 10s docker service inspect guacamole_db guacamole_guacd \\
+            guacamole_guacamole guacamole_nginx >/dev/null 2>&1; then
+            stack_deployed=true
+          fi
+        fi
+
+        if [ "$stack_deployed" = false ]; then
+          if [ ! -s /opt/guacamole/docker-compose.yml ]; then
+            echo "Guacamole project image is missing /opt/guacamole/docker-compose.yml." >&2
+            exit 1
+          fi
+          if ! db_data="$(timeout 10s docker volume inspect --format '{{.Mountpoint}}' guacamole_db_data)" ||
+             [ -z "$db_data" ]; then
+            echo "Guacamole project image has no accessible guacamole_db_data volume." >&2
+            exit 1
+          fi
+          if [ ! -d "$db_data/mysql" ]; then
+            echo "Guacamole project image has an uninitialized MySQL volume." >&2
+            exit 1
+          fi
+          export MYSQL_ROOT_PASSWORD= MYSQL_PASSWORD=
+          db_env=/etc/agoge-guacamole-db.env
+          if [ -s "$db_env" ]; then
+            source "$db_env" || exit 1
+          elif load_legacy_mysql_credentials; then
+            # Preserve the credentials if startup is interrupted after leaving the Swarm.
+            saved_env="$(mktemp "$db_env.XXXXXX")" || exit 1
+            printf 'MYSQL_ROOT_PASSWORD=%q\\nMYSQL_PASSWORD=%q\\n' \\
+              "$MYSQL_ROOT_PASSWORD" "$MYSQL_PASSWORD" > "$saved_env" && mv -f "$saved_env" "$db_env" || exit 1
+          fi
+          if [ -z "$MYSQL_ROOT_PASSWORD" ] || [ -z "$MYSQL_PASSWORD" ]; then
+            echo "Guacamole recovery could not read the existing MySQL credentials from the project image." >&2
+            exit 1
+          fi
+
+          if [ "$local_swarm_ready" = false ]; then
+            echo "Recreating the local Guacamole Swarm on this proxy VM."
+            if [ "${swarm%%/*}" != inactive ]; then
+              timeout 30s docker swarm leave --force >/dev/null || exit 1
+            fi
+            # An unusable Swarm can leave running tasks with its old node ID.
+            old_tasks="$(timeout 10s docker ps -q --filter label=com.docker.stack.namespace=guacamole)" || exit 1
+            if [ -n "$old_tasks" ]; then
+              mapfile -t old_task_ids <<< "$old_tasks"
+              timeout 40s docker stop "${old_task_ids[@]}" >/dev/null || exit 1
+            fi
+            timeout 45s docker swarm init --advertise-addr "$guac_ip" >/dev/null || exit 1
+          fi
+
+          echo "Deploying the Guacamole stack with its existing MySQL volume."
+          if ! (cd /opt/guacamole && timeout 90s docker stack deploy --resolve-image never \\
+            --compose-file docker-compose.yml guacamole) >/dev/null 2>&1; then
+            echo "Guacamole stack deployment failed. Check Docker on the proxy VM." >&2
+            exit 1
+          fi
+          swarm_recovered=true
+        else
+          swarm_recovered=false
+        fi
+        unset MYSQL_ROOT_PASSWORD MYSQL_PASSWORD
+    """)
+
     guac_startup_begin = textwrap.dedent("""\
         #!/bin/bash
+        umask 077
+        export GUAC_HOST="{guac_host}"
+        export GUAC_DOMAIN="{guac_domain}"
+        {prepare_swarm}
         
         # Checks for an existing sentinel file (/etc/guac_init_done), which indicates the script has already run.
         if [ -f /etc/guac_init_done ]; then
+            {resume_nginx}
             echo "Guacamole initialization script has already run. Exiting..."
             exit 0
         fi
-        
-        # --------------------------------------------------------------------------------
-        # Step 1: Set the environment variable for the hostname
-        # --------------------------------------------------------------------------------
-        export GUAC_HOST="{guac_host}"
-        export GUAC_DOMAIN="{guac_domain}"
-        
+
         # --------------------------------------------------------------------------------
         # Step 2: Reset the NGINX so it uses the dynamic DNS hostname 
         # --------------------------------------------------------------------------------
-        docker service update --force guacamole_nginx
+        {reload_nginx}
         
         # --------------------------------------------------------------------------------
         # Step 3: Wait for MySQL to be Ready.
         # --------------------------------------------------------------------------------
         echo "⏳ Waiting for MySQL (service name: 'db') to be ready in Swarm..."
         
-        # Ping MySQL inside a throwaway container that shares the overlay network
-        until docker run --rm --network guacamole_guacnet \
-               mysql:8.0 mysqladmin ping -h"db" -u root --silent
-        do
-          echo "   MySQL not yet reachable. Retrying..."
+        # Check the existing Swarm task directly. Starting another container
+        # would require a fresh overlay network attachment.
+        deadline=$((SECONDS + 180))
+        while :; do
+          DB_CID="$(timeout 8s docker ps -q --filter label=com.docker.swarm.service.name=guacamole_db | head -n 1)"
+          if [ -n "$DB_CID" ] && timeout 8s docker exec "$DB_CID" sh -c \\
+            'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql --connect-timeout=5 --host=127.0.0.1 --user=root guacamole_db -e "SELECT 1 FROM guacamole_entity LIMIT 0"' \\
+            >/dev/null 2>&1; then
+            break
+          fi
+          if [ "$SECONDS" -ge "$deadline" ]; then
+            echo "Guacamole MySQL task did not become ready within 180 seconds." >&2
+            exit 1
+          fi
           sleep 2
         done
         echo "✅ MySQL is ready!"
@@ -54,7 +171,7 @@ class GuacSQL:
         # Step 4: Prepare the dynamic guacamole configuration through SQL statements.
         # --------------------------------------------------------------------------------
         SQL_FILE="/opt/guacamole/scripts/create_guacamole_user_connections.sql"
-        cat <<'EOF' > "$SQL_FILE"
+        cat <<'{sql_delimiter}' > "$SQL_FILE"
     """)
 
     guac_startup_user_add = textwrap.dedent("""\
@@ -111,27 +228,16 @@ class GuacSQL:
     """)
 
     guac_startup_end = textwrap.dedent("""\
-        EOF
+        SQL_DELIMITER
 
-        # Find the running db container created by the swarm service
-        DB_CID="$(docker ps -q --filter name=guacamole_db | head -n 1)"
-        if [ -z "$DB_CID" ]; then
-          echo "Could not find running guacamole_db container"
-          exit 1
-        fi
-
-        # Read the real root password from the db container environment
-        MYSQL_ROOT_PASSWORD="$(docker exec "$DB_CID" printenv MYSQL_ROOT_PASSWORD || true)"
-        if [ -z "$MYSQL_ROOT_PASSWORD" ]; then
-          echo "MYSQL_ROOT_PASSWORD not found in DB container env"
-          exit 1
-        fi
-
-        # Apply SQL by piping it into mysql running inside the db container
-        docker exec -i "$DB_CID" mysql -u root -p"$MYSQL_ROOT_PASSWORD" guacamole_db < "$SQL_FILE"
+        # Use the MySQL task's own credentials inside the container.
+        timeout 60s docker exec -i "$DB_CID" sh -c \\
+          'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql --user=root guacamole_db' < "$SQL_FILE" || exit 1
 
         # Only mark success after mysql command succeeds
-        touch /etc/guac_init_done
+        touch /etc/guac_init_done || exit 1
+        GUAC_START_NGINX
+        echo "Guacamole connections configured."
     """)
 
 
@@ -243,7 +349,7 @@ class GuacamoleConfiguration:
         # Aliases are stored as bare IPs; tolerate a CIDR suffix rather than hand Guacamole an unusable host
         return aliases[connection.alias_index].split('/')[0]
 
-    def get_guac_startup_script(self, connections: List[Dict[str, str]]) -> str:
+    def get_guac_startup_script(self, connections: List[Dict[str, str]], *, start_nginx: bool = False) -> str:
         """Builds a Guacamole startup script (SQL) from a list of connection dictionaries.
 
         The script can be run against the Guacamole database to initialize user
@@ -264,9 +370,23 @@ class GuacamoleConfiguration:
             guac_domain = self.env.dns_suffix.lstrip(".")
 
         # Begin script
+        sql_delimiter = 'AGOGE_GUAC_SQL_' + uuid4().hex
+        scale_nginx = 'docker service scale guacamole_nginx=1 || exit 1' if start_nginx else ''
+        prepare_swarm = (
+            'agoge-prepare-guacamole-swarm "$GUAC_HOST" "$GUAC_DOMAIN" || exit 1'
+            if start_nginx else GuacSQL.legacy_swarm_recovery
+        )
+        reload_nginx = '' if start_nginx else (
+            'if [ "$swarm_recovered" = false ]; then '
+            'timeout 20s docker service update --detach --force guacamole_nginx >/dev/null || exit 1; fi'
+        )
         startup_script = GuacSQL.guac_startup_begin.format(
-            guac_host=guac_host,
-            guac_domain=guac_domain
+            guac_host=f'{guac_host}.{guac_domain}' if start_nginx else guac_host,
+            guac_domain=guac_domain,
+            sql_delimiter=sql_delimiter,
+            prepare_swarm=prepare_swarm,
+            resume_nginx=scale_nginx,
+            reload_nginx=reload_nginx,
         )
 
         # Append connection details
@@ -314,7 +434,9 @@ class GuacamoleConfiguration:
             startup_script += GuacSQL.guac_startup_join_connection_user
 
         # End script
-        startup_script += GuacSQL.guac_startup_end
+        startup_script += GuacSQL.guac_startup_end.replace('SQL_DELIMITER', sql_delimiter).replace(
+            'GUAC_START_NGINX', scale_nginx,
+        )
 
         self.logger.debug("Final Guacamole startup script generated.")
         return startup_script

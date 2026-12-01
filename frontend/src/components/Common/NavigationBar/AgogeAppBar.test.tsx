@@ -4,16 +4,16 @@ import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { URL_TEACHER_CTF_BASE } from '../../../router/urls';
+import { URL_ADMIN_BASE, URL_STUDENT_WORKOUT, URL_TEACHER_CTF_BASE, URL_TEACHER_UNIT } from '../../../router/urls';
 import AgogeAppBar from './AgogeAppBar';
 
 let ctfEnabled = false;
-let permissions: { [key: string]: boolean } = { instructor: true };
+let permissions: Record<string, boolean> | null = { instructor: true };
 
 vi.mock('../../../context/AuthContext', () => ({
     useAuthContext: () => ({
-        firebaseUser: { user: { displayName: 'Game Master', email: 'gm@example.edu' } },
-        agogeUser: { user: { uid: 'gm', email: 'gm@example.edu', permissions, settings: {}, timezone: 'UTC' } },
+        firebaseUser: { user: permissions && { displayName: 'Game Master', email: 'gm@example.edu' } },
+        agogeUser: { user: permissions && { uid: 'gm', email: 'gm@example.edu', permissions, settings: {}, timezone: 'UTC' } },
         logout: vi.fn(),
     }),
 }));
@@ -35,13 +35,13 @@ const openTeachersMenu = () => {
     fireEvent.click(screen.getByRole('button', { name: 'Teachers' }));
 };
 
-describe('AgogeAppBar CTF menu item', () => {
-    afterEach(() => {
-        cleanup();
-        ctfEnabled = false;
-        permissions = { instructor: true };
-    });
+afterEach(() => {
+    cleanup();
+    ctfEnabled = false;
+    permissions = { instructor: true };
+});
 
+describe('AgogeAppBar CTF menu item', () => {
     it('links to the CTF events list when CTF is enabled', () => {
         ctfEnabled = true;
         openTeachersMenu();
@@ -66,5 +66,26 @@ describe('AgogeAppBar CTF menu item', () => {
 
         expect(screen.queryByRole('button', { name: 'Teachers' })).toBeNull();
         expect(screen.queryByText('CTF Events')).toBeNull();
+    });
+});
+
+describe('AgogeAppBar CORE branding', () => {
+    it.each([
+        { pathname: `${URL_TEACHER_UNIT}/12345`, permission: 'instructor' },
+        { pathname: URL_ADMIN_BASE, permission: 'admin' },
+        { pathname: `${URL_STUDENT_WORKOUT}/12345`, permission: 'student' },
+        { pathname: `${URL_STUDENT_WORKOUT}/12345`, permission: 'instructor' },
+        { pathname: `${URL_STUDENT_WORKOUT}/12345`, permission: null },
+    ])('shows the same brand at $pathname (permission: $permission)', ({ pathname, permission }) => {
+        permissions = permission ? { [permission]: true } : null;
+        render(
+            <MemoryRouter basename="/ualr" initialEntries={[`/ualr${pathname}`]}>
+                <AgogeAppBar onSidebarToggle={vi.fn()} />
+            </MemoryRouter>
+        );
+
+        const brand = screen.getByRole('link', { name: 'Agoge · CORE Center' });
+        expect(brand.textContent).toBe('Agoge');
+        expect(brand.querySelector('img')?.getAttribute('src')).toBe('/images/core-emblem.png');
     });
 });

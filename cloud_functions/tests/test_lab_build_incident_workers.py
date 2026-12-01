@@ -3,6 +3,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from google.cloud.compute_v1 import Instance, Operation
+from requests.exceptions import ReadTimeout
 
 from cloud_fn_utilities import build_execution as execution_module
 from cloud_fn_utilities.build_execution import (
@@ -17,6 +19,7 @@ from common.constants.pub_sub import PubSub
 from common.constants.states import ServerStates, UnitStates, WorkoutStates
 from common.exceptions import NotFound
 from common.utilities.build_incidents import BuildIncidents, BuildQuotaHold
+from common.utilities.gcp.compute.compute_instance import ComputeInstanceAPI
 from common.utilities.gcp.compute.quota_failure import ComputeQuotaFailure
 
 
@@ -237,6 +240,33 @@ def test_pending_create_is_reused_and_cleanup_waits_for_provider(monkeypatch):
         execution.update(DbCollections.UNIT, 'unit-a', {'state': UnitStates.READY.value})
 
 
+def test_tracked_vm_create_retries_rest_wait_without_another_insert(monkeypatch):
+    db = _database()
+    server_id = 'workout-a-server'
+    execution = BuildExecution(db, DbCollections.WORKOUT, 'workout-a', 'unit-a', 'workout-attempt', server_id)
+    client = ComputeInstanceAPI('example-project', 'us-central1', 'us-central1-a')
+    client.instance_client = Mock()
+    client.instance_client.insert.return_value = Operation(name='operation-vm-create')
+    operations = Mock()
+    operations.wait.side_effect = [ReadTimeout('Compute read timed out'), Operation(status=Operation.Status.DONE)]
+    client.cloud_ops_mgr.client = Mock(return_value=operations)
+    monkeypatch.setattr('common.utilities.gcp.compute.compute_operations.time.sleep', Mock())
+
+    with build_execution(execution):
+        assert tracked_compute_create(
+            client, server_id, OperationType.ZONE, server_id=server_id,
+            instance_resource=Instance(name=server_id),
+        )
+
+    client.instance_client.insert.assert_called_once()
+    requests = [call.kwargs['request'] for call in operations.wait.call_args_list]
+    assert [(request.operation, request.project, request.zone) for request in requests] == [
+        ('operation-vm-create', 'example-project', 'us-central1-a'),
+        ('operation-vm-create', 'example-project', 'us-central1-a'),
+    ]
+    assert db.get(DbCollections.WORKOUT, 'workout-a')['pending_compute_creates'] == {}
+
+
 def test_confirmed_throttle_is_retried_and_recorded_without_opening_project_hold(monkeypatch):
     db = _database()
     handler = _handler(db, PubSub.CourseObjects.UNIT)
@@ -299,3 +329,130 @@ def test_cleanup_failure_is_kept_until_delete_is_verified():
     handler._tracked_delete(delete)
     assert incidents.for_unit('unit-a') == []
     assert [row['kind'] for row in _build_events(db)] == ['cleanup_completed']
+
+
+@pytest.mark.parametrize('debug_mode,expected_seconds', [(False, 150), (True, 600)])
+def test_tracked_create_wait_budget_is_extended_only_for_local_debug(debug_mode, expected_seconds):
+    db = _database()
+    handler = _handler(db, PubSub.CourseObjects.WORKOUT, target='workout-a', attempt='workout-attempt')
+    # The event cannot opt into a longer wait. Only the trusted in-process
+    # BuildHandler debug flag changes the timeout.
+    handler.event_attributes['debug'] = True
+    handler.debug_mode = debug_mode
+    execution, _ = handler._execution()
+    assert execution.local_debug is debug_mode
+    server_id = 'workout-a-server'
+    client = Mock(project='example-project', region='us-central1', zone='us-central1-a',
+                  resource_type=ResourceType.INSTANCE)
+    client.create.return_value = SimpleNamespace(name='operation-vm-create')
+    client.wait_for_operation.return_value = True
+
+    with build_execution(execution):
+        assert tracked_compute_create(client, server_id, OperationType.ZONE, server_id=server_id)
+
+    client.create.assert_called_once_with(resource_name=server_id, wait=False)
+    client.wait_for_operation.assert_called_once_with(
+        'operation-vm-create', OperationType.ZONE, wait_seconds=expected_seconds,
+        project='example-project', location='us-central1-a', action='create',
+    )
+    assert db.get(DbCollections.WORKOUT, 'workout-a')['pending_compute_creates'] == {}
+
+
+def test_local_timeout_preserves_the_same_accepted_operation_for_retry():
+    db = _database()
+    server_id = 'workout-a-server'
+    execution = BuildExecution(db, DbCollections.WORKOUT, 'workout-a', 'unit-a', 'workout-attempt',
+                               server_id, local_debug=True)
+    client = Mock(project='example-project', region='us-central1', zone='us-central1-a',
+                  resource_type=ResourceType.INSTANCE)
+    client.create.return_value = SimpleNamespace(name='operation-vm-create')
+    client.wait_for_operation.side_effect = [False, True]
+    with build_execution(execution):
+        assert not tracked_compute_create(client, server_id, OperationType.ZONE, server_id=server_id)
+        pending = db.get(DbCollections.WORKOUT, 'workout-a')['pending_compute_creates']
+        assert list(pending.values())[0]['operation_id'] == 'operation-vm-create'
+        assert tracked_compute_create(client, server_id, OperationType.ZONE, server_id=server_id)
+
+    client.create.assert_called_once()
+    assert all(call.args[0] == 'operation-vm-create' and call.kwargs['wait_seconds'] == 600
+               for call in client.wait_for_operation.call_args_list)
+    assert db.get(DbCollections.WORKOUT, 'workout-a')['pending_compute_creates'] == {}
+
+
+@pytest.mark.parametrize('error,retained', [
+    (RuntimeError('completed provider error'), False),
+    (_quota(action='create', resource_type='INSTANCE'), False),
+    (_quota(category='rate', action='wait', resource_type='INSTANCE'), True),
+])
+def test_local_long_poll_preserves_terminal_and_ambiguous_error_classification(error, retained):
+    db = _database()
+    server_id = 'workout-a-server'
+    execution = BuildExecution(db, DbCollections.WORKOUT, 'workout-a', 'unit-a', 'workout-attempt',
+                               server_id, local_debug=True)
+    client = Mock(project='example-project', region='us-central1', zone='us-central1-a',
+                  resource_type=ResourceType.INSTANCE)
+    client.create.return_value = SimpleNamespace(name='operation-vm-create')
+    client.wait_for_operation.side_effect = error
+    with build_execution(execution), pytest.raises(type(error)):
+        tracked_compute_create(client, server_id, OperationType.ZONE, server_id=server_id)
+    client.create.assert_called_once()
+    client.wait_for_operation.assert_called_once()
+    assert bool(db.get(DbCollections.WORKOUT, 'workout-a')['pending_compute_creates']) is retained
+
+
+def test_local_extended_wait_does_not_admit_a_superseded_build():
+    db = _database()
+    server_id = 'workout-a-server'
+    execution = BuildExecution(db, DbCollections.WORKOUT, 'workout-a', 'unit-a', 'workout-attempt',
+                               server_id, local_debug=True)
+    db.records['workout', 'workout-a']['state'] = WorkoutStates.DELETING_SERVERS.value
+    client = Mock(project='example-project', region='us-central1', zone='us-central1-a',
+                  resource_type=ResourceType.INSTANCE)
+    with build_execution(execution), pytest.raises(BuildSuperseded):
+        tracked_compute_create(client, server_id, OperationType.ZONE, server_id=server_id)
+    client.create.assert_not_called()
+    client.wait_for_operation.assert_not_called()
+
+
+@pytest.mark.parametrize('local_debug,expected_success', [(False, False), (True, True)])
+def test_accepted_compute_create_that_finishes_after_280_seconds(monkeypatch, local_debug, expected_success):
+    """Reproduce the long successful Compute create without waiting in wall time."""
+    db = _database()
+    server_id = 'workout-a-server'
+    execution = BuildExecution(db, DbCollections.WORKOUT, 'workout-a', 'unit-a', 'workout-attempt',
+                               server_id, local_debug=local_debug)
+    client = ComputeInstanceAPI('example-project', 'us-central1', 'us-central1-a')
+    client.instance_client = Mock()
+    client.instance_client.insert.return_value = Operation(name='operation-long-vm-create')
+    clock = {'now': 0.0}
+
+    def sleep(seconds):
+        clock['now'] += seconds
+
+    def poll(*, request, timeout, **_kwargs):
+        assert request.operation == 'operation-long-vm-create'
+        sleep(timeout)
+        status = Operation.Status.DONE if clock['now'] >= 280 else Operation.Status.RUNNING
+        return Operation(status=status)
+
+    operations = Mock()
+    operations.wait.side_effect = poll
+    client.cloud_ops_mgr.client = Mock(return_value=operations)
+    monkeypatch.setattr('common.utilities.gcp.compute.compute_operations.time', SimpleNamespace(
+        monotonic=lambda: clock['now'], sleep=sleep,
+    ))
+
+    with build_execution(execution):
+        assert tracked_compute_create(
+            client, server_id, OperationType.ZONE, server_id=server_id,
+            instance_resource=Instance(name=server_id),
+        ) is expected_success
+
+    client.instance_client.insert.assert_called_once()
+    pending = db.get(DbCollections.WORKOUT, 'workout-a')['pending_compute_creates']
+    if expected_success:
+        assert 280 <= clock['now'] < 600
+        assert pending == {}
+    else:
+        assert clock['now'] == 150
+        assert list(pending.values())[0]['operation_id'] == 'operation-long-vm-create'

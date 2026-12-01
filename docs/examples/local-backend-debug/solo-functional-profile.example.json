@@ -1,0 +1,8 @@
+{
+  "project": "test-dev-787001",
+  "template": "REPLACE_WITH_EXACT_SOLO_LAB_NAME_OR_ID",
+  "instructor": "pdhuff@ualr.edu",
+  "count": 1,
+  "expires_hours": 2,
+  "duration_hours": 1
+}

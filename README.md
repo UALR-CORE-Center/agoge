@@ -50,7 +50,7 @@ On Windows, use `py -3.12 -m venv venv` and `.\venv\Scripts\pip install -r requi
 - [Documentation Index](docs/README.md)
 - [Managed WireGuard factory labs](docs/operations/wireguard-provisioning.md)
 - [Debug backend builds locally](docs/operations/local-backend-debugging.md)
-- [Run community and solo functional tests](tools/functional_tests/README.md)
+- [Run community, solo, and Guacamole TLS functional tests](tools/functional_tests/README.md)
 - [Build and deploy the Markdown help app](docs/operations/help-docs-app.md)
 
 The application's **Help & Documentation** button opens a searchable help app

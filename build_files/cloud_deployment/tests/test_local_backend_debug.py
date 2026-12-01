@@ -43,7 +43,7 @@ def local():
         **kit_data(), 'enabled': True, 'assigned_unit_id': None, 'token_digest': 'private-stored-digest'}
     api = object.__new__(Workout)
     api.collection = DbCollections.WORKOUT
-    api.db, api.env, api.env_dict = db, SimpleNamespace(max_workspaces=10), env
+    api.db, api.env, api.env_dict = db, SimpleNamespace(max_workspaces=10, project=cli.TEST_PROJECT), env
     api.pubsub_keys, api.logger, api.pubsub_manager = PubSub.EventAttributes, Mock(), Mock()
 
     def workout_class(*, env_dict, debug_dispatch):
@@ -633,3 +633,50 @@ def test_budget_block_is_reported_in_local_debug(monkeypatch):
         module.agoge_cloud_function(event, context, debug_mode=True)
     module.agoge_cloud_function(event, context)  # Preserve deployed budget behavior.
     factory.assert_not_called()
+
+
+def test_functional_loader_verifies_and_pins_selected_development_project(local, monkeypatch, tmp_path):
+    import os
+    import sys
+    from tools.functional_tests import live_guacamole_tls
+    from common.utilities.gcp import cloud_env
+    from common.document_database import DocumentDatabaseFactory
+
+    project = 'other-dev-123456'
+    selected_env = {**local.env, 'project': project}
+    verified = Mock()
+    monkeypatch.setattr(live_guacamole_tls, 'verify_development_project', verified)
+    monkeypatch.setenv('GOOGLE_CLOUD_PROJECT', 'old-project')
+    monkeypatch.setenv('GCLOUD_PROJECT', 'old-project')
+    monkeypatch.setattr(sys, 'path', sys.path.copy())
+    monkeypatch.chdir(tmp_path)
+
+    def load_environment(*, project):
+        verified.assert_called_once_with(project)
+        assert project == os.environ['GOOGLE_CLOUD_PROJECT'] == os.environ['GCLOUD_PROJECT']
+        return SimpleNamespace(get_env=lambda: selected_env)
+
+    monkeypatch.setattr(cloud_env, 'CloudEnv', load_environment)
+    database = Mock(return_value=local.db)
+    monkeypatch.setattr(DocumentDatabaseFactory, 'create_db_object', database)
+    backend = cli.load_backend(project, allow_development_project=True)
+    verified.assert_called_once_with(project)
+    assert backend.project == project
+    assert database.call_args.kwargs['project_id'] == project
+
+
+def test_functional_loader_refuses_unverified_project_before_pin(monkeypatch):
+    import os
+    from tools.functional_tests import live_guacamole_tls
+    from common.utilities.gcp import cloud_env
+
+    monkeypatch.setenv('GOOGLE_CLOUD_PROJECT', 'old-project')
+    monkeypatch.setenv('GCLOUD_PROJECT', 'old-project')
+    monkeypatch.setattr(live_guacamole_tls, 'verify_development_project',
+                        Mock(side_effect=ValueError('Not a development project')))
+    environment = Mock()
+    monkeypatch.setattr(cloud_env, 'CloudEnv', environment)
+    with pytest.raises(ValueError, match='Not a development project'):
+        cli.load_backend('not-a-dev-project', allow_development_project=True)
+    environment.assert_not_called()
+    assert os.environ['GOOGLE_CLOUD_PROJECT'] == os.environ['GCLOUD_PROJECT'] == 'old-project'
