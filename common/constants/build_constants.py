@@ -10,6 +10,7 @@ class BuildConstants:
         FIXED_ARENA_WORKSPACE = "fixed_arena_workspace"
         UNIT = "unit"
         WORKOUT = "workout"
+        DIGITAL_TWIN = 'digital_twin'
         FIXED_ARENA_WEAKNESS = 'fixed_arena_weakness'
         FIXED_ARENA_ATTACK = 'fixed_arena_attack'
         ESCAPE_ROOM = 'escape_room'
@@ -17,6 +18,23 @@ class BuildConstants:
     class UnitType(str, Enum):
         SOLO = 'solo'
         COMMUNITY = 'community'
+
+    class LabType(str, Enum):
+        SOLO = 'solo'
+        COMMUNITY = 'community'
+        CONNECTED_CLOUD = 'connected_cloud'
+        DIGITAL_TWIN = 'digital_twin'
+        CONNECTED_CLOUD_DIGITAL_TWIN = 'connected_cloud_digital_twin'
+
+        @property
+        def has_cloud_connection(self) -> bool:
+            return self in (self.CONNECTED_CLOUD, self.CONNECTED_CLOUD_DIGITAL_TWIN)
+
+        @property
+        def unit_type(self) -> str:
+            if self.has_cloud_connection or self == self.COMMUNITY:
+                return 'community'
+            return 'solo'
 
     class InstructionsType(str, Enum):
         TEACHER = 'teacher'

@@ -1,108 +1,134 @@
-import {Close} from "@mui/icons-material";
-import {Dialog, DialogContent, DialogTitle, IconButton, List, Paper, Stack, useMediaQuery, useTheme} from "@mui/material";
-import React, {useState} from "react";
+import {Close, Download, EditOutlined} from "@mui/icons-material";
+import {
+    Alert, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, IconButton,
+    List, Paper, Stack, useMediaQuery, useTheme,
+} from "@mui/material";
+import {ReactNode, useId, useState} from "react";
 import {Specification} from "../../../../services/Specification/specification.model";
-import {SpecificationEdit, TeachingConcept} from "../../../../services/Specification/specificationEdit.model";
+import {SpecificationEdit} from "../../../../services/Specification/specificationEdit.model";
 import ChipListView from "../../../Common/ChipListView";
 import NetworkReview from "../NewEditor/Review/NetworkReview";
 import {
-    ReviewHeaderKey,
-    ReviewHeaderValue,
-    ReviewItemKey,
-    ReviewItemKeyWrapper,
-    ReviewListHeader,
-    ReviewListItem
+    ReviewHeaderKey, ReviewHeaderValue, ReviewItemKey, ReviewItemKeyWrapper, ReviewListHeader, ReviewListItem,
 } from "../NewEditor/Review/ReviewCommonStyles";
 import ReviewItemValueOrSkeleton from "../NewEditor/Review/ReviewItemValueOrSkeleton";
 import ServerReview from "../NewEditor/Review/ServerReview";
 
 interface Props {
-    specification: Specification;
+    specification?: Specification;
+    labTypeLabel?: string;
+    title?: string;
+    editor?: ReactNode;
+    openingEditor?: boolean;
+    busy?: boolean;
+    error?: string | null;
     onClose?: () => void;
+    onDownload?: () => void;
+    onEdit?: () => void;
 }
 
-export default function CatalogDetailsDialog(props: Props) {
-    const {specification, onClose} = props;
+export default function CatalogDetailsDialog({
+    specification, labTypeLabel, title, editor, openingEditor = false, busy = false, error, onClose, onDownload, onEdit,
+}: Props) {
     const [open, setOpen] = useState(true);
+    const titleId = useId();
     const theme = useTheme();
-    const fullScreen = useMediaQuery(theme.breakpoints.down('sm'));
+    const fullScreen = useMediaQuery(theme.breakpoints.down("sm"));
+    const canClose = !openingEditor && !editor && !busy;
     const close = () => {
         setOpen(false);
         onClose?.();
     };
+    const tags = specification?.summary?.tags;
+    const displayTags = tags?.length ? tags : [{id: "-1", name: "No Tags"}];
 
-    const catalogTags = (): TeachingConcept[] => {
-        const tags = specification?.summary?.tags;
-        if (!tags || tags.length == 0) {
-            return [{id: '-1', name: 'No Tags'}]
-        }
-
-        return tags;
-    }
-
-
-    const elevation = 8;
-    const loading = specification == undefined;
     return (
         <Dialog
             open={open}
-            onClose={close}
-            maxWidth={"md"}
+            onClose={canClose ? close : undefined}
+            aria-labelledby={titleId}
+            maxWidth={editor ? "lg" : "md"}
             fullWidth
             fullScreen={fullScreen}
         >
-            <DialogTitle justifyContent={"center"}>
-                <Stack direction={'row'} alignItems={'center'} justifyContent={'space-between'} gap={1}>
-                    <span style={{minWidth: 0, overflowWrap: 'anywhere'}}>{`${specification?.summary?.name ?? 'Lab'} details`}</span>
-                    <IconButton
-                        onClick={close}
-                        aria-label={"close catalog details"}
-                        color={"error"}
-                        title={"Close catalog details"}
-
-                    >
-                        <Close />
-                    </IconButton>
+            <DialogTitle id={titleId}>
+                <Stack direction="row" alignItems="center" justifyContent="space-between" gap={1}>
+                    <span style={{minWidth: 0, overflowWrap: "anywhere"}}>
+                        {title || `${specification?.summary?.name ?? "Lab"} details`}
+                    </span>
+                    {canClose && (
+                        <IconButton onClick={close} aria-label="Close catalog details" title="Close catalog details">
+                            <Close />
+                        </IconButton>
+                    )}
                 </Stack>
             </DialogTitle>
-            <DialogContent sx={{maxHeight: {sm: "80vh"}, px: {xs: 1, sm: 3}}}>
-                <Stack sx={{padding: {xs: 1, sm: 2}}} gap={1} component={Paper} elevation={1}>
-                    {/*<List  sx={{padding: 0}} component={Paper} variant={'outlined'}>*/}
-
-                    <List sx={{padding: 0}} component={Paper} variant={'outlined'}>
-                        <ReviewListHeader>
-                            <ReviewHeaderKey>Summary</ReviewHeaderKey>
-                            <ReviewHeaderValue>Values</ReviewHeaderValue>
-                        </ReviewListHeader>
-
-                        <ReviewListItem divider>
-                            <ReviewItemKeyWrapper>
-                                <ReviewItemKey size={'small'} label={"Description"}/>
-                            </ReviewItemKeyWrapper>
-                            <ReviewItemValueOrSkeleton value={specification?.summary?.description} loading={loading}/>
-                        </ReviewListItem>
-
-                        <ReviewListItem divider>
-                            <ReviewItemKeyWrapper>
-                                <ReviewItemKey size={'small'} label={"Tags"}/>
-                            </ReviewItemKeyWrapper>
-                            <ReviewItemValueOrSkeleton
-                                value={<ChipListView renderLabel={(tag) => tag.name} values={catalogTags()}/>}
-                                loading={loading}/>
-                        </ReviewListItem>
-                    </List>
-
-
-                    <NetworkReview elevation={elevation} loading={loading}
-                                   includeHeader={false}
-                                   specification={specification as unknown as SpecificationEdit} onNavigateToStep={() => {}}/>
-
-                    <ServerReview elevation={elevation} loading={loading} specification={specification as unknown as SpecificationEdit}
-                                  includeHeader={false}
-                                  onNavigateToStep={() => {}}/>
-
-                </Stack>
+            <DialogContent dividers sx={{px: {xs: 1, sm: 3}}}>
+                {error && <Alert severity="error" sx={{mb: 2}}>{error}</Alert>}
+                {openingEditor ? (
+                    <Stack py={3} alignItems="center"><CircularProgress aria-label="Opening specification editor" /></Stack>
+                ) : editor ? editor : specification && (
+                    <Stack sx={{py: 1}} gap={2}>
+                        <List sx={{padding: 0}} component={Paper} variant="outlined">
+                            <ReviewListHeader>
+                                <ReviewHeaderKey>Summary</ReviewHeaderKey>
+                                <ReviewHeaderValue>Values</ReviewHeaderValue>
+                            </ReviewListHeader>
+                            {labTypeLabel && (
+                                <ReviewListItem divider>
+                                    <ReviewItemKeyWrapper>
+                                        <ReviewItemKey size="small" label="Lab type" />
+                                    </ReviewItemKeyWrapper>
+                                    <ReviewItemValueOrSkeleton value={labTypeLabel} loading={false} />
+                                </ReviewListItem>
+                            )}
+                            {specification.student_image && (
+                                <ReviewListItem divider>
+                                    <ReviewItemKeyWrapper>
+                                        <ReviewItemKey size="small" label="Student image" />
+                                    </ReviewItemKeyWrapper>
+                                    <ReviewItemValueOrSkeleton value={specification.student_image} loading={false} />
+                                </ReviewListItem>
+                            )}
+                            <ReviewListItem divider>
+                                <ReviewItemKeyWrapper>
+                                    <ReviewItemKey size="small" label="Description" />
+                                </ReviewItemKeyWrapper>
+                                <ReviewItemValueOrSkeleton value={specification.summary?.description} loading={false} />
+                            </ReviewListItem>
+                            <ReviewListItem divider>
+                                <ReviewItemKeyWrapper>
+                                    <ReviewItemKey size="small" label="Tags" />
+                                </ReviewItemKeyWrapper>
+                                <ReviewItemValueOrSkeleton
+                                    value={<ChipListView renderLabel={tag => tag.name} values={displayTags} />}
+                                    loading={false}
+                                />
+                            </ReviewListItem>
+                        </List>
+                        {Boolean(specification.networks?.length) && (
+                            <NetworkReview elevation={1} loading={false} includeHeader={false}
+                                           specification={specification as unknown as SpecificationEdit}
+                                           onNavigateToStep={() => {}} />
+                        )}
+                        {Boolean(specification.servers?.length) && (
+                            <ServerReview elevation={1} loading={false} includeHeader={false}
+                                          specification={specification as unknown as SpecificationEdit}
+                                          onNavigateToStep={() => {}} />
+                        )}
+                    </Stack>
+                )}
             </DialogContent>
+            {!editor && !openingEditor && (onDownload || onEdit) && (
+                <DialogActions>
+                    {onDownload && (
+                        <Button startIcon={<Download />} disabled={busy} onClick={onDownload}>Download specification</Button>
+                    )}
+                    {onEdit && (
+                        <Button variant="contained" startIcon={<EditOutlined />} disabled={busy} onClick={onEdit}>Edit</Button>
+                    )}
+                </DialogActions>
+            )}
         </Dialog>
     );
 }

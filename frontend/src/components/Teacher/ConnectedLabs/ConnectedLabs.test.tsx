@@ -19,8 +19,8 @@ const session: DigitalTwinSession = {
     broker_url: "mqtts://mqtt.example.edu:8883", topic_root: "agoge/twins/site/twin-01",
 };
 
-const renderPage = (search = "") => render(
-    <MemoryRouter initialEntries={[`${URL_TEACHER_CONNECTED_LABS}${search}`]}><ConnectedLabs /></MemoryRouter>,
+const renderPage = (search = "", state?: {digitalTwinName: string}) => render(
+    <MemoryRouter initialEntries={[{pathname: URL_TEACHER_CONNECTED_LABS, search, state}]}><ConnectedLabs /></MemoryRouter>,
 );
 
 beforeEach(() => {
@@ -46,6 +46,13 @@ describe("instructor digital twin sessions", () => {
             viewer_emails: ["student@example.edu"], request_id: expect.stringMatching(/^[a-f0-9]{32}$/)});
         fireEvent.click(screen.getByRole("button", {name: "Copy Lab Connection ID"}));
         expect(copy).toHaveBeenCalledWith("14021");
+    });
+
+    it("opens standalone session settings with the catalog specification name", async () => {
+        renderPage("", {digitalTwinName: "Catalog twin"});
+        const setup = await screen.findByRole("dialog", {name: "Start Digital Twin Only session"});
+        expect(within(setup).getByDisplayValue("Catalog twin")).toBeTruthy();
+        expect(service.create).not.toHaveBeenCalled();
     });
 
     it("uses the existing cloud lab ID to enable a digital twin and retains the gateway number returned by Agoge", async () => {

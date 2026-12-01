@@ -572,6 +572,7 @@ class UnitModel(BaseModel):
     instructor_id: Union[str, List[str]] = Field(..., description="List of instructor IDs")
     workspace_settings: Optional[WorkspaceSettingsModel] = Field(default=None)
     build_type: str = Field(..., description="Build type of the unit")
+    lab_type: Optional[BuildConstants.LabType] = None
     unit_type: UnitTypeValue = Field(
         default=BuildConstants.UnitType.SOLO.value,
         description="Defines the type of unit setup."
@@ -632,6 +633,9 @@ class CatalogModel(BaseModel):
     instructor_id: Union[str, List[str]] = Field(..., description="List of instructor IDs")
     creation_timestamp: Optional[float] = None
     build_type: str = Field(..., description="Build type of the unit")
+    lab_type: Optional[BuildConstants.LabType] = None
+    managed_cloud_connection: StrictBool = False
+    student_image: Optional[str] = Field(default=None, pattern=r'^[a-z][a-z0-9-]{0,62}$')
     unit_type: UnitTypeValue = Field(
         default=BuildConstants.UnitType.SOLO.value,
         description="Defines the type of unit setup."
@@ -652,6 +656,9 @@ class CatalogEditModel(BaseModel):
     rubric_support: StrictBool = Field(default=False, description="Explicitly enable rubric tools for labs built from this specification.")
     ctf: Optional[CtfSpecModel] = Field(default=None, description="Capture-the-flag block; its presence makes units built from this specification CTF-capable")
     build_type: str = Field(..., description="Build type of the unit")
+    lab_type: Optional[BuildConstants.LabType] = None
+    managed_cloud_connection: StrictBool = False
+    student_image: Optional[str] = Field(default=None, pattern=r'^[a-z][a-z0-9-]{0,62}$')
     creation_timestamp: Optional[float] = None
     discriminator: str = Field(..., description="Discriminator field")
     edit_id: str = Field(..., description="ID of edit")

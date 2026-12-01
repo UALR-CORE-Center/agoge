@@ -3,6 +3,8 @@ from unittest.mock import MagicMock, call, patch
 import pytest
 
 from common.constants.states import SpecificationStates
+from common.constants.build_constants import BuildConstants
+from common.constants.database import DbCollections
 from common.exceptions import AgogeValidationError
 from common.models.users import AgogeUser
 from core.specifications.utilities.edit_manager import SpecEditManager
@@ -110,6 +112,11 @@ def test_editing_existing_spec_preserves_owner_and_instructors(db):
     }
     manager = SpecEditManager(env_dict={})
     manager.create_spec_copy(source, SpecificationStates.EDIT, editor)
+    db.update.assert_called_once()
+    draft = db.update.call_args.kwargs['data']
+    assert db.update.call_args.kwargs['collection_name'] == DbCollections.SPECIFICATION_EDITS
+    assert draft['draft_owner_uid'] == editor.uid and 'catalog_revision' in draft
+    assert 'status' not in source
 
     manager.catalog = True
     manager.save()
@@ -117,6 +124,24 @@ def test_editing_existing_spec_preserves_owner_and_instructors(db):
     published = db.update.call_args.kwargs["data"]
     assert published["catalog_owner_uid"] == "original"
     assert published["instructor_id"] == ["original@example.com", "coauthor@example.com"]
+
+
+@pytest.mark.parametrize('lab_type, unit_type, build_type, managed, topology', [
+    ('solo', 'solo', 'unit', False, True),
+    ('community', 'community', 'unit', False, True),
+    ('connected_cloud', 'community', 'unit', True, False),
+    ('digital_twin', 'solo', 'digital_twin', False, False),
+    ('connected_cloud_digital_twin', 'community', 'unit', True, False),
+])
+def test_typed_draft_only_includes_its_relevant_configuration(db, lab_type, unit_type, build_type, managed, topology):
+    author = AgogeUser(uid='author', email='author@example.com', name='Author')
+    manager = SpecEditManager(env_dict={})
+    manager.create_base_spec(author, BuildConstants.LabType(lab_type))
+    draft = db.update.call_args.kwargs['data']
+    assert (draft['lab_type'], draft['unit_type'], draft['build_type']) == (lab_type, unit_type, build_type)
+    assert draft.get('managed_cloud_connection', False) == managed
+    assert ('networks' in draft) == topology
+    assert ('servers' in draft) == topology
 
 
 def test_other_instructors_cannot_open_or_modify_owned_drafts(db):

@@ -1,6 +1,6 @@
-import {Build, CloudUpload, DeleteOutline, Download, EditOutlined, MoreHoriz} from '@mui/icons-material';
+import {Add, ArrowDropDown, Build, DeleteOutline, EditOutlined, MoreHoriz} from '@mui/icons-material';
 import {
-    Alert, Button, Container, Dialog, DialogActions, DialogContent, DialogTitle,
+    Alert, Button, Container, Dialog, DialogActions, DialogContent, DialogTitle, Divider,
     Link, List, ListItem, ListItemButton, ListItemText, Menu, MenuItem, Paper, Skeleton, Stack,
     Table, TableBody, TableCell, TableContainer, TableHead, TablePagination, TableRow,
     TextField, Tooltip, Typography,
@@ -11,8 +11,9 @@ import {Link as RouterLink, useNavigate} from 'react-router-dom';
 
 import {useAuthContext} from '../../../../context/AuthContext';
 import {useBuildAvailability} from '../../../../context/BuildAvailabilityContext';
-import {URL_TEACHER_SPECIFICATION_EDIT, URL_TEACHER_UNIT} from '../../../../router/urls';
+import {URL_TEACHER_CONNECTED_LABS, URL_TEACHER_SPECIFICATION_EDIT, URL_TEACHER_UNIT} from '../../../../router/urls';
 import {quotaHoldMessage} from '../../../../services/BuildIncidents/build-incidents.model';
+import {LAB_TYPES, LabType} from '../../../../services/Specification/labType';
 import {Specification} from '../../../../services/Specification/specification.model';
 import {specificationService} from '../../../../services/Specification/specification.service';
 import {specificationEditService} from '../../../../services/Specification/specificationEdit.service';
@@ -22,6 +23,7 @@ import {isWireGuardLab} from '../../../../services/WireGuard/wireguard.utils';
 import {SpecificationStates} from '../../../../types/AgogeStates';
 import ConfirmationDialog from '../../../Common/Dialogs/ConfirmationDialog/Confirmation';
 import HttpError from '../../../Common/Errors/HttpError';
+import {SpecificationEditor} from '../NewEditor/Editor';
 import BuildWaitDialog from './BuildWaitDialog';
 import CatalogDetailsDialog from './CatalogDetailsDialog';
 import FileUploadDialog from './FileUploadDialog';
@@ -46,9 +48,24 @@ type UploadRequest = {
     validateOnly?: boolean;
 };
 
+type SpecificationDialog = {
+    spec?: Specification;
+    title?: string;
+    editId?: string;
+    openingEditor?: boolean;
+    busy?: boolean;
+    error?: string | null;
+};
+
 const labName = (spec: BuildTarget) => spec.summary?.name || 'Untitled specification';
-const labKind = (spec: BuildTarget) => isWireGuardLab(spec) ? 'Cloud connection'
-    : 'unit_type' in spec && spec.unit_type === 'community' ? 'Community lab' : 'Solo lab';
+const digitalTwinOnly = (spec: BuildTarget) =>
+    'build_type' in spec && (spec.build_type === 'digital_twin' || spec.lab_type === 'digital_twin');
+const labKind = (spec: BuildTarget) => (
+    ('lab_type' in spec && LAB_TYPES.find(type => type.id === spec.lab_type)?.label)
+    || (digitalTwinOnly(spec) ? 'Digital Twin Only'
+        : isWireGuardLab(spec) ? 'Cloud-connected lab'
+        : 'unit_type' in spec && spec.unit_type === 'community' ? 'Community lab' : 'Solo lab')
+);
 const errorText = (error: unknown, fallback: string) => error instanceof Error && error.message ? error.message : fallback;
 
 export default function CatalogTable() {
@@ -71,6 +88,8 @@ export default function CatalogTable() {
     const [building, setBuilding] = useState(false);
     const [buildError, setBuildError] = useState<string | null>(null);
     const [upload, setUpload] = useState<UploadRequest | null>(null);
+    const [createMenu, setCreateMenu] = useState<HTMLElement | null>(null);
+    const [details, setDetails] = useState<SpecificationDialog | null>(null);
     const [editMenu, setEditMenu] = useState<{anchor: HTMLElement; spec: Specification} | null>(null);
     const [deleteTarget, setDeleteTarget] = useState<Specification | null>(null);
     const [busy, setBusy] = useState(false);
@@ -79,8 +98,11 @@ export default function CatalogTable() {
         setLoading(true);
         setLoadError(null);
         try {
-            const list = await specificationService.list();
-            setSpecs(list.filter(spec => !spec.build_type || spec.build_type === 'unit'));
+            const list = (await specificationService.list()).filter(spec =>
+                !spec.build_type || spec.build_type === 'unit' || digitalTwinOnly(spec)
+            );
+            setSpecs(list);
+            return list;
         } catch (err) {
             if (err instanceof HttpError && err.status === 404) {
                 setSpecs([]);
@@ -94,13 +116,18 @@ export default function CatalogTable() {
 
     useEffect(() => { void fetchSpecs(); }, [fetchSpecs]);
 
-    const buildPaused = (target: BuildTarget) => Boolean(quotaHold && (
-        'managed_wireguard' in target || target.networks === undefined || target.networks?.length
+    const buildPaused = (target: BuildTarget) => Boolean(quotaHold && !digitalTwinOnly(target) && (
+        'managed_wireguard' in target || ('managed_cloud_connection' in target && target.managed_cloud_connection)
+        || target.networks === undefined || target.networks?.length
     ));
 
     function openBuild(target: BuildTarget) {
         if (buildPaused(target)) return;
         setPickBuild(false);
+        if (digitalTwinOnly(target)) {
+            navigate(URL_TEACHER_CONNECTED_LABS, {state: {digitalTwinName: labName(target)}});
+            return;
+        }
         setBuildError(null);
         setBuildTarget(target);
     }
@@ -140,11 +167,43 @@ export default function CatalogTable() {
         }
     }
 
-    const openEditor = (action: SpecificationStates, spec?: Specification) => catalogAction(async () => {
-        const result = await specificationEditService.create(action, spec?.id);
-        if (!result?.build_id) throw new Error('Could not open the specification editor.');
-        navigate(`${URL_TEACHER_SPECIFICATION_EDIT}/${result.build_id}`);
-    }, 'Could not open the specification editor.');
+    async function openEditor(action: SpecificationStates, spec?: Specification, type?: LabType) {
+        setCreateMenu(null);
+        setEditMenu(null);
+        const label = LAB_TYPES.find(option => option.id === type)?.label;
+        const title = action === SpecificationStates.CREATE ? `Create specification: ${label}`
+            : action === SpecificationStates.COPY ? `Copy ${labName(spec!)}` : `Edit ${labName(spec!)}`;
+        setDetails({spec, title, openingEditor: true});
+        try {
+            const result = action === SpecificationStates.CREATE
+                ? await specificationEditService.create(action, undefined, type)
+                : await specificationEditService.create(action, spec?.id);
+            if (!result?.build_id) throw new Error('Could not open the specification editor.');
+            setDetails({spec, title, editId: result.build_id});
+        } catch (err) {
+            setDetails({spec, title: spec ? undefined : title, error: errorText(err, 'Could not open the specification editor.')});
+        }
+    }
+
+    async function downloadSpec(spec: Specification) {
+        setDetails(previous => previous && {...previous, busy: true, error: null});
+        try {
+            await specificationService.downloadSpecification(spec.id);
+            setDetails(previous => previous && {...previous, busy: false});
+        } catch (err) {
+            setDetails(previous => previous && {...previous, busy: false, error: errorText(err, 'Could not download the specification.')});
+        }
+    }
+
+    function closeEditor() {
+        setDetails(previous => previous?.spec ? {spec: previous.spec} : null);
+        void fetchSpecs();
+    }
+
+    async function viewPublishedSpec({id}: {id: string}) {
+        const published = (await fetchSpecs())?.find(spec => spec.id === id);
+        setDetails(published ? {spec: published} : null);
+    }
 
     const validateSpec = (spec: Specification) => catalogAction(async () => {
         const file = await specificationService.getSpecificationFile(spec.id);
@@ -171,7 +230,7 @@ export default function CatalogTable() {
     }, [sortedSpecs, buildSearch]);
     const currentPage = Math.min(page, Math.max(0, Math.ceil(filtered.length / pageSize) - 1));
     const menuSpec = editMenu?.spec;
-    const canEdit = (spec: Specification) => spec.can_replace !== false;
+    const canEdit = (spec: Specification) => spec.can_edit ?? (spec.can_replace !== false);
 
     return (
         <Container maxWidth="lg" sx={{px: {xs: 1, sm: 3}, py: 2}}>
@@ -181,22 +240,19 @@ export default function CatalogTable() {
                     <Stack direction="row" flexWrap="wrap" useFlexGap spacing={1}>
                         <Button variant="contained" startIcon={<Build />} disabled={loading || building}
                                 onClick={() => { setBuildSearch(''); setPickBuild(true); }}>Build lab</Button>
-                        <Button variant="outlined" startIcon={<CloudUpload />} disabled={busy}
-                                onClick={() => { setError(null); setUpload({}); }}>Upload specification</Button>
+                        <Button variant="outlined" startIcon={<Add />} endIcon={<ArrowDropDown />}
+                                aria-haspopup="menu" aria-expanded={Boolean(createMenu)}
+                                disabled={busy} onClick={event => setCreateMenu(event.currentTarget)}>
+                            Create specification
+                        </Button>
                     </Stack>
                 </Stack>
 
-                <Stack direction={{xs: 'column', sm: 'row'}} alignItems={{sm: 'center'}} spacing={1.5}>
-                    <TextField
-                        size="small" label="Search lab specifications" value={search}
-                        sx={{flexGrow: 1}}
-                        onChange={event => { setSearch(event.target.value); setPage(0); }}
-                    />
-                    <Link component="button" type="button" disabled={busy} sx={{alignSelf: {xs: 'flex-start', sm: 'auto'}}}
-                          onClick={() => void catalogAction(
-                              specificationService.downloadSpecificationTemplate, 'Could not download the template.'
-                          )}>Download template</Link>
-                </Stack>
+                <TextField
+                    size="small" label="Search lab specifications" value={search}
+                    fullWidth sx={{maxWidth: 420}}
+                    onChange={event => { setSearch(event.target.value); setPage(0); }}
+                />
                 {loadError && <Alert severity="error" action={
                     <Button color="inherit" size="small" onClick={() => void fetchSpecs()}>Retry</Button>
                 }>{loadError}</Alert>}
@@ -224,7 +280,7 @@ export default function CatalogTable() {
                                         <TableRow key={spec.id} hover>
                                             <TableCell component="th" scope="row" sx={{width: '50%', overflowWrap: 'anywhere'}}>
                                                 <Link component="button" type="button" textAlign="left" fontWeight={600}
-                                                      onClick={() => showModal(CatalogDetailsDialog, {specification: spec})}>
+                                                      onClick={() => setDetails({spec})}>
                                                     {name}
                                                 </Link>
                                                 <Typography variant="body2" color="text.secondary">{labKind(spec)}</Typography>
@@ -239,13 +295,6 @@ export default function CatalogTable() {
                                                             </Button>
                                                         </span>
                                                     </Tooltip>
-                                                    <Button size="small" startIcon={<Download />} disabled={busy}
-                                                            aria-label={`Download ${name}`} onClick={() => void catalogAction(
-                                                                () => specificationService.downloadSpecification(spec.id),
-                                                                'Could not download the specification.'
-                                                            )}>
-                                                        Download
-                                                    </Button>
                                                     <Button size="small" disabled={busy}
                                                             startIcon={canEdit(spec) ? <EditOutlined /> : <MoreHoriz />}
                                                             aria-haspopup="menu" aria-expanded={editMenu?.spec.id === spec.id}
@@ -268,7 +317,7 @@ export default function CatalogTable() {
                                 {!loading && !loadError && filtered.length === 0 && (
                                     <TableRow>
                                         <TableCell colSpan={2}>
-                                            {query ? 'No specifications match your search.' : 'Upload a specification to add it to this catalog.'}
+                                            {query ? 'No specifications match your search.' : 'Create or upload a specification to add it to this catalog.'}
                                         </TableCell>
                                     </TableRow>
                                 )}
@@ -282,13 +331,18 @@ export default function CatalogTable() {
                                          labelRowsPerPage="Labs per page" />
                     )}
                 </Paper>
-                <Stack direction="row" flexWrap="wrap" useFlexGap spacing={2}>
-                    <Link component="button" type="button" disabled={busy} onClick={() => void openEditor(SpecificationStates.CREATE)}>
-                        Create a blank specification
-                    </Link>
-                    <Link component={RouterLink} to={URL_TEACHER_SPECIFICATION_EDIT}>Editor drafts</Link>
-                </Stack>
+                <Link component={RouterLink} to={URL_TEACHER_SPECIFICATION_EDIT} sx={{alignSelf: 'flex-start'}}>Editor drafts</Link>
             </Stack>
+
+            <Menu open={Boolean(createMenu)} anchorEl={createMenu} onClose={() => setCreateMenu(null)}>
+                {LAB_TYPES.map(type => (
+                    <MenuItem key={type.id} onClick={() => void openEditor(SpecificationStates.CREATE, undefined, type.id)}>
+                        {type.label}
+                    </MenuItem>
+                ))}
+                <Divider />
+                <MenuItem onClick={() => { setCreateMenu(null); setError(null); setUpload({}); }}>Upload from file</MenuItem>
+            </Menu>
 
             <Menu open={Boolean(editMenu)} anchorEl={editMenu?.anchor} onClose={() => setEditMenu(null)}>
                 {menuSpec?.can_replace === true && (
@@ -340,7 +394,27 @@ export default function CatalogTable() {
                 <DialogActions><Button onClick={() => setPickBuild(false)}>Cancel</Button></DialogActions>
             </Dialog>
 
-            {upload && <FileUploadDialog open {...upload} onClose={() => setUpload(null)} onSaved={fetchSpecs} />}
+            {details && (
+                <CatalogDetailsDialog
+                    specification={details.spec}
+                    labTypeLabel={details.spec && labKind(details.spec)}
+                    title={details.title}
+                    openingEditor={details.openingEditor}
+                    busy={details.busy}
+                    error={details.error}
+                    onClose={() => setDetails(null)}
+                    onDownload={details.spec ? () => void downloadSpec(details.spec!) : undefined}
+                    onEdit={details.spec && canEdit(details.spec) ? () => void openEditor(SpecificationStates.EDIT, details.spec) : undefined}
+                    editor={details.editId ? (
+                        <SpecificationEditor key={details.editId} editId={details.editId} onClose={closeEditor}
+                                             onSaved={viewPublishedSpec} />
+                    ) : undefined}
+                />
+            )}
+            {upload && (
+                <FileUploadDialog open {...upload} onClose={() => setUpload(null)}
+                                  onSaved={async () => { await fetchSpecs(); }} />
+            )}
             {deleteTarget && (
                 <ConfirmationDialog open action="delete" expectedText={labName(deleteTarget)}
                                     message={`Remove ${labName(deleteTarget)} from the catalog?`}

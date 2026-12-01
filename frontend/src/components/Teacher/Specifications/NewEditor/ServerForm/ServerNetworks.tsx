@@ -12,8 +12,7 @@ interface Props {
     server: IServerForm
     serverForm: IUseServerForm,
     serverIndex: number;
-    remoteNetworkInterfaces: Network[];
-    localNetworkInterfaces: string[];
+    networks: Network[];
     disableForm: boolean;
 }
 
@@ -22,8 +21,7 @@ const ServerFormNetwork: React.FC<Props> = ({
                                                 disableForm,
                                                 serverForm,
                                                 serverIndex,
-                                                remoteNetworkInterfaces,
-                                                localNetworkInterfaces
+                                                networks,
                                             }) => {
     const theme = useTheme();
     return (
@@ -52,15 +50,14 @@ const ServerFormNetwork: React.FC<Props> = ({
                                 serverForm={serverForm}
                                 nic={nicForm}
                                 nicIndex={nicIdx}
-                                localNetworkInterfaces={localNetworkInterfaces}
-                                remoteNetworkInterfaces={remoteNetworkInterfaces}
+                                networks={networks}
                             />
                         )
                     }
 
 
                     <Button onClick={() => serverForm.addNic(serverIndex)}
-                            disabled={remoteNetworkInterfaces.length == server[ServerFormKeys.serverNetworks].length || disableForm}
+                            disabled={networks.length <= server[ServerFormKeys.serverNetworks].length || disableForm}
                             sx={{width: '30%', minWidth: '150px', mx: 'auto', mt: theme.spacing(2)}}
                             variant={'contained'} color={'primary'} endIcon={<Add/>}>Add NIC</Button>
                 </FormFields>

@@ -96,6 +96,7 @@ class CatalogEditListResponse(BaseModel):
 
 
 class CatalogListItem(CatalogModel):
+    can_edit: bool = Field(default=False, description="Whether the requester may edit this catalog lab")
     can_replace: bool = Field(default=False, description="Whether the requester may replace this catalog file")
 
 

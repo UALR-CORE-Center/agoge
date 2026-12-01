@@ -42,8 +42,8 @@ describe("lab specification JSON service", () => {
     });
 
     it("encodes catalog IDs that contain a discriminator and downloads an editable JSON file", async () => {
-        get.mockResolvedValue({filename: "lab.json", spec: {servers: []}});
-        await specificationService.downloadSpecification("lab#123");
+        get.mockResolvedValue({filename: "lab.json", spec: {servers: []}, replace_revision: "current-revision"});
+        await expect(specificationService.downloadSpecification("lab#123")).resolves.toBe("current-revision");
 
         expect(get).toHaveBeenCalledWith("lab-specs/lab%23123/download/");
         expect(downloadSpecificationFile).toHaveBeenCalledOnce();

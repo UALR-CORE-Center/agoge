@@ -1,7 +1,7 @@
 import {CloudUpload, Download} from "@mui/icons-material";
 import {LoadingButton} from "@mui/lab";
 import {
-    Alert, AlertTitle, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, Paper, Stack, Typography,
+    Alert, AlertTitle, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, Link, Paper, Stack, Typography,
 } from "@mui/material";
 import {useEffect, useRef, useState} from "react";
 
@@ -40,7 +40,7 @@ export default function FileUploadDialog({open, onClose, onSaved, target, initia
     const [removed, setRemoved] = useState<SpecificationValidationIssue[]>([]);
     const [report, setReport] = useState<SpecificationValidationReport | null>(null);
     const [error, setError] = useState<string | null>(null);
-    const [pending, setPending] = useState<"validate" | "clean" | "save" | null>(null);
+    const [pending, setPending] = useState<"download" | "validate" | "clean" | "save" | null>(null);
 
     const targetId = target?.id;
     useEffect(() => {
@@ -75,6 +75,32 @@ export default function FileUploadDialog({open, onClose, onSaved, target, initia
         }
     };
 
+    const download = async () => {
+        if (pending) return;
+        setPending("download");
+        setError(null);
+        try {
+            if (!targetId) {
+                await specificationService.downloadSpecificationTemplate();
+                return;
+            }
+            const revision = await specificationService.downloadSpecification(targetId);
+            if (revision) {
+                if (reviewedRevision.current && reviewedRevision.current !== revision) {
+                    setFile(null);
+                    setCleanedFile(null);
+                    setRemoved([]);
+                    setReport(null);
+                }
+                reviewedRevision.current = revision;
+            }
+        } catch (err) {
+            setError(err instanceof Error ? err.message : "Could not download the specification.");
+        } finally {
+            setPending(null);
+        }
+    };
+
     const validate = async (removeMissing = false) => {
         if (!currentFile || pending) return;
         setPending(removeMissing ? "clean" : "validate");
@@ -83,7 +109,7 @@ export default function FileUploadDialog({open, onClose, onSaved, target, initia
             const validation = await specificationService.validateUpload(currentFile, targetId, removeMissing);
             if (reviewedRevision.current && validation.replace_revision !== reviewedRevision.current) {
                 setReport(null);
-                setError("The catalog specification changed. Close this window and review the current specification before replacing it.");
+                setError("The catalog specification changed. Download the current version, then choose your updated file again.");
                 return;
             }
             if (validation.replace_revision) reviewedRevision.current = validation.replace_revision;
@@ -119,14 +145,27 @@ export default function FileUploadDialog({open, onClose, onSaved, target, initia
     };
 
     const title = validateOnly ? "Validate lab specification"
-        : target ? "Replace lab specification" : "Upload lab specification";
+        : target ? "Edit lab specification from file" : "Upload lab specification";
 
     return (
         <Dialog open={open} onClose={pending ? undefined : onClose} fullWidth maxWidth="sm" aria-labelledby="spec-file-dialog-title">
             <DialogTitle id="spec-file-dialog-title">{title}</DialogTitle>
             <DialogContent dividers>
                 <Stack spacing={2}>
-                    {target && <Typography>Replacing <strong>{target.name}</strong>.</Typography>}
+                    {!validateOnly && (
+                        <Stack alignItems="flex-start" spacing={0.5}>
+                            {target && (
+                                <Typography>
+                                    Download <strong>{target.name}</strong>, edit its JSON, and upload the updated file.
+                                </Typography>
+                            )}
+                            <Link component="button" type="button" onClick={() => void download()} disabled={Boolean(pending)}
+                                  aria-busy={pending === "download"} sx={{display: "inline-flex", gap: 0.5, alignItems: "center"}}>
+                                <Download fontSize="small" />
+                                {target ? "Download specification" : "Download JSON template"}
+                            </Link>
+                        </Stack>
+                    )}
                     <Paper
                         variant="outlined"
                         sx={{borderStyle: "dashed", p: 2}}

@@ -177,7 +177,7 @@ def test_firewall_gateway_generation_is_idempotent():
     assert [network['name'] for network in spec['networks']] == ['external', 'gateway']
 
 
-def test_replace_checks_permissions_lock_and_revision_inside_transaction():
+def test_replace_checks_permissions_and_revision_even_with_legacy_edit_marker():
     specs = LabSpecs.__new__(LabSpecs)
     specs.collection = DbCollections.CATALOG
     specs.db = MagicMock()
@@ -187,13 +187,11 @@ def test_replace_checks_permissions_lock_and_revision_inside_transaction():
     tx = MagicMock()
     specs.db.transaction.side_effect = lambda operation: operation(tx)
 
-    old = {**starter_spec(), 'id': 'existing#1234', 'discriminator': '1234',
+    old = {**starter_spec(), 'id': 'existing#1234', 'discriminator': '1234', 'status': 'edit',
            'instructor_id': [INSTRUCTOR.email], 'catalog_owner_uid': INSTRUCTOR.uid, 'creation_timestamp': 42}
     snapshot.to_dict.return_value = old
     with pytest.raises(Forbidden):
         require_replacement(old, OTHER)
-    with pytest.raises(Conflict):
-        require_replacement({**old, 'status': 'edit'}, INSTRUCTOR)
     with pytest.raises(Conflict):
         specs._replace(old['id'], starter_spec(), 'stale', INSTRUCTOR)
     tx.set.assert_not_called()
@@ -205,6 +203,7 @@ def test_replace_checks_permissions_lock_and_revision_inside_transaction():
     assert specs._replace(old['id'], updated, revision(old), INSTRUCTOR) == old['id']
     persisted = tx.set.call_args.args[1]
     assert persisted['summary']['name'] == 'Updated training lab'
+    assert 'status' not in persisted
     for field in ('id', 'discriminator', 'creation_timestamp', 'catalog_owner_uid', 'instructor_id'):
         assert persisted[field] == old[field]
 

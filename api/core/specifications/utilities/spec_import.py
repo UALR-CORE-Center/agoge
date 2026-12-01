@@ -14,12 +14,14 @@ from pydantic import ValidationError
 from common.constants.buckets import Buckets
 from common.constants.build_constants import BuildConstants
 from common.constants.database import DbCollections
-from common.constants.states import SpecificationStates
-from common.exceptions import AgogeValidationError, BaseAgogeException, Conflict, Forbidden, NotFound
+from common.exceptions import AgogeValidationError, BadRequest, BaseAgogeException, Forbidden, NotFound
 from common.models.agoge import CatalogModel
 from common.services.wireguard_lab_spec import UBUNTU_GATEWAY_IMAGE
 from common.utilities.gcp.cloud_logger import LoggerNames
 from common.utilities.gcp.compute.compute_image import ComputeImageAPI
+from common.utilities.gcp.compute.compute_machine_type import ComputeMachineTypesAPI
+from common.utilities.gcp.compute.image_compatibility import _machine_architecture, normalize_architecture
+from core.wireguard_student_image import student_image_boot_source
 from utilities.infrastructure_as_code.object_validators.routes import RoutesValidator
 
 from .file_manager import SpecFileManager
@@ -29,6 +31,7 @@ from .file_manager import SpecFileManager
 # dropping record identity and Unit/server values assigned during a build.
 _CATALOG_STATE = {
     'id', 'discriminator', 'creation_timestamp', 'catalog_owner_uid', 'can_replace',
+    'catalog_revision', 'draft_owner_uid', 'can_edit',
     'edit_id', 'parent_id', 'status', 'instructor_id', 'network_map', 'state',
     'state_timestamp', 'class_id', 'workspace_settings', 'join_code', 'test',
     'wireguard_endpoint', 'wireguard_lease', 'community_proxy_cleanup_pending', 'ctf_event_id',
@@ -45,6 +48,10 @@ _IMAGE_REF = re.compile(
 )
 _BUILT_IN_SCRIPTS = {'randomized-passwords.ps1', 'randomized-passwords.sh'}
 _INSTRUCTION_ID = re.compile(r'[a-f0-9]{32}')
+_CLOUD_FIELDS = {
+    'networks', 'servers', 'web_applications', 'routes', 'firewalls', 'firewall_rules',
+    'assessment', 'lms_integration', 'lms_quiz', 'ctf', 'escape_room',
+}
 
 
 def portable_spec(record: dict) -> dict:
@@ -91,9 +98,7 @@ def starter_spec() -> dict:
     }
 
 
-def can_replace(record: dict, requester) -> bool:
-    if record.get('status') == SpecificationStates.EDIT:
-        return False
+def may_edit(record: dict, requester) -> bool:
     if requester.is_admin:
         return True
     if record.get('catalog_owner_uid') == requester.uid:
@@ -110,9 +115,7 @@ def can_replace(record: dict, requester) -> bool:
 
 
 def require_replacement(record: dict, requester) -> None:
-    if record.get('status') == SpecificationStates.EDIT:
-        raise Conflict('This lab has an open editor draft. Complete the draft before replacing the catalog file.')
-    if not can_replace(record, requester):
+    if not may_edit(record, requester):
         raise Forbidden('Only the lab owner, a listed instructor, or an administrator can replace this spec. Upload a new copy instead.')
 
 
@@ -131,8 +134,11 @@ class SpecResources:
     def __init__(self, env: dict):
         self.env = env
         self.compute = None
+        self.machine_types = None
         self.bucket = None
         self.images = {}
+        self.image_architectures = {}
+        self.machines = {}
         self.scripts = {}
 
     def image(self, value: str, managed_gateway: bool = False) -> tuple[str, str | None]:
@@ -165,6 +171,7 @@ class SpecResources:
         image = reply.image if family else reply
         if image.status != 'READY':
             return 'not_ready', None
+        self.image_architectures[value] = normalize_architecture(getattr(image, 'architecture', None))
         if family:
             # Lab boot expects a pinned image outside the managed gateway path.
             concrete = image.self_link or ''
@@ -173,6 +180,23 @@ class SpecResources:
                 return 'unverified', None
             return 'available', f'projects/{match[1]}/global/images/{match[3]}'
         return 'available', explicit_value if relative else None
+
+    def machine(self, name: str) -> tuple[str, str | None]:
+        if name in self.machines:
+            return self.machines[name]
+        try:
+            if self.machine_types is None:
+                self.machine_types = ComputeMachineTypesAPI(
+                    self.env['project'], self.env['region'], self.env['zone'], log_name=LoggerNames.API,
+                )
+            machine = self.machine_types.get_resource(name)
+            result = 'available', _machine_architecture(machine)
+        except (NotFound, GoogleNotFound):
+            result = 'missing', None
+        except (BaseAgogeException, GoogleAPIError, GoogleAuthError, OSError):
+            result = 'unverified', None
+        self.machines[name] = result
+        return result
 
     def script(self, name: str) -> str:
         if name in _BUILT_IN_SCRIPTS:
@@ -191,7 +215,9 @@ class SpecResources:
         return self.scripts[name]
 
 
-def _check_resources(spec: dict, resources: SpecResources, remove_missing: bool) -> tuple[list, list, list]:
+def _check_resources(
+    spec: dict, resources: SpecResources, remove_missing: bool, verify_machines: bool = False,
+) -> tuple[list, list, list]:
     errors, missing, removed = [], [], []
     servers = spec.get('servers')
     if isinstance(servers, list):
@@ -215,6 +241,20 @@ def _check_resources(spec: dict, resources: SpecResources, remove_missing: bool)
                     'unverified': 'Agoge could not verify this image. Check its reference and image read permissions.',
                 }
                 errors.append(issue(path, messages[status]))
+            machine_name = server.get('machine_type')
+            if verify_machines and status == 'available' and not server.get('wireguard_gateway'):
+                machine_path = f'servers.{index}.machine_type'
+                if not isinstance(machine_name, str) or not re.fullmatch(_IMAGE_NAME, machine_name):
+                    errors.append(issue(machine_path, 'Select a machine type for this server.'))
+                else:
+                    machine_status, machine_arch = resources.machine(machine_name)
+                    image_arch = resources.image_architectures.get(image)
+                    if machine_status == 'missing':
+                        errors.append(issue(machine_path, 'This machine type is unavailable in the lab deployment zone.'))
+                    elif machine_status == 'unverified':
+                        errors.append(issue(machine_path, 'Agoge could not verify this machine type. Check Compute read access.'))
+                    elif image_arch and machine_arch and image_arch != machine_arch:
+                        errors.append(issue(machine_path, f'This machine uses {machine_arch}; the boot image uses {image_arch}.'))
             if pinned:
                 server['image'] = pinned
             kept.append(server)
@@ -279,12 +319,41 @@ def _check_instructions(spec: dict, db, remove_missing: bool) -> tuple[list, lis
 
 def _shape_errors(spec: dict) -> list[dict]:
     errors = []
-    if spec.get('build_type') not in ('unit', 'escape_room'):
-        errors.append(issue('build_type', 'Choose unit or escape_room for a catalog lab.'))
+    lab_type = spec.get('lab_type')
+    mode = spec.get('build_type')
+    is_twin_only = lab_type == BuildConstants.LabType.DIGITAL_TWIN
+    managed = spec.get('managed_cloud_connection') is True
+    if mode not in ('unit', 'escape_room', 'digital_twin'):
+        errors.append(issue('build_type', 'Choose a supported catalog lab type.'))
+    if (mode == 'digital_twin') != is_twin_only:
+        errors.append(issue('lab_type', 'The Digital Twin Only build type requires the Digital Twin Only lab type.'))
+    try:
+        selected_type = BuildConstants.LabType(lab_type) if lab_type is not None else None
+    except ValueError:
+        selected_type = None  # CatalogModel reports the invalid enum value.
+    if selected_type is not None and spec.get('unit_type', 'solo') != selected_type.unit_type:
+        errors.append(issue('unit_type', 'The workspace type must match the selected lab type.'))
     summary = spec.get('summary')
     name = summary.get('name') if isinstance(summary, dict) else None
     if not isinstance(name, str) or not re.search(r'[a-z0-9]', name.lower()):
         errors.append(issue('summary.name', 'Enter a lab name with at least one letter or number.'))
+    if is_twin_only or managed:
+        if any(spec.get(field) for field in _CLOUD_FIELDS):
+            label = 'Digital Twin Only' if is_twin_only else 'managed cloud connection'
+            errors.append(issue('lab_type', f'A {label} lab cannot define cloud topology or assessment sections.'))
+        if managed and lab_type not in (
+            BuildConstants.LabType.CONNECTED_CLOUD, BuildConstants.LabType.CONNECTED_CLOUD_DIGITAL_TWIN,
+        ):
+            errors.append(issue('lab_type', 'The managed cloud connection requires a Cloud Connection lab type.'))
+        if managed and mode != 'unit':
+            errors.append(issue('build_type', 'A managed Cloud Connection requires a cloud lab build.'))
+        if is_twin_only and spec.get('student_image'):
+            errors.append(issue('student_image', 'Digital Twin Only does not use a student server image.'))
+        if managed and not spec.get('student_image'):
+            errors.append(issue('student_image', 'Select a registered student image for the cloud connection.'))
+        return errors
+    if spec.get('student_image'):
+        errors.append(issue('student_image', 'A managed Cloud Connection is required to configure a student image.'))
     if not spec.get('servers') and not spec.get('web_applications'):
         errors.append(issue('servers', 'Add at least one server or web application to build this lab.'))
     if isinstance(spec.get('networks'), list):
@@ -299,6 +368,11 @@ def _shape_errors(spec: dict) -> list[dict]:
             if server['name'] in names:
                 errors.append(issue(f'servers.{index}.name', 'Give each server a unique name.'))
             names.add(server['name'])
+        if selected_type is not None:
+            has_gateway = any(isinstance(server, dict) and server.get('wireguard_gateway') is True
+                              for server in spec['servers'])
+            if has_gateway != selected_type.has_cloud_connection:
+                errors.append(issue('lab_type', 'A Cloud Connection lab must define a WireGuard gateway or use a managed connection.'))
     return errors
 
 
@@ -322,12 +396,26 @@ def _assessment_errors(spec: dict) -> list[dict]:
 
 def inspect_spec(
     uploaded: dict, env: dict, requester, *, remove_missing: bool = False,
-    previous: dict | None = None,
+    previous: dict | None = None, verify_machines: bool = False,
 ) -> tuple[dict, SpecFileManager | None]:
     """Return a report and, on success, the validated data ready to persist."""
     portable = portable_spec(uploaded)
     manager = SpecFileManager(env_dict=env)
-    errors, missing, removed = _check_resources(portable, SpecResources(env), remove_missing)
+    typed = portable.get('lab_type')
+    managed = portable.get('managed_cloud_connection') is True
+    if typed == BuildConstants.LabType.DIGITAL_TWIN or managed:
+        errors, missing, removed = [], [], []
+        if managed and portable.get('student_image'):
+            try:
+                student_image_boot_source(env, manager.db, portable['student_image'])
+            except BadRequest as error:
+                errors.append(issue('student_image', error.message))
+            except (GoogleAPIError, GoogleAuthError, OSError):
+                errors.append(issue('student_image', 'Agoge could not verify the student image. Check project permissions.'))
+    else:
+        errors, missing, removed = _check_resources(
+            portable, SpecResources(env), remove_missing, verify_machines,
+        )
     instruction_errors, missing_instructions, removed_instructions = _check_instructions(portable, manager.db, remove_missing)
     errors.extend(instruction_errors)
     missing.extend(missing_instructions)

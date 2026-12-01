@@ -67,7 +67,7 @@ export const WorkoutModal: React.FC<WorkoutModalProps> = (props) => {
     const [remotePeersAvailable, setRemotePeersAvailable] = useState(false);
     const [studentImage, setStudentImage] = useState("");
     const [studentImagesAvailable, setStudentImagesAvailable] = useState(false);
-    const wireguardLab = isWireGuardLab(selectedRow);
+    const wireguardLab = isWireGuardLab(selectedRow) || selectedRow.managed_cloud_connection === true;
     const managedWireguardLab = selectedRow.managed_wireguard === true;
 
     const userId = user ? user.uid : "";

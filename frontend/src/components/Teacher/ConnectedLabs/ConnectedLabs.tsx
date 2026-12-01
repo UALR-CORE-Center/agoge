@@ -27,16 +27,26 @@ export default function ConnectedLabs() {
     const location = useLocation();
     const unitId = params.get("unit");
     const unitName = typeof location.state?.unitName === "string" ? location.state.unitName : undefined;
+    const digitalTwinName = !unitId && typeof location.state?.digitalTwinName === "string"
+        ? location.state.digitalTwinName : undefined;
     const [sessions, setSessions] = useState<DigitalTwinSession[]>([]);
     const [enabled, setEnabled] = useState(false);
     const [loading, setLoading] = useState(true);
     const [refresh, setRefresh] = useState(0);
     const [listError, setListError] = useState<string | null>(null);
     const [actionError, setActionError] = useState<string | null>(null);
-    const [starting, setStarting] = useState(false);
+    const [starting, setStarting] = useState(Boolean(digitalTwinName));
+    const [launchName, setLaunchName] = useState(digitalTwinName);
     const [busyId, setBusyId] = useState<string | null>(null);
     const [endSession, setEndSession] = useState<DigitalTwinSession | null>(null);
     const [publisher, setPublisher] = useState<PublisherSettings | null>(null);
+
+    useEffect(() => {
+        if (digitalTwinName) {
+            setLaunchName(digitalTwinName);
+            setStarting(true);
+        }
+    }, [digitalTwinName]);
 
     useEffect(() => {
         let cancelled = false;
@@ -108,7 +118,7 @@ export default function ConnectedLabs() {
                 <Stack direction={{xs: "column", sm: "row"}} spacing={1} alignItems={{sm: "center"}}>
                     {enabled && (!unitId || visibleSessions.length === 0) && (
                         <Button variant="contained" startIcon={<Add />} disabled={loading || Boolean(listError) || busyId !== null}
-                            onClick={() => setStarting(true)}>
+                            onClick={() => { setLaunchName(undefined); setStarting(true); }}>
                             {unitId ? "Enable digital twin" : "Start digital twin"}
                         </Button>
                     )}
@@ -176,7 +186,7 @@ export default function ConnectedLabs() {
                     );
                 })}
             </Stack>
-            {starting && <StartDigitalTwinDialog key={unitId ?? "standalone"} unitId={unitId} unitName={unitName}
+            {starting && enabled && <StartDigitalTwinDialog key={unitId ?? "standalone"} unitId={unitId} unitName={unitName ?? launchName?.slice(0, 100)}
                 onClose={() => setStarting(false)} onStart={startSession} />}
             <Dialog open={endSession !== null} onClose={busyId ? undefined : () => setEndSession(null)}
                 aria-labelledby="end-digital-twin-title">

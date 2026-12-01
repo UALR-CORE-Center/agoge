@@ -1,3 +1,4 @@
+import {LabType} from "./labType";
 import {LMSQuiz} from "./specificationEdit.model";
 
 export interface TeachingConcepts {
@@ -259,6 +260,10 @@ export interface Unit {
 export interface Specification extends Unit {
     discriminator: string;
     can_replace?: boolean;
+    can_edit?: boolean;
+    lab_type?: LabType;
+    managed_cloud_connection?: boolean;
+    student_image?: string | null;
     lms_quiz?: LMSQuiz
 }
 
@@ -281,4 +286,5 @@ export interface SpecificationValidationReport {
 export interface SpecificationDownload {
     filename: string;
     spec: SpecificationDocument;
+    replace_revision?: string;
 }

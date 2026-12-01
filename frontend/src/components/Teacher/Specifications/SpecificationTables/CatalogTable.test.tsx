@@ -3,7 +3,7 @@ import {cleanup, fireEvent, render, screen, waitFor, within} from '@testing-libr
 import React, {type ComponentProps} from 'react';
 import {MemoryRouter} from 'react-router-dom';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {URL_TEACHER_SPECIFICATION_EDIT, URL_TEACHER_UNIT} from '../../../../router/urls';
+import {URL_TEACHER_CONNECTED_LABS, URL_TEACHER_UNIT} from '../../../../router/urls';
 import {SpecificationStates} from '../../../../types/AgogeStates';
 import CatalogTable from './CatalogTable';
 
@@ -12,7 +12,6 @@ const mocks = vi.hoisted(() => ({
     showModal: vi.fn(),
     list: vi.fn(),
     downloadSpecification: vi.fn(),
-    downloadSpecificationTemplate: vi.fn(),
     getSpecificationFile: vi.fn(),
     del: vi.fn(),
     editor: vi.fn(),
@@ -34,7 +33,6 @@ vi.mock('../../../../services/Specification/specification.service', () => ({
     specificationService: {
         list: mocks.list,
         downloadSpecification: mocks.downloadSpecification,
-        downloadSpecificationTemplate: mocks.downloadSpecificationTemplate,
         getSpecificationFile: mocks.getSpecificationFile,
         del: mocks.del,
     },
@@ -46,12 +44,28 @@ vi.mock('../../../../services/Unit/unit.service', () => ({unitService: {create: 
 vi.mock('../../../../services/WireGuard/wireguard.service', () => ({
     wireguardService: {createLab: mocks.wireguardBuild},
 }));
-vi.mock('./CatalogDetailsDialog', () => ({default: () => null}));
+vi.mock('../NewEditor/Editor', () => ({
+    SpecificationEditor: ({editId, onClose, onSaved}: {
+        editId: string;
+        onClose: () => void;
+        onSaved: (published: {id: string}) => Promise<void>;
+    }) => (
+        <>
+            <div>Editor {editId}</div>
+            <button onClick={onClose}>Cancel edit</button>
+            <button onClick={() => void onSaved({id: first.id})}>Save edit</button>
+        </>
+    ),
+}));
 vi.mock('./BuildWaitDialog', () => ({default: () => null}));
 vi.mock('./FileUploadDialog', () => ({
-    default: (props: unknown) => {
+    default: (props: ComponentProps<typeof import('./FileUploadDialog')['default']>) => {
         mocks.upload(props);
-        return <div role="dialog">Upload lab specification</div>;
+        return (
+            <div role="dialog" aria-label="Upload lab specification">
+                <button onClick={props.onClose}>Cancel upload</button>
+            </div>
+        );
     },
 }));
 vi.mock('./WorkoutModal', () => ({
@@ -104,7 +118,10 @@ describe('Lab catalog', () => {
         expect(screen.queryByText('Description')).toBeNull();
 
         fireEvent.click(within(row).getByRole('button', {name: 'Network lab'}));
-        expect(mocks.showModal).toHaveBeenCalledWith(expect.anything(), {specification: second});
+        const details = await screen.findByRole('dialog', {name: 'Network lab details'});
+        expect(within(details).getByText('Second spec')).toBeTruthy();
+        fireEvent.click(within(details).getByRole('button', {name: 'Close catalog details'}));
+        await waitFor(() => expect(screen.queryByRole('dialog', {name: 'Network lab details'})).toBeNull());
 
         fireEvent.click(within(row).getByRole('button', {name: 'Build Network lab'}));
         fireEvent.click(within(screen.getByRole('dialog', {name: 'Network lab'})).getByText('Submit build'));
@@ -130,20 +147,21 @@ describe('Lab catalog', () => {
         expect(mocks.build).not.toHaveBeenCalled();
     });
 
-    it('downloads both templates and exact row specs and lets an instructor validate a restricted row', async () => {
+    it('downloads the exact saved spec from details and lets an instructor validate a restricted row', async () => {
         mocks.admin = false;
         const file = new File(['{}'], 'lab.json', {type: 'application/json'});
         mocks.getSpecificationFile.mockResolvedValue(file);
         mount();
         const row = await catalogRow(1);
 
-        fireEvent.click(screen.getByRole('button', {name: 'Download template'}));
-        await waitFor(() => expect(mocks.downloadSpecificationTemplate).toHaveBeenCalledOnce());
-        await waitFor(() => expect(screen.queryByRole('button', {name: 'Download template'})?.hasAttribute('disabled')).toBe(false));
-
-        fireEvent.click(within(row).getByRole('button', {name: 'Download Network lab'}));
+        expect(screen.queryByRole('button', {name: 'Download template'})).toBeNull();
+        expect(within(row).queryByRole('button', {name: 'Download Network lab'})).toBeNull();
+        fireEvent.click(within(row).getByRole('button', {name: 'Network lab'}));
+        const details = await screen.findByRole('dialog', {name: 'Network lab details'});
+        expect(within(details).queryByRole('button', {name: 'Edit'})).toBeNull();
+        fireEvent.click(within(details).getByRole('button', {name: 'Download specification'}));
         expect(mocks.downloadSpecification).toHaveBeenCalledWith(second.id);
-        await waitFor(() => expect(within(row).getByRole('button', {name: 'Actions for Network lab'}).hasAttribute('disabled')).toBe(false));
+        fireEvent.click(await within(details).findByRole('button', {name: 'Close catalog details'}));
 
         expect(within(row).queryByRole('button', {name: 'Delete Network lab'})).toBeNull();
         fireEvent.click(within(row).getByRole('button', {name: 'Actions for Network lab'}));
@@ -156,17 +174,79 @@ describe('Lab catalog', () => {
         })));
     });
 
-    it('creates a visual edit for the chosen row and confirms admin deletion by name', async () => {
+    it('switches from details to the same editor and retains Edit after cancelling a draft', async () => {
+        mocks.list.mockResolvedValue([{...first, can_edit: true, can_replace: false}]);
+        mount();
+        const row = await catalogRow();
+        fireEvent.click(within(row).getByRole('button', {name: 'Network lab'}));
+        const details = await screen.findByRole('dialog', {name: 'Network lab details'});
+        fireEvent.click(within(details).getByRole('button', {name: 'Edit'}));
+        expect(mocks.editor).toHaveBeenCalledWith(SpecificationStates.EDIT, first.id);
+        expect(await within(details).findByText('Editor edit-id')).toBeTruthy();
+        expect(screen.getByRole('dialog', {name: 'Edit Network lab'})).toBe(details);
+        expect(within(details).queryByRole('button', {name: 'Close catalog details'})).toBeNull();
+        fireEvent.click(within(details).getByRole('button', {name: 'Cancel edit'}));
+
+        expect(await within(details).findByText('First spec')).toBeTruthy();
+        fireEvent.click(within(details).getByRole('button', {name: 'Close catalog details'}));
+        expect(await screen.findByRole('button', {name: 'Edit Network lab'})).toBeTruthy();
+    });
+
+    it('reopens the saved details with the current title, description and actions', async () => {
+        mocks.list.mockResolvedValueOnce([first]).mockResolvedValueOnce([{
+            ...first, summary: {name: 'Renamed lab', description: 'Updated description'},
+        }]);
+        mount();
+        const row = await catalogRow();
+        fireEvent.click(within(row).getByRole('button', {name: 'Network lab'}));
+        const details = await screen.findByRole('dialog', {name: 'Network lab details'});
+        fireEvent.click(within(details).getByRole('button', {name: 'Edit'}));
+        fireEvent.click(await within(details).findByRole('button', {name: 'Save edit'}));
+
+        const saved = await screen.findByRole('dialog', {name: 'Renamed lab details'});
+        expect(saved).toBe(details);
+        expect(within(saved).getByText('Updated description')).toBeTruthy();
+        expect(within(saved).getByRole('button', {name: 'Edit'})).toBeTruthy();
+    });
+
+    it('opens the embedded editor for the selected creation type', async () => {
+        mount();
+        await catalogRow();
+        fireEvent.click(screen.getByRole('button', {name: 'Create specification'}));
+        fireEvent.click(screen.getByRole('menuitem', {name: 'Digital Twin Only'}));
+        expect(mocks.editor).toHaveBeenCalledWith(SpecificationStates.CREATE, undefined, 'digital_twin');
+        const editor = await screen.findByRole('dialog', {name: 'Create specification: Digital Twin Only'});
+        expect(await within(editor).findByText('Editor edit-id')).toBeTruthy();
+    });
+
+    it('cancels replace from file without changing the row actions and confirms deletion by name', async () => {
         mount();
         const row = await catalogRow();
         fireEvent.click(within(row).getByRole('button', {name: 'Edit Network lab'}));
-        fireEvent.click(screen.getByRole('menuitem', {name: 'Edit in browser'}));
-        expect(mocks.editor).toHaveBeenCalledWith(SpecificationStates.EDIT, first.id);
-        await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith(`${URL_TEACHER_SPECIFICATION_EDIT}/edit-id`));
+        fireEvent.click(screen.getByRole('menuitem', {name: 'Replace from file'}));
+        const upload = await screen.findByRole('dialog', {name: 'Upload lab specification'});
+        expect(mocks.upload).toHaveBeenCalledWith(expect.objectContaining({
+            target: {id: first.id, name: first.summary.name},
+        }));
+        fireEvent.click(within(upload).getByRole('button', {name: 'Cancel upload'}));
+        expect(await within(row).findByRole('button', {name: 'Edit Network lab'})).toBeTruthy();
+        expect(mocks.editor).not.toHaveBeenCalled();
+
         fireEvent.click(within(row).getByRole('button', {name: 'Delete Network lab'}));
         fireEvent.change(screen.getByRole('textbox', {name: 'Confirmation'}), {target: {value: 'Network lab'}});
         fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', {name: 'Delete'}));
         expect(mocks.del).toHaveBeenCalledWith(first.id);
         await waitFor(() => expect(screen.getAllByRole('button', {name: 'Build Network lab'})).toHaveLength(1));
+    });
+
+    it('launches digital-twin-only setup without creating a cloud Unit', async () => {
+        mocks.list.mockResolvedValue([{
+            ...first, build_type: 'digital_twin', lab_type: 'digital_twin', summary: {name: 'Factory twin'},
+        }]);
+        mount();
+        fireEvent.click(await screen.findByRole('button', {name: 'Build Factory twin'}));
+        expect(mocks.navigate).toHaveBeenCalledWith(URL_TEACHER_CONNECTED_LABS, {state: {digitalTwinName: 'Factory twin'}});
+        expect(mocks.build).not.toHaveBeenCalled();
+        expect(mocks.wireguardBuild).not.toHaveBeenCalled();
     });
 });

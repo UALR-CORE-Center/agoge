@@ -9,9 +9,10 @@ interface Props {
     value: string;
     onChange: (image: string) => void;
     onAvailabilityChange: (available: boolean) => void;
+    disabled?: boolean;
 }
 
-export const WireGuardStudentImageSelector: React.FC<Props> = ({open, value, onChange, onAvailabilityChange}) => {
+export const WireGuardStudentImageSelector: React.FC<Props> = ({open, value, onChange, onAvailabilityChange, disabled}) => {
     const [images, setImages] = useState<AgogeImage[]>([]);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -56,7 +57,7 @@ export const WireGuardStudentImageSelector: React.FC<Props> = ({open, value, onC
         {!loading && !error && images.length === 0 && <Alert severity="info">
             Check in an AMD64 student image with an SSH, RDP, or VNC display connection and password in Server Manager before building.
         </Alert>}
-        <FormControl fullWidth required margin="normal" disabled={loading || !!error || images.length === 0}>
+        <FormControl fullWidth required margin="normal" disabled={disabled || loading || !!error || images.length === 0}>
             <InputLabel id="wireguard-student-image-label">Student workstation image</InputLabel>
             <Select labelId="wireguard-student-image-label" label="Student workstation image" value={selectedImage ? value : ""}
                 onChange={event => onChange(event.target.value)}>

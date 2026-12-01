@@ -1,8 +1,9 @@
 from fastapi import APIRouter, Depends, UploadFile, HTTPException, Request, Response, File
 from urllib.parse import unquote
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 from starlette.concurrency import run_in_threadpool
 
+from common.constants.build_constants import BuildConstants
 from common.exceptions import NotFound, BadRequest, AgogeValidationError, ContentTooLarge, Conflict, Forbidden
 from common.models.users import AgogeUser
 from common.models.response import (
@@ -26,6 +27,11 @@ lab_spec_router = APIRouter(prefix="/lab-specs")
 logger = Logger(LoggerNames.API)
 
 
+class NewLabSpecification(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    lab_type: BuildConstants.LabType = BuildConstants.LabType.SOLO
+
+
 # Base LabSpec routes
 @lab_spec_router.get("/")
 async def list_specs(
@@ -39,19 +45,16 @@ async def list_specs(
         raise HTTPException(status_code=404)
 
 
-@lab_spec_router.post("/", description="Creates a blank Catalog specification object editing.")
-async def create(
+@lab_spec_router.post("/", description="Create an editable catalog draft for the selected lab type.")
+def create(
+    data: NewLabSpecification | None = None,
     env_dict: dict = Depends(get_cloud_env),
     user: AgogeUser = Depends(teacher_required),
 ) -> AgogeResponse[AgogeIDResponse]:
-    """
-    Processes action on specification based on `spec_action` in submitted JSON object
-
-    Returns: `{'build_id': edit_id}`
-    """
     try:
         logger.info(f'POST request for lab_specs.create from user {user.uid}', user=user.uid)
-        spec_id = LabSpecsEdit(env_dict).create(requester=user)
+        lab_type = data.lab_type if data else BuildConstants.LabType.SOLO
+        spec_id = LabSpecsEdit(env_dict).create(requester=user, lab_type=lab_type)
         return AgogeResponse(data=spec_id)
     except BadRequest as e:
         logger.error(e.message, user=user.uid)
@@ -196,6 +199,66 @@ async def get_specification_edit(
     except NotFound as e:
         logger.error(e.message, edit_id=edit_id, user=current_user.uid)
         raise HTTPException(status_code=400, detail=e.message)
+
+
+def _publication_error(error):
+    for kind, code in ((Forbidden, 403), (NotFound, 404), (Conflict, 409)):
+        if isinstance(error, kind):
+            return HTTPException(status_code=code, detail=error.message)
+    return HTTPException(status_code=400, detail=error.message)
+
+
+@lab_spec_router.post('/edit/{edit_id}/validate/')
+def validate_editor_specification(
+    edit_id: str,
+    data: dict,
+    response: Response,
+    env_dict: dict = Depends(get_cloud_env),
+    current_user: AgogeUser = Depends(teacher_required),
+) -> AgogeResponse[dict]:
+    response.headers['Cache-Control'] = 'no-store'
+    try:
+        spec = data.get('spec')
+        if not isinstance(spec, dict):
+            raise BadRequest('Provide a specification to validate.')
+        return AgogeResponse(data=LabSpecsEdit(env_dict).validate(edit_id, spec, current_user))
+    except (BadRequest, AgogeValidationError, Forbidden, NotFound, Conflict) as error:
+        raise _publication_error(error) from None
+
+
+@lab_spec_router.post('/edit/{edit_id}/download/')
+def download_editor_specification(
+    edit_id: str,
+    data: dict,
+    response: Response,
+    env_dict: dict = Depends(get_cloud_env),
+    current_user: AgogeUser = Depends(teacher_required),
+) -> AgogeResponse[dict]:
+    response.headers['Cache-Control'] = 'no-store'
+    try:
+        spec = data.get('spec')
+        if not isinstance(spec, dict):
+            raise BadRequest('Provide draft data to download.')
+        return AgogeResponse(data=LabSpecsEdit(env_dict).download(edit_id, spec, current_user))
+    except (BadRequest, Forbidden, NotFound) as error:
+        raise _publication_error(error) from None
+
+
+@lab_spec_router.post('/edit/{edit_id}/publish/')
+def publish_editor_specification(
+    edit_id: str,
+    data: dict,
+    env_dict: dict = Depends(get_cloud_env),
+    current_user: AgogeUser = Depends(teacher_required),
+) -> AgogeResponse[dict]:
+    try:
+        spec = data.get('spec')
+        if not isinstance(spec, dict):
+            raise BadRequest('Provide a specification to publish.')
+        spec_id = LabSpecsEdit(env_dict).publish(edit_id, spec, current_user)
+        return AgogeResponse(data={'id': spec_id})
+    except (BadRequest, AgogeValidationError, Forbidden, NotFound, Conflict) as error:
+        raise _publication_error(error) from None
 
 
 @lab_spec_router.post('/edit/{edit_id}/')

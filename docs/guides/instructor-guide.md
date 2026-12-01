@@ -20,14 +20,15 @@ Choose expiration dates and capacities conservatively. Allow time for late work,
 | --- | --- |
 | View active or expired Labs | **Teachers → Manage Labs** |
 | Build a Lab from a template | **Teachers → New Lab** |
-| Import a JSON template | **Teachers → New Lab → Upload specification** |
-| Check, edit, or download an existing template | **Teachers → New Lab → template row actions** |
+| Create a specification | **Teachers → New Lab → Create specification** |
+| View, edit, or download a specification | **Teachers → New Lab → select the specification name** |
+| Validate or replace a JSON file | **Teachers → New Lab → specification row menu** |
 | Manage reusable server images | **Teachers → Manage Servers** |
 | Configure your LMS connection | Account menu → **Settings** |
 
 ## Build a Lab from the catalog
 
-1. Open **Teachers → New Lab**. The page heading is **Lab Catalog**.
+1. Open **Teachers → New Lab**. The page heading is **Lab catalog**.
 2. Select a template name to review its description and details.
 3. Click **Build** on that template’s row.
 4. Set **Expires** to the final date and time learners should have access. Include any planned late-work window.
@@ -46,16 +47,19 @@ For Canvas, configure the **API Key (Canvas)** and **URL (Canvas)** under **Sett
 
 ## Start a digital twin
 
-Open **Teachers → Connected Labs** and choose **Start digital twin** to start a
-Digital Twin Only session. Enter a name, the duration, and the students'
-Agoge sign-in emails. The page
-displays the **Lab Connection ID** for the active session. Share the ID with
-students so they can enter it in their headsets. Keep the publisher configuration
-with the person who operates the equipment or simulator.
+Select **Build** on a **Digital Twin Only** specification in the Lab catalog
+to open the session form with its name filled in. To start a session directly,
+open **Teachers → Connected Labs** and choose **Start digital twin**. Set the
+duration, enter the students' Agoge sign-in emails under **Viewer emails**, and
+choose **Start session**. Share the **Lab Connection ID** from the instructor
+page with students so they can enter it in their headsets. Give the publisher
+configuration to the person who operates the equipment or simulator.
 
-To add a digital twin to a WireGuard cloud lab, open its instructor details
-page and choose **Manage digital twin**. The digital twin shares the lab's
-gateway number as its Lab Connection ID.
+For a cloud-connected lab with a digital twin, build the cloud lab first.
+Open **Manage digital twin** on its instructor details page and choose
+**Enable digital twin** to set the duration and viewers. The digital twin uses
+the cloud lab's gateway number as its Lab Connection ID. You can also use
+these steps to add a digital twin to an existing WireGuard cloud lab.
 
 See the [Connected Lab architecture](../operations/connected-lab-architecture.md)
 for the connectivity and resource requirements of each lab configuration.
@@ -180,58 +184,86 @@ Most table actions require selecting one or more learner rows first. Stopping un
 
 Expired Labs remain listed under **Expired Labs**, and their recorded assessment data may still be reviewed. Build, start, stop, rebuild, snapshot, and extension actions are disabled after expiration, so extend access before the displayed deadline.
 
+## View or change a catalog specification
+
+In **Teachers → New Lab**, select a specification name to review its
+configuration. Choose **Edit** in the same dialog to change the existing
+catalog entry if you have editing permission. The row menu also offers
+**Edit in browser**. To keep the original and make a separate version,
+choose **Create a copy** in that menu.
+
+Choose **Download specification** from the details dialog to work with the
+JSON locally. To update the existing entry from a file, choose **Replace from
+file** in that row's menu. That dialog opens for the selected entry and lets you
+download its current JSON before choosing a replacement.
+In edit mode, **Download specification** exports your current draft, including
+unsaved changes. You can download an incomplete draft to finish it locally.
+
 ## Validate and upload a lab specification
 
-Use **Download template** above the catalog for a starter JSON file, or use
-**Download** on an existing template’s row. Edit the file locally. Refer to
-**Manage Servers** on the destination Agoge site for image names.
+To add an entry from a JSON file, choose **Create specification → Upload from
+file**. Choose **Download JSON template** in the upload dialog for a starting
+file. Use **Manage Servers** on the destination site to find available image
+names.
 
-Choose **Upload specification** to add a new catalog entry. To update the
-same entry, use **Edit → Replace from file** when you have permission.
+1. Choose or drop the JSON file, then select **Validate**. Agoge checks the
+   specification and looks up its boot images, assessment scripts, and
+   supported site-hosted instruction references.
+2. If validation confirms a dependency is missing, replace the reference or
+   choose **Preview removing missing references**. Review the proposed
+   removals. If a removed server or script leaves a dependent setting behind,
+   download the cleaned JSON, correct the remaining issues, and validate the
+   updated file.
+3. When validation passes, choose **Save specification** to create an entry or
+   **Save replacement** to update the selected entry. If that entry changes
+   during your review, reopen it and validate against the current version
+   before saving.
 
-1. Choose the JSON file and select **Validate**. Agoge checks the file, boot
-   images, assessment scripts, and site-hosted instruction files.
-2. Review the reported errors. If validation confirms a reference is missing,
-   choose **Preview removing missing references**. Review the changes before
-   saving. Use **Download cleaned JSON** to make further fixes locally, then
-   select the updated file and validate it again.
-3. Save the validated specification. Then use **Build** on its catalog row
-   for a short test deployment.
-
-Use **Validate specification** in a row’s action menu to check an existing
-catalog entry. Validation runs without deploying a lab. Removing a missing
-reference changes the specification only. Cloud images, scripts, and lab
-resources are unaffected.
+Use **Validate specification** in a row's menu to check its current saved
+configuration. Validation reads the specification and dependencies without
+building a lab. A cleanup preview changes only the proposed JSON. Agoge
+reports a resource it cannot verify as an error, so resolve any access or
+configuration issue before saving. After saving a cloud lab template, use
+**Build** for a short test deployment to check provisioning and runtime behavior.
 
 ## Create a new lab template
 
-Open **Teachers → New Lab** and choose **Create a blank specification** below
-the catalog to use Agoge’s visual editor. Open a template’s **Edit** menu to
-edit or copy it. Use **Editor drafts** to resume earlier edits.
+Open **Teachers → New Lab** and choose **Create specification** above the
+catalog. The editor opens over the catalog with the settings for the selected
+type.
 
-The editor saves each valid step as you move forward. It uses this sequence:
-
-| Step | What to configure |
+| Type | What the specification defines |
 | --- | --- |
-| **Lab Summary** | Name, Author, Unit Type, teacher and student instructions, Description, and optional Teaching Concepts |
+| **Solo lab** | An isolated cloud Workout for each learner |
+| **Community lab** | Learner Workouts on a shared network, optionally with shared servers |
+| **Cloud-connected lab** | Cloud Workouts and a WireGuard connection to a registered remote lab |
+| **Digital Twin Only** | A VR telemetry session using the shared broker, without lab VMs |
+| **Cloud-connected lab with digital twin** | A cloud-connected lab with a VR telemetry session using the same Lab Connection ID |
+
+For cloud-connected specifications, choose the student workstation image in the
+editor. Select the remote lab when you build. Digital Twin Only specifications
+have summary and instruction fields. See the
+[Connected Lab architecture](../operations/connected-lab-architecture.md)
+for the resources each configuration uses. Use **Editor drafts** to resume an
+earlier edit.
+
+For **Solo lab** and **Community lab**, the editor shows the configuration on
+one page. Add networks before configuring server interfaces. Agoge saves the
+complete specification when you select **Save specification**.
+
+| Section | What to configure |
+| --- | --- |
+| **Lab Summary** | Name, Author, teacher and student instructions, Description, and optional Teaching Concepts |
 | **Networks** | Network name, private IPv4 range in CIDR notation, and Promiscuous Mode when traffic monitoring is required |
 | **Servers** | Reusable Server Image, machine type, disk size, network interface, addressing, visibility, sharing, and outbound-traffic settings |
 | **Web Applications** | Optional application Name, Host Name, and Starting Directory |
 | **Assessment** | Optional questions and automated assessment script configuration |
-| **Review** | Validate the complete template, return to any flagged section, and publish it |
-
-### Choose the Unit Type
-
-- **Solo** creates an isolated Workout for each learner.
-- **Community** places learner Workouts in a shared network environment and can include shared community servers.
-
-Use Community only when learners are intentionally expected to interact across the shared environment.
 
 ### Configure networks
 
 The editor begins with an **external** network. Enter a valid private IPv4 range in CIDR notation. Enable **Promiscuous Mode** only when a server must observe network traffic for an exercise.
 
-At least one saved network is required before you can configure servers.
+Add at least one network to the specification before configuring server interfaces.
 
 ### Configure servers
 
@@ -243,7 +275,7 @@ Add each server and select its reusable **Server Image**. Configure its machine 
 - **Enable External NAT** when the exercise requires outbound internet access.
 - **Enable Direct Connections** when learners should connect directly to the server.
 
-Connection credentials and protocols are part of the reusable server image's **Human Interaction** configuration under **Manage Servers**; they are not selected in this template step. The standard connection dialog presents RDP and SSH details, so verify any deployment-specific protocol extension before assigning it to learners.
+Set connection credentials and protocols in the reusable server image's **Human Interaction** configuration under **Manage Servers**. The standard connection dialog presents RDP and SSH details. Verify any deployment-specific protocol extension before assigning it to learners.
 
 ### Configure web applications and assessments
 
@@ -251,11 +283,16 @@ Use **Add Web Application** to define an application by Name, Host Name, and opt
 
 Assessments are optional. Add clear questions and, when needed, an assessment script and its install server. Verify exact-answer questions carefully because learners submit responses one question at a time.
 
-### Review and publish
+### Validate and save
 
-On **Review**, inspect every section and use the section links to fix validation errors. Click **Publish** when the template is ready.
+Select **Save specification** to check the entire form and its referenced
+resources. Agoge checks network and server references, selected machine types,
+images, assessment scripts, and supported site-hosted instructions. Correct any
+reported fields and save again. **Cancel → Discard changes** closes the draft
+and leaves the existing catalog entry as it was.
 
-After publishing, build a short-lived, one-participant, non-LMS Lab. Claim it with a test email and verify:
+After publishing a cloud lab template, build a short-lived, one-participant,
+non-LMS Lab. Claim it with a test email and verify:
 
 - Provisioning completes.
 - Instructions open.

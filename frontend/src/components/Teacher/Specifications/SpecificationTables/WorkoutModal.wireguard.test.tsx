@@ -49,6 +49,25 @@ describe("WireGuard build flow", () => {
         expect(screen.queryByLabelText("Build with LMS")).not.toBeInTheDocument();
     });
 
+    it("uses the saved student image for a managed cloud connection spec", async () => {
+        const submit = vi.fn();
+        render(<WorkoutModal open user={null} onClose={vi.fn()} onSubmit={submit}
+            selectedRow={{id: "catalog-hybrid", summary: {name: "Hybrid lab"},
+                managed_cloud_connection: true, student_image: "student-kali-record", servers: []}} />);
+        const peerSelect = await screen.findByRole("combobox", {name: /Remote peer/});
+        await waitFor(() => expect(peerSelect).not.toHaveAttribute("aria-disabled", "true"));
+        fireEvent.mouseDown(peerSelect);
+        fireEvent.click(screen.getByRole("option", {name: /remote-lab-01/}));
+        const button = screen.getByRole("button", {name: "Build Lab"});
+        expect(button).toBeEnabled();
+        fireEvent.click(button);
+
+        expect(submit).toHaveBeenCalledWith(expect.objectContaining({
+            build_file: "catalog-hybrid", remote_peer_id: "remote-lab-01",
+        }));
+        expect(submit.mock.calls[0][0]).not.toHaveProperty("student_image");
+    });
+
     it("leaves ordinary catalog builds independent of remote peer enrollment", async () => {
         const submit = vi.fn();
         render(<WorkoutModal open user={null} onClose={vi.fn()} onSubmit={submit}

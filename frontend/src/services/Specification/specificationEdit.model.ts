@@ -1,5 +1,6 @@
 import {AssessmentScriptLanguages, Firewalls, UnitType} from "../../types/BuildConstants";
 import {CtfSpec} from "../Ctf/ctf.model";
+import {LabType} from "./labType";
 // TODO: Some of these objects are duplicates of what already exists in /types.
 //  Revisit these models to ensure that they need to exist here
 
@@ -81,7 +82,7 @@ interface Nic {
     internal_ip?: string | null;
     subnet_name?: string;
     external_nat?: boolean;
-    external_ip_name?: string;
+    external_ip_name?: string | null;
     ip_aliases?: string[];
     direct_connect?: boolean;
 }
@@ -149,7 +150,7 @@ export interface Server {
     can_ip_forward?: boolean;
     wireguard_gateway?: boolean;
     wireguard_endpoint_id?: string;
-    startup_script?: string;
+    startup_script?: string | null;
     routes?: Route[];
     nics?: Nic[];
     human_interaction?: HumanInteraction[];
@@ -187,6 +188,9 @@ export interface Summary {
 }
 
 export interface SpecificationEdit {
+    lab_type?: LabType | null;
+    managed_cloud_connection?: boolean;
+    student_image?: string | null;
     assessment?: Assessment,
     rubric_support?: boolean;
     lms_quiz?: LMSQuiz;

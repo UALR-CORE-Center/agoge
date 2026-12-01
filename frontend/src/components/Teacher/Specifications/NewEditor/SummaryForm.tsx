@@ -17,7 +17,7 @@ import {docsService} from "../../../../services/Documents/docs.service";
 import {TeachingConcept} from "../../../../services/Specification/specificationEdit.model";
 import {mapTeachingConcepts, TeachingConcepts} from "../../../../types/BuildConstants";
 import ChipListView from "../../../Common/ChipListView";
-import {CommonEditorChildrenProps, EDITOR_UNIT_TYPES, SummaryFormKeys} from "./utils/EditorTypes";
+import {CommonEditorChildrenProps, EDITOR_UNIT_TYPES, EditorUnitType, SummaryFormKeys} from "./utils/EditorTypes";
 import {
     FormAutocompleteField,
     FormFields,
@@ -34,6 +34,7 @@ interface Props extends CommonEditorChildrenProps {
     formHook: IUseFormHook;
     teacherFiles: DocSummary[];
     studentFiles: DocSummary[];
+    unitTypes?: EditorUnitType[];
 }
 
 
@@ -44,6 +45,7 @@ const SummaryForm: React.FC<Props> = (props: Props) => {
     const [loading, setLoading] = useState(false);
     const [openDialog, setOpenDialog] = useState<null | "teacher" | "student">(null);
     const [fileName, setFileName] = useState("");
+    const unitTypes = props.unitTypes ?? EDITOR_UNIT_TYPES;
 
     const handleCreateNewFile = async () => {
         if (!fileName.trim() || !openDialog) return;
@@ -136,37 +138,37 @@ const SummaryForm: React.FC<Props> = (props: Props) => {
             </FormGroupOutline>
 
 
-            <FormGroupOutline showOverlay={props.disableForm}>
+            {unitTypes.length > 1 && <FormGroupOutline showOverlay={props.disableForm}>
 
                 <FormGroup>
                     <StyledFormFieldLabel>Unit Type<RequiredMark/></StyledFormFieldLabel>
                     <Stack>
                         <Typography variant={'subtitle2'}>Defines the type of unit setup.</Typography>
                         <ul style={{margin: theme.spacing(.5)}}>
-                            <li>
+                            {unitTypes.includes('solo' as EditorUnitType) && <li>
                                 <Typography variant={'subtitle2'}>
                                     'Solo' means each student gets their own isolated workout lab, independent of
                                     others.
                                 </Typography>
-                            </li>
-                            <li>
+                            </li>}
+                            {unitTypes.includes('community' as EditorUnitType) && <li>
                                 <Typography variant={'subtitle2'}>
                                     'Community' means all workouts are built within a shared network environment, where
                                     resources might be shared among students.
                                 </Typography>
-                            </li>
-                            <li>
+                            </li>}
+                            {unitTypes.includes('ctf') && <li>
                                 <Typography variant={'subtitle2'}>
-                                    'CTF' is a solo lab run as a capture-the-flag event. A CTF step is added after
+                                    'CTF' is a solo lab run as a capture-the-flag event. A CTF section is added after
                                     Servers to set the event name, scoring, and flags.
                                 </Typography>
-                            </li>
+                            </li>}
                         </ul>
                     </Stack>
 
                     <FormAutocompleteField
                         required
-                        options={EDITOR_UNIT_TYPES}
+                        options={unitTypes}
                         formKey={SummaryFormKeys.summaryUnitType}
                         disabled={props.disableForm}
                         fieldFn={(key) => props.formHook.getFormField(key)}
@@ -175,7 +177,7 @@ const SummaryForm: React.FC<Props> = (props: Props) => {
                         }}
                     />
                 </FormGroup>
-            </FormGroupOutline>
+            </FormGroupOutline>}
 
 
             <FormGroupOutline showOverlay={props.disableForm}>

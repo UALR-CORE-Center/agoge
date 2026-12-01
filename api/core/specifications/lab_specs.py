@@ -23,7 +23,9 @@ from common.utilities.gcp.cloud_logger import Logger, LoggerNames
 
 from .utilities.language_lookup import LanguageLookup
 from .utilities.file_manager import SpecFileManager
-from .utilities.spec_import import can_replace, inspect_spec, portable_spec, require_replacement, revision, starter_spec
+from .utilities.spec_import import (
+    inspect_spec, may_edit, portable_spec, require_replacement, revision, starter_spec,
+)
 
 
 class LabSpecs:
@@ -55,18 +57,26 @@ class LabSpecs:
     def list(self, requester=None) -> list[CatalogListItem]:
         if specs := self.db.query(collection_name=self.collection):
             if requester is not None:
-                specs = [{**spec, 'can_replace': can_replace(spec, requester)} for spec in specs]
+                permitted = []
+                for spec in specs:
+                    editable = may_edit(spec, requester)
+                    permitted.append({**spec, 'can_replace': editable, 'can_edit': editable})
+                specs = permitted
             return ModelValidator(model=CatalogListItem).load(data=specs, halt_on_error=False)
         raise NotFound
 
     def download(self, spec_id: str, requester) -> dict:
         spec = self._catalog_record(spec_id)
         filename = re.sub(r'[^a-zA-Z0-9_.-]+', '-', spec_id).strip('-.') or 'agoge-lab'
-        return {
+        editable = may_edit(spec, requester)
+        result = {
             'spec': portable_spec(spec),
             'filename': f'{filename}.json',
-            'can_replace': can_replace(spec, requester),
+            'can_replace': editable,
         }
+        if editable:
+            result['replace_revision'] = revision(spec)
+        return result
 
     @staticmethod
     def template() -> dict:

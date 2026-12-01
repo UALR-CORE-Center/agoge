@@ -3,9 +3,9 @@
   "name": "Agoge Cyber Labs",
   "icons": [
     {
-      "src": "images/core-favicon.ico",
-      "sizes": "16x16 24x24 32x32 48x48 64x64",
-      "type": "image/x-icon"
+      "src": "images/agoge-tab-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
     },
     {
       "src": "images/core-app-192.png",

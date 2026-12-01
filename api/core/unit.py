@@ -30,11 +30,12 @@ from common.utilities.gcp.cloud_logger import Logger, LoggerNames
 from common.utilities.gcp.pubsub_manager import PubSubManager
 from common.utilities.id_generator import IdGenerator
 from common.services.wireguard_endpoint import WireGuardEndpointRegistry
-from common.services.wireguard_lab_spec import configure_kit_topology
+from common.services.wireguard_lab_spec import configure_kit_topology, default_wireguard_spec
 from common.services.wireguard_provisioning import WireGuardProvisioningService, resolve_remote_peer_id
 from common.utilities.timestamps import Timestamps
 
 from core.unit_access import UnitAccess
+from core.wireguard_student_image import student_image_boot_source
 
 from utilities.lms.lms_canvas import LMSSpecCanvas
 from utilities.lms.lms_google_classroom import LMSSpecGoogleClassroom, LMSGoogleClassroom
@@ -246,6 +247,21 @@ class Unit:
                           self.db.get(collection_name=DbCollections.CATALOG, doc_id=build_type))
             if not build_spec:
                 raise NotFound(f'Specification not found. Invalid build type {build_type}')
+            if (build_spec.get('build_type') == BuildConstants.BuildType.DIGITAL_TWIN.value
+                    or build_spec.get('lab_type') == BuildConstants.LabType.DIGITAL_TWIN.value):
+                raise BadRequest('Start this lab as a Digital Twin session from the Lab Catalog')
+
+            if build_spec.get('managed_cloud_connection') is True:
+                image, connections = student_image_boot_source(
+                    self.env_dict, self.db, build_spec.get('student_image'),
+                )
+                managed = default_wireguard_spec(image, connections)
+                # The checked-in image supplies display settings. The managed
+                # gateway and workstation layout come from server-side code.
+                build_spec = {
+                    **build_spec,
+                    **{field: managed[field] for field in ('build_type', 'unit_type', 'servers', 'networks')},
+                }
 
             build_count = min(build_count, 100) if build_count != 0 else 1
             unit = self.new_unit_model(
@@ -331,6 +347,9 @@ class Unit:
         Returns: UnitModel with a new id and join code, in the START state
         """
         build_spec = dict(build_spec)
+        if (build_spec.get('build_type') == BuildConstants.BuildType.DIGITAL_TWIN.value
+                or build_spec.get('lab_type') == BuildConstants.LabType.DIGITAL_TWIN.value):
+            raise BadRequest('Start this lab as a Digital Twin session from the Lab Catalog')
         # Clean out any unneeded keys
         for key in ['discriminator', 'id', 'creation_timestamp']:
             build_spec.pop(key, None)

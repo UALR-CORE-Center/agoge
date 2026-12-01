@@ -59,14 +59,20 @@ const upload = (file: File, replaceSpecId?: string, replaceRevision?: string | n
     return apiService.post<{id: string}>(URL_SPEC_API_UPLOAD, form, true, multipartHeaders);
 };
 
-const getSpecificationFile = async (specId: string) => {
+const getSpecificationDownload = (specId: string) => {
     const endpoint = formatString(URL_SPEC_API_DOWNLOAD, {ITEM_ID: specId}, true);
-    const {spec, filename} = await apiService.get<SpecificationDownload>(endpoint);
+    return apiService.get<SpecificationDownload>(endpoint);
+};
+
+const getSpecificationFile = async (specId: string) => {
+    const {spec, filename} = await getSpecificationDownload(specId);
     return specificationFile(spec, filename);
 };
 
 const downloadSpecification = async (specId: string) => {
-    downloadSpecificationFile(await getSpecificationFile(specId));
+    const {spec, filename, replace_revision} = await getSpecificationDownload(specId);
+    downloadSpecificationFile(specificationFile(spec, filename));
+    return replace_revision;
 };
 
 const downloadSpecificationTemplate = async () => {

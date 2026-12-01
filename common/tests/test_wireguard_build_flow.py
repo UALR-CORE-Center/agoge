@@ -47,7 +47,7 @@ def flow():
           patch('core.unit.WireGuardEndpointRegistry', return_value=registry),
           patch('core.wireguard_lab.WireGuardProvisioningService', return_value=service),
           patch('core.wireguard_lab.Unit', return_value=manager),
-          patch('core.wireguard_lab.ComputeImageAPI') as image):
+          patch('core.wireguard_student_image.ComputeImageAPI') as image):
         image.return_value.get.return_value = SimpleNamespace(status='READY', architecture='X86_64',
             self_link='https://www.googleapis.com/compute/v1/projects/agoge-test/global/images/image-kali-linux-2023')
         yield SimpleNamespace(env=env, db=db, service=service, registry=registry, secrets=secret_store,
@@ -226,3 +226,35 @@ def test_catalog_unit_build_also_rejects_conflicting_remote_peer_aliases(flow):
                 [{'display': True, 'protocol': 'ssh', 'username': 'student', 'password': 'image-password'}]))
     assert not flow.secrets.payloads
     assert not flow.db.collections['wireguard-endpoint']
+
+
+def test_managed_catalog_connections_preserve_metadata_and_build_trusted_gateway(flow):
+    spec_id = 'managed-catalog-lab'
+    flow.db.collections[DbCollections.CATALOG.value] = {spec_id: {
+        'version': '1', 'build_type': 'unit', 'unit_type': 'community',
+        'lab_type': 'connected_cloud_digital_twin', 'managed_cloud_connection': True,
+        'student_image': 'image-kali-linux-2023',
+        'summary': {'name': 'Space Lab', 'description': 'Track lab telemetry.'},
+    }}
+
+    unit_id = flow.manager.build(flow.teacher, {**flow.data, 'build_file': spec_id})
+    unit = flow.db.collections[DbCollections.UNIT.value][unit_id]
+    assert unit['summary']['name'] == 'Space Lab'
+    assert unit['lab_type'] == 'connected_cloud_digital_twin'
+    assert unit['wireguard_endpoint']['id'] == '10000'
+    assert len(unit['servers']) == 2
+    assert unit['servers'][0]['wireguard_managed'] is True
+    assert not flow.db.collections.get(DbCollections.DIGITAL_TWIN_SESSION.value)
+
+
+def test_digital_twin_only_cannot_create_cloud_resources_through_unit_build(flow):
+    spec_id = 'digital-twin-catalog-lab'
+    flow.db.collections[DbCollections.CATALOG.value] = {spec_id: {
+        'version': '1', 'build_type': 'digital_twin', 'lab_type': 'digital_twin',
+        'summary': {'name': 'Factory Twin', 'description': 'View the live model.'},
+    }}
+
+    with pytest.raises(BadRequest, match='Digital Twin session'):
+        flow.manager.build(flow.teacher, {**flow.data, 'build_file': spec_id})
+    assert not flow.db.collections.get(DbCollections.UNIT.value)
+    assert not flow.db.collections[DbCollections.WIREGUARD_ENDPOINT.value]

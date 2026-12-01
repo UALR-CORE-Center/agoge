@@ -6,13 +6,15 @@ import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {downloadSpecificationFile} from "../../../../services/Specification/specification-file";
 import FileUploadDialog from "./FileUploadDialog";
 
-const {validateUpload, upload} = vi.hoisted(() => ({
+const {validateUpload, upload, downloadSpecification, downloadSpecificationTemplate} = vi.hoisted(() => ({
     validateUpload: vi.fn(),
     upload: vi.fn(),
+    downloadSpecification: vi.fn(),
+    downloadSpecificationTemplate: vi.fn(),
 }));
 
 vi.mock("../../../../services/Specification/specification.service", () => ({
-    specificationService: {validateUpload, upload},
+    specificationService: {validateUpload, upload, downloadSpecification, downloadSpecificationTemplate},
 }));
 
 vi.mock("../../../../services/Specification/specification-file", async importOriginal => ({
@@ -130,7 +132,53 @@ describe("lab specification file dialog", () => {
         expect(upload).toHaveBeenCalledWith(sourceFile, "lab#101", "revision-1");
     });
 
-    it("requires reopening the replacement dialog when the catalog changes during review", async () => {
+    it("downloads the current specification from the file editor without saving changes", async () => {
+        downloadSpecification.mockResolvedValue("revision-1");
+        const onClose = vi.fn();
+        const onSaved = vi.fn();
+        const user = userEvent.setup();
+        render(<FileUploadDialog open target={{id: "lab#101", name: "Practice lab"}} onClose={onClose} onSaved={onSaved} />);
+
+        await user.click(button("Download specification"));
+        expect(downloadSpecification).toHaveBeenCalledWith("lab#101");
+        expect(button("Save replacement").disabled).toBe(true);
+        await user.upload(getFileInput(), sourceFile);
+        await user.click(button("Cancel"));
+
+        expect(onClose).toHaveBeenCalledOnce();
+        expect(onSaved).not.toHaveBeenCalled();
+        expect(validateUpload).not.toHaveBeenCalled();
+        expect(upload).not.toHaveBeenCalled();
+    });
+
+    it("offers the starter template when creating from a JSON file", async () => {
+        const user = userEvent.setup();
+        render(<FileUploadDialog open />);
+
+        await user.click(button("Download JSON template"));
+        expect(downloadSpecificationTemplate).toHaveBeenCalledOnce();
+        expect(downloadSpecification).not.toHaveBeenCalled();
+        expect(upload).not.toHaveBeenCalled();
+    });
+
+    it("blocks a replacement if the catalog changed after download", async () => {
+        downloadSpecification.mockResolvedValueOnce("revision-1").mockResolvedValueOnce("revision-2");
+        validateUpload.mockResolvedValue({...valid, replace_revision: "revision-2"});
+        const user = userEvent.setup();
+        render(<FileUploadDialog open target={{id: "lab#101", name: "Practice lab"}} />);
+
+        await user.click(button("Download specification"));
+        await user.upload(getFileInput(), sourceFile);
+        await user.click(button("Validate"));
+        await screen.findByText(/The catalog specification changed/);
+        expect(button("Save replacement").disabled).toBe(true);
+
+        await user.click(button("Download specification"));
+        expect(button("Validate").disabled).toBe(true);
+        expect(upload).not.toHaveBeenCalled();
+    });
+
+    it("requires reviewing the current specification when the catalog changes during validation", async () => {
         validateUpload
             .mockResolvedValueOnce({...valid, valid: false, missing_resources: [missing], replace_revision: "revision-1"})
             .mockResolvedValue({...valid, replace_revision: "revision-2"});

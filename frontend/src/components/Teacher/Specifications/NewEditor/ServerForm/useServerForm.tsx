@@ -1,6 +1,6 @@
 import {useEffect, useState} from "react";
 import {AgogeImage} from "../../../../../services/Server/image.model";
-import {Nic} from "../../../../../services/Specification/specification.model";
+import {SubNetwork} from "../../../../../services/Specification/specification.model";
 import {Server} from "../../../../../services/Specification/specificationEdit.model";
 import {
     IServerForm,
@@ -10,6 +10,7 @@ import {
     ServerFormKeys
 } from "./ServerFormTypes";
 
+type Nic = NonNullable<Server["nics"]>[number];
 
 export interface IUseServerForm {
     forms: IServerForm[]
@@ -31,7 +32,7 @@ export interface IUseServerForm {
     doesNicHaveErrors: (nic: IServerFormNetworks) => boolean;
 
     validateNetworkAndServerNics: (
-        networkLookup: { [key: string]: string },
+        networkLookup: Record<string, SubNetwork[]>,
         isCommunityBuild?: boolean
     ) => void;
 
@@ -71,7 +72,8 @@ export const useServerForm = ({rawData, initialize}: { rawData?: Server[], initi
     const createServer = (server: Server | null = null): IServerForm => {
         const serverForm: IServerForm = {
             [ServerFormKeys.serverName]: {
-                ...createDefaultFormFieldMeta(server?.name || '', [requiredValidator, serverNameValidator])
+                ...createDefaultFormFieldMeta(server?.name || '', [requiredValidator, serverNameValidator]),
+                extra: server,
             },
             [ServerFormKeys.serverBaseImage]: {
                 ...createDefaultFormFieldMeta(server?.image || '', [requiredValidator])
@@ -146,7 +148,8 @@ export const useServerForm = ({rawData, initialize}: { rawData?: Server[], initi
     const createNetworkNicForm = (nic: Nic | null = null): IServerFormNetworks => {
         return {
             [ServerFormKeys.serverNicNetwork]: {
-                ...createDefaultFormFieldMeta(nic?.network || '', [requiredValidator])
+                ...createDefaultFormFieldMeta(nic?.network || '', [requiredValidator]),
+                extra: nic,
             },
             [ServerFormKeys.serverNicIPv4Addr]: {
                 // we're doing special validation below
@@ -412,9 +415,7 @@ export const useServerForm = ({rawData, initialize}: { rawData?: Server[], initi
      * @param ipAddress Server Network IP Address
      * @param allServerIPs
      */
-    const serverNICValidator = (networkLookup: {
-        [key: string]: string
-    }, network: string, ipAddress: string, allServerIPs: string[], allowDynamicAddress = false): string | null => {
+    const serverNICValidator = (subnet: string, ipAddress: string, allServerIPs: string[], allowDynamicAddress = false): string | null => {
         if (allowDynamicAddress && !ipAddress?.trim()) {
             return null;
         }
@@ -440,9 +441,6 @@ export const useServerForm = ({rawData, initialize}: { rawData?: Server[], initi
             return `The IP address must be within the selected subnet: ${subnet}`
         }
 
-        // This has been validated to exist at this point
-        const subnet = networkLookup[network];
-
         let error
         if ((error = hasDuplicates()) !== null) {
             return error;
@@ -456,7 +454,7 @@ export const useServerForm = ({rawData, initialize}: { rawData?: Server[], initi
     }
 
     const validateNetworkAndServerNics = (
-        networkLookup: { [key: string]: string },
+        networkLookup: Record<string, SubNetwork[]>,
         isCommunityBuild = false
     ): void => {
         // todo - this could be enhanced by introducing a debouncer on these fields
@@ -464,8 +462,6 @@ export const useServerForm = ({rawData, initialize}: { rawData?: Server[], initi
         let wasChanged = false;
         const serverForms = [...forms];
         const ipsInUse: string[] = [];
-        let networkFieldError = null;
-        let ipFieldError = null;
         for (const serverFormIndex in serverForms) {
             const copyOfServerForm: IServerForm = {...serverForms[serverFormIndex]};
             const allowDynamicAddress = isCommunityBuild &&
@@ -476,18 +472,12 @@ export const useServerForm = ({rawData, initialize}: { rawData?: Server[], initi
                 const networkField = copyOfNic[ServerFormKeys.serverNicNetwork];
                 const ipField = copyOfNic[ServerFormKeys.serverNicIPv4Addr];
 
-                if (!Object.keys(networkLookup).includes(networkField.value)) {
-                    networkFieldError = "Network is not defined in Networks";
-                } else {
-                    networkFieldError = null;
-                    ipFieldError = serverNICValidator(
-                        networkLookup,
-                        networkField.value,
-                        ipField.value,
-                        ipsInUse,
-                        allowDynamicAddress
-                    );
-                }
+                const subnets = Object.hasOwn(networkLookup, networkField.value) ? networkLookup[networkField.value] : [];
+                const original = networkField.extra as Nic | null;
+                const subnetName = original?.network === networkField.value ? original?.subnet_name : "default";
+                const subnet = subnets.find(item => item.name === subnetName) ?? subnets[0];
+                const networkFieldError = subnet ? null : "Network is not defined in Networks";
+                const ipFieldError = subnet ? serverNICValidator(subnet.ip_subnet, ipField.value, ipsInUse, allowDynamicAddress) : null;
 
                 if (networkFieldError != networkField.error || ipFieldError != ipField.error) {
                     networkField.error = networkFieldError;
@@ -508,44 +498,53 @@ export const useServerForm = ({rawData, initialize}: { rawData?: Server[], initi
     const render = (images: AgogeImage[]): Server[] => {
         const serverValues: Server[] = [];
         for (const form of forms!) {
-            const image = images.find(img => img.image == form[ServerFormKeys.serverBaseImage].value);
+            const previous = form[ServerFormKeys.serverName].extra as Server | null;
+            const imageName = form[ServerFormKeys.serverBaseImage].value;
+            const sameImage = imageName === previous?.image;
+            const image = images.find(img => img.image === imageName);
             const configuredTags = form[ServerFormKeys.serverSettingTags].value;
             const parsedTags = Array.isArray(configuredTags)
                 ? configuredTags
                 : String(configuredTags || '').split(',').map(tag => tag.trim()).filter(Boolean);
-            const tags = Array.from(new Set([...(image?.tags || []), ...parsedTags]));
+            const tags = Array.from(new Set([...(sameImage ? [] : image?.tags ?? []), ...parsedTags]));
+            if (form[ServerFormKeys.serverSettingDeny].value) tags.push("deny-outbound");
             const serverValue: Server = {
+                ...previous,
                 name: form[ServerFormKeys.serverName].value,
-                image: form[ServerFormKeys.serverBaseImage].value,
+                image: imageName,
                 hidden: form[ServerFormKeys.serverSettingHide].value,
                 community_server: form[ServerFormKeys.serverSettingCommunity].value,
                 wireguard_gateway: form[ServerFormKeys.serverSettingWireGuardGateway].value,
                 deny_outbound: form[ServerFormKeys.serverSettingDeny].value,
                 disk_size: form[ServerFormKeys.serverSettingsDiskSizeGb].value,
-                details: {
+                details: (sameImage && previous?.details) || {
                     description: image?.description || '',
                     os: image?.os || '',
                     labels: image?.labels || []
                 },
                 tags,
                 can_ip_forward: form[ServerFormKeys.serverSettingCanIpForward].value,
-                startup_script: form[ServerFormKeys.serverStartupScript].value || undefined,
+                startup_script: form[ServerFormKeys.serverStartupScript].value || null,
                 routes: form[ServerFormKeys.serverRoutes].value || undefined,
                 machine_type: form[ServerFormKeys.serverSettingsMachineType].value || image?.machine_type,
                 human_interaction: form[ServerFormKeys.serverHumanInteraction]?.value
-                    ?? (image?.human_interaction ? image.human_interaction : []),
+                    ?? (sameImage ? previous?.human_interaction : image?.human_interaction) ?? [],
                 nics: [],
             };
 
             for (const nic of form[ServerFormKeys.serverNetworks]) {
+                const network = nic[ServerFormKeys.serverNicNetwork].value;
+                const previous = nic[ServerFormKeys.serverNicNetwork].extra as Nic | null;
+                const aliases = nic[ServerFormKeys.serverNicIpAliases].value;
                 serverValue.nics!.push(
                     {
-                        network: nic[ServerFormKeys.serverNicNetwork].value,
-                        internal_ip: nic[ServerFormKeys.serverNicIPv4Addr].value,
-                        subnet_name: "default",
+                        ...previous,
+                        network,
+                        internal_ip: nic[ServerFormKeys.serverNicIPv4Addr].value || null,
+                        subnet_name: previous?.network === network ? previous?.subnet_name : "default",
                         external_nat: nic[ServerFormKeys.serverNicEnableExternalNat].value,
-                        external_ip_name: nic[ServerFormKeys.serverNicExternalIpName].value || undefined,
-                        ip_aliases: nic[ServerFormKeys.serverNicIpAliases].value,
+                        external_ip_name: nic[ServerFormKeys.serverNicExternalIpName].value || null,
+                        ip_aliases: Array.isArray(aliases) ? aliases : String(aliases || "").split(",").map(alias => alias.trim()).filter(Boolean),
                         direct_connect: nic[ServerFormKeys.serverEnableDirectConnections].value
                     }
                 )

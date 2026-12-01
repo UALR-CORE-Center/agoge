@@ -23,6 +23,10 @@ export const transformToSpecification = (data: any) : Specification  => {
         accessibility_features: data?.accessibility_features,
         discriminator: data.discriminator,
         can_replace: data.can_replace,
+        can_edit: data.can_edit,
+        lab_type: data.lab_type,
+        managed_cloud_connection: data.managed_cloud_connection,
+        student_image: data.student_image,
     };
 }
 
@@ -48,6 +52,10 @@ export const transformToCatalog = (data: any) : Specification => {
         accessibility_features: data?.accessibility_features,
         discriminator: data.discriminator,
         can_replace: data.can_replace,
+        can_edit: data.can_edit,
+        lab_type: data.lab_type,
+        managed_cloud_connection: data.managed_cloud_connection,
+        student_image: data.student_image,
     };
 }
 
