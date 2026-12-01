@@ -1,0 +1,195 @@
+"""Project-scoped live Solo infrastructure lifecycle (no guest exercises)."""
+from copy import deepcopy
+from datetime import UTC, datetime, timedelta
+import re
+import sys
+from time import monotonic
+
+from google.api_core.exceptions import NotFound as GoogleNotFound
+
+from common.constants.build_constants import BuildConstants
+from common.constants.database import DbCollections, DbOperators
+from common.constants.pub_sub import PubSub
+from common.constants.states import ServerStates, UnitStates, WorkoutStates
+from common.exceptions import NotFound
+
+
+class SoloLifecycleError(RuntimeError):
+    """Sanitized lifecycle assertion failure."""
+
+
+def _require(condition, message):
+    if not condition:
+        raise SoloLifecycleError(message)
+
+
+def _catalog_snapshot(backend, template):
+    catalog = backend.db.get(collection_name=DbCollections.CATALOG, doc_id=template)
+    _require(isinstance(catalog, dict) and catalog.get('unit_type') == BuildConstants.UnitType.SOLO.value,
+             'Select a reviewed Solo catalog template in the development project.')
+    spec = deepcopy(catalog)
+    _require(not any(spec.get(key) for key in (
+        'wireguard_endpoint', 'wireguard_lease', 'ctf', 'ctf_event_id', 'lms_integration', 'lms_quiz',
+        'web_applications', 'firewalls', 'routes', 'escape_room', 'assessment', 'rubric_support',
+    )), 'The functional template must be a simple infrastructure-only lab.')
+    servers = spec.get('servers') or []
+    networks = spec.get('networks') or []
+    _require(len(servers) == 1 and bool(networks), 'Select a Solo template with exactly one VM and a network.')
+    server = servers[0]
+    _require(isinstance(server, dict) and re.fullmatch(r'[a-z][a-z0-9-]{0,40}', str(server.get('name', '')))
+             and server['name'] != 'display-guacamole-server' and bool(server.get('image')),
+             'The VM must have a conventional name and an approved source image.')
+    _require(not any(server.get(key) for key in (
+        'community_server', 'community_proxy', 'wireguard_gateway', 'wireguard_managed', 'wireguard_endpoint_id',
+        'guacamole_secret_version_name', 'service_accounts', 'can_ip_forward', 'routes', 'startup_script',
+        'startup_scripts', 'guacamole_startup_script', 'metadata', 'sshkey', 'hostname', 'firewall_rules',
+    )), 'The test VM must be ordinary; shared resources, injected scripts and custom identities are not accepted.')
+    _require(not spec.get('firewall_rules'), 'Use a template with no custom firewall rules.')
+    nics = server.get('nics') or []
+    _require(len(nics) == 1 and not any(nic.get('direct_connect') or nic.get('external_nat')
+                                       or nic.get('external_ip_name') or nic.get('ip_aliases') for nic in nics),
+             'The test VM must use a private NIC without direct Internet or alias configuration.')
+    _require(not any(subnet.get('promiscuous_mode') for network in networks for subnet in network.get('subnets') or []),
+             'Packet mirroring is not part of this lifecycle test.')
+    _require(not any(connection.get('nested_guest') or connection.get('alias_index') is not None
+                     for connection in server.get('human_interaction') or []),
+             'Nested targets are not part of this lifecycle test.')
+    # A student VM running a reviewed image does not need access to a cloud identity.
+    # Apply this only to our immutable catalog copy, never to the stored template.
+    server['no_service_account'] = True
+    return spec
+
+
+def _record(backend, collection, identifier):
+    return backend.db.get(collection_name=collection, doc_id=identifier) or {}
+
+
+def _owned_unit(backend, unit_id, email):
+    unit = _record(backend, DbCollections.UNIT, unit_id)
+    owners = unit.get('instructor_id') or []
+    if isinstance(owners, str):
+        owners = [owners]
+    _require(unit.get('id') == unit_id and unit.get('test') is True
+             and unit.get('unit_type') == BuildConstants.UnitType.SOLO.value
+             and email.lower() in {owner.lower() for owner in owners if isinstance(owner, str)},
+             'The created Unit is not an owned, test-marked Solo unit.')
+    return unit
+
+
+def _verify_stage(backend, unit_id, workout_id, server_name, stage):
+    workout = _record(backend, DbCollections.WORKOUT, workout_id)
+    _require(workout.get('id') == workout_id and workout.get('parent_id') == unit_id,
+             'The Workout does not belong to this test Unit.')
+    running = stage != 'stop'
+    wanted_workout = WorkoutStates.RUNNING.value if running else WorkoutStates.READY.value
+    wanted_server = ServerStates.RUNNING.value if running else ServerStates.STOPPED.value
+    wanted_cloud = 'RUNNING' if running else 'TERMINATED'
+    _require(workout.get('state') == wanted_workout, f'Workout did not reach its expected {stage} state.')
+    # Use actual records to confirm there is exactly one VM and one private proxy,
+    # and that no shared/foreign resources become part of this test lifecycle.
+    records = backend.db.query(collection_name=DbCollections.SERVER,
+                               filters=[('parent_id', DbOperators.EQUAL, workout_id)]) or []
+    names = {f'{workout_id}-{server_name}', f'{workout_id}-display-guacamole-server'}
+    def full_name(record):
+        name = str(record.get('name', ''))
+        return name if name.startswith(workout_id + '-') else f'{workout_id}-{name}'
+    _require(len(records) == len(names) and {full_name(record) for record in records} == names
+             and all(record.get('parent_id') == workout_id for record in records),
+             'Expected one student VM and exactly one Workout-owned Guacamole proxy.')
+    for name in sorted(names):
+        record = _record(backend, DbCollections.SERVER, name)
+        _require(record.get('parent_id') == workout_id and not record.get('community_proxy')
+                 and not record.get('community_server') and record.get('state') == wanted_server,
+                 f'{name} did not reach its expected private {stage} state.')
+        _require(backend._gateway_cloud_status(name) == wanted_cloud,
+                 f'GCP did not report {name} as {wanted_cloud}.')
+    return names
+
+
+def run_solo(backend, profile):
+    """Build/stop/restart one owned test Workout, and delete its exact Unit."""
+    unit_id = workout_id = None
+    names = set()
+    status = 1
+    elapsed = monotonic()
+    phase = 'checking test template'
+    requester = None
+    try:
+        spec = _catalog_snapshot(backend, profile.template)
+        server_name = spec['servers'][0]['name']
+        requester = backend._requester(profile.instructor)
+        print('Live Solo: one test VM and one private Guacamole proxy; no guest connectivity or application deployment.',
+              flush=True)
+        phase = 'creating test Unit'
+        manager = backend.unit_class(env_dict=backend.env_dict, debug=True)
+        unit_id = manager.build(requester=requester, data={
+            'build_file': profile.template, 'build_count': 1, 'test': True,
+            'registration_required': False, 'lms_integration': False,
+            'expires': (datetime.now(UTC) + timedelta(hours=profile.expires_hours)).isoformat(),
+        }, catalog_override=spec)
+        print(f'Created test Unit {unit_id}.', flush=True)
+        unit = _owned_unit(backend, unit_id, requester.email)
+        _require(bool(unit.get('join_code')), 'The test Unit has no join code.')
+
+        def dispatch(attributes):
+            nonlocal workout_id
+            keys = PubSub.EventAttributes
+            _require(attributes.get(keys.BUILD_ID) == unit_id
+                     and attributes.get(keys.COURSE_OBJECT) == str(PubSub.CourseObjects.UNIT.value)
+                     and attributes.get(keys.HANDLER) == PubSub.Handlers.BUILD.value
+                     and attributes.get(keys.ACTION) == str(PubSub.Actions.BUILD.value),
+                     'Refusing a dispatch outside the test Unit build.')
+            child = attributes.get(keys.CHILD_ID)
+            _require(workout_id is None and isinstance(child, str) and re.fullmatch(r'[a-z]{10}', child)
+                     and not _record(backend, DbCollections.WORKOUT, child), 'Refusing an existing or invalid Workout ID.')
+            workout_id = child
+            names.update({f'{child}-{server_name}', f'{child}-display-guacamole-server'})
+            print(f'Claimed test Workout {workout_id}; building locally.', flush=True)
+            backend.dispatch(attributes)
+
+        phase = 'building test Workout'
+        workout_manager = backend.workout_class(env_dict=backend.env_dict, debug_dispatch=dispatch)
+        claimed_id, exists = workout_manager.build({'join_code': unit['join_code'], 'input_email': profile.student_email,
+                                                     'accessibility_features': False, 'debug': True})
+        _require(not exists and claimed_id == workout_id, 'Expected exactly one newly claimed test Workout.')
+        names = _verify_stage(backend, unit_id, workout_id, server_name, 'build')
+        print(f'PASS: build ({monotonic() - elapsed:.1f}s).', flush=True)
+        for operation in ('stop', 'start'):
+            stage_started = monotonic()
+            phase = f'{operation} test Workout'
+            backend.action('workout', workout_id, operation, profile.duration_hours)
+            _verify_stage(backend, unit_id, workout_id, server_name, operation)
+            print(f'PASS: {operation} ({monotonic() - stage_started:.1f}s).', flush=True)
+        status = 0
+    except SoloLifecycleError as error:
+        print(f'Live Solo test failed: {error}', file=sys.stderr)
+    except Exception as error:
+        print(f'Live Solo test failed while {phase} ({type(error).__name__}).', file=sys.stderr)
+    finally:
+        if unit_id is not None:
+            try:
+                _owned_unit(backend, unit_id, requester.email)
+                print(f'Deleting only test Unit {unit_id}.', flush=True)
+                result = backend.delete_labs(profile.instructor, [unit_id], execute=True)
+                items = result.get('items') or []
+                _require(len(items) == 1 and items[0].get('unit_id') == unit_id and items[0].get('deleted') is True,
+                         'The Unit deletion did not complete.')
+                _require(_record(backend, DbCollections.UNIT, unit_id).get('state') == UnitStates.DELETED.value,
+                         'The Unit did not reach DELETED.')
+                if workout_id:
+                    workout = _record(backend, DbCollections.WORKOUT, workout_id)
+                    _require(not workout or (workout.get('parent_id') == unit_id
+                                             and workout.get('state') == WorkoutStates.DELETED.value),
+                             'The Workout deletion did not complete.')
+                for name in sorted(names):
+                    try:
+                        remaining = backend._gateway_cloud_status(name)
+                    except (NotFound, GoogleNotFound):
+                        continue
+                    _require(remaining is None, f'GCP still reports test VM {name}.')
+                print(f'PASS: deleted test Unit {unit_id}; elapsed {monotonic() - elapsed:.1f}s.', flush=True)
+            except Exception as error:
+                print(f'Cleanup incomplete for test Unit {unit_id}, Workout {workout_id} ({type(error).__name__}). '
+                      'Inspect these exact IDs before retrying cleanup.', file=sys.stderr)
+                status = 1
+    return status

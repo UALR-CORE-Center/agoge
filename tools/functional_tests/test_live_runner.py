@@ -94,3 +94,30 @@ def test_offline_list_does_not_dispatch_live_or_pytest(live_calls, monkeypatch, 
     output = capsys.readouterr().out
     assert 'cloud_functions/tests/test_guacamole_certificate_issuer.py' in output
     assert 'tools/functional_tests/test_solo_workout.py' not in output
+
+
+@pytest.mark.parametrize('suite', ['community', 'solo'])
+def test_live_build_suite_requires_profile_and_dispatches_selected_project(suite, monkeypatch, tmp_path):
+    calls = []
+    fake_module = ModuleType('tools.functional_tests.live_lab_lifecycle')
+    fake_module.run = lambda suite, project, profile_path, verbose=False: calls.append(
+        (suite, project, profile_path, verbose)) or 4
+    monkeypatch.setitem(sys.modules, fake_module.__name__, fake_module)
+    monkeypatch.setattr(functional_tests, 'live_lab_lifecycle', fake_module, raising=False)
+    monkeypatch.setattr(sys, 'path', sys.path.copy())
+
+    project = 'example-dev-123456'
+    profile = tmp_path / 'profile.json'
+    assert runner.main(['--live', '--suite', suite, '--project', project,
+                        '--profile', str(profile), '--verbose']) == 4
+    assert calls == [(suite, project, profile, True)]
+
+
+@pytest.mark.parametrize('args', [
+    ['--suite', 'solo', '--profile', 'profile.json'],
+    ['--suite', 'guacamole-tls', '--live', '--project', 'example-dev-123456', '--profile', 'profile.json'],
+])
+def test_profile_is_only_for_live_build_suites(args):
+    with pytest.raises(SystemExit) as error:
+        runner.main(args)
+    assert error.value.code == 2

@@ -11,6 +11,7 @@ COMMON_SCENARIOS = (
     'common/tests/test_api_readiness.py',
     'build_files/cloud_deployment/tests/test_deployment_command_output.py',
     'tools/functional_tests/test_live_runner.py',
+    'tools/functional_tests/test_live_lab_lifecycle.py',
 )
 SUITES = {
     'community': (
@@ -22,7 +23,10 @@ SUITES = {
         'cloud_functions/tests/test_community_proxy_compute_lifecycle.py',
         'cloud_functions/tests/test_unit_dhcp_service.py',
     ),
-    'solo': ('tools/functional_tests/test_solo_workout.py',),
+    'solo': (
+        'tools/functional_tests/test_solo_workout.py',
+        'tools/functional_tests/test_live_solo_lifecycle.py',
+    ),
     'guacamole-tls': (
         'tools/functional_tests/test_live_guacamole_tls.py',
         'cloud_functions/tests/test_guacamole_certificate_issuer.py',
@@ -43,14 +47,15 @@ def parser() -> argparse.ArgumentParser:
             'Validate community and solo lab lifecycles and Guacamole TLS locally. These scenarios '
             'run application code with fake cloud services and Guacamole transport; '
             'by default they do not create resources or require GCP credentials. '
-            'Use --live with the Guacamole TLS suite and an explicitly selected development project.'
+            'Use --live with an explicit suite and a selected development project.'
         ),
     )
     result.add_argument('--suite', choices=('all', *SUITES), default='all',
                         help='Choose the scenarios to run (default: all).')
     result.add_argument('--live', action='store_true',
-                        help='Run the selected live GCP integration suite (Guacamole TLS only).')
+                        help='Run the selected live GCP integration suite.')
     result.add_argument('--project', help='Explicit development GCP project ID for --live.')
+    result.add_argument('--profile', type=Path, help='JSON profile required for live solo/community builds.')
     result.add_argument('--verbose', action='store_true', help='Show each scenario name.')
     result.add_argument('--list', action='store_true', dest='list_scenarios',
                         help='List the selected scenario files without running them.')
@@ -71,15 +76,24 @@ def main(argv: list[str] | None = None) -> int:
     if args.live:
         if not args.project:
             cli.error('--live requires an explicit --project')
-        if args.suite != 'guacamole-tls':
-            cli.error('--live currently supports only --suite guacamole-tls')
+        if args.suite == 'all':
+            cli.error('--live requires an explicit --suite community, solo, or guacamole-tls')
         if args.list_scenarios:
             cli.error('--list is available only for offline scenarios')
+        if args.suite == 'guacamole-tls' and args.profile is not None:
+            cli.error('--profile is only supported for live solo/community builds')
+        if args.suite in ('community', 'solo') and args.profile is None:
+            cli.error('Live solo/community builds require an explicit --profile')
         add_source_paths()
-        from .live_guacamole_tls import run
-        return run(args.project, verbose=args.verbose)
-    if args.project is not None:
-        cli.error('--project requires --live')
+        if args.suite == 'guacamole-tls':
+            from .live_guacamole_tls import run
+
+            return run(args.project, verbose=args.verbose)
+        from .live_lab_lifecycle import run
+
+        return run(args.suite, args.project, args.profile, verbose=args.verbose)
+    if args.project is not None or args.profile is not None:
+        cli.error('--project and --profile require --live')
 
     names = tuple(SUITES) if args.suite == 'all' else (args.suite,)
     scenarios = tuple(dict.fromkeys([

@@ -1,6 +1,6 @@
-# Offline functional tests
+# Functional tests
 
-Run these scenarios before deploying backend changes, from the repository root
+Run the offline scenarios before deploying backend changes, from the repository root
 using the same virtual environment as setup:
 
 ```powershell
@@ -94,9 +94,80 @@ Substitute the desired **development** project ID and your virtualenv's Python.
   when a test fails. It reports cleanup failures and the exact resource names;
   the selected project's storage retention/soft-delete policies still apply.
   A process kill or ambiguous creation timeout may require manual cleanup.
-- Only `--suite guacamole-tls` supports `--live` today. The default runner and
-  solo/community suites remain offline; `tools.debug_lab` is still available
-  for real community VM lifecycle testing in its dedicated test project.
+- The default runner stays offline; explicitly select one suite with
+  `--live`. The solo and community live build modes are described below.
 
 Live mode returns a nonzero exit code if project validation, the scenario,
 or cleanup fails. No certificate material or credential tokens are printed.
+
+## Live lab lifecycle tests (community and solo)
+
+These are **real, potentially lengthy and billable** GCP integration tests.
+They run the local API and Cloud Function workers synchronously using ADC,
+rather than deploying the code or using the currently deployed application
+worker. They require an initialized development project with `env=dev`,
+an authorized instructor, working Agoge server images and configuration,
+Compute/Firestore/Secret Manager and configured shared-resource permissions,
+and sufficient quota. They do not enable APIs, modify roles, or install Agoge.
+
+Each live build uses a separate JSON profile with an explicit project matching
+`--project`, a catalog template ID, and instructor email. Use small, reviewed
+test-only catalog templates, not a production course or a complex existing lab.
+The runner creates a new Unit marked `test: true`, not a replacement for an
+existing Unit. It uses the normal application cloud operation wait limits,
+prints progress and total elapsed time, and runs the stages without requesting
+interactive confirmations. A build can take multiple minutes, especially
+when images are large or a zone is at capacity; the full lifecycle can take
+considerably longer than the offline tests. There is no additional short
+test-runner timeout.
+
+### Community
+
+Copy and edit the existing [two-student profile](../../docs/examples/local-backend-debug/two-student-profile.example.json):
+
+```sh
+mkdir -p .local/debug-lab
+cp docs/examples/local-backend-debug/two-student-profile.example.json .local/debug-lab/community-functional.json
+./.venv312/bin/python -m tools.functional_tests --live --project test-dev-787001 --suite community --profile .local/debug-lab/community-functional.json --verbose
+```
+
+Set the profile's project, instructor, and remote peer to the actual test
+environment. Use an enabled, authorized and unassigned **test** peer. The
+template must have one shared managed WireGuard gateway and one student VM;
+the application creates the shared Guacamole proxy. The peer hardware does
+not need to be online: the test checks only infrastructure lifecycle, not
+remote connectivity. The lab capacity and student email list must be exactly
+two. It verifies the initial parked shared VMs, both student claims, first
+and second student starts, first and final student stops, actual VM and
+Firestore states, and deletion with lease release.
+
+### Solo
+
+Copy and edit the [solo profile](../../docs/examples/local-backend-debug/solo-functional-profile.example.json):
+
+```sh
+mkdir -p .local/debug-lab
+cp docs/examples/local-backend-debug/solo-functional-profile.example.json .local/debug-lab/solo-functional.json
+./.venv312/bin/python -m tools.functional_tests --live --project test-dev-787001 --suite solo --profile .local/debug-lab/solo-functional.json --verbose
+```
+
+Set `template` to a reviewed, simple solo catalog spec already in the selected
+project: one ordinary VM, one private NIC and a network, without custom
+firewalls, scripts, cloud identities, nested targets, or remote equipment.
+The test allocates one synthetic student by default and disables the student
+VM service account on the test-only copy of the spec. It verifies the private
+workout VM and its Guacamole proxy, checks Firestore and actual Compute
+states for build, stop and restart, then deletes the test Unit and verifies
+the captured VMs are absent. A solo Unit does not allocate shared resources
+by itself; the workout claim drives provisioning.
+
+A failed or interrupted scenario attempts cleanup only for the newly created
+test Unit (never other test labs); if cleanup fails, the printed IDs identify
+the retained test resources. Ordinary lab provisioning can also create
+its uniquely named DNS records in the project's configured shared DNS
+project. A hard process termination can interrupt cleanup.
+
+The three live suites are invoked separately; `--suite all` is offline only.
+The legacy interactive `tools.debug_lab` CLI is still pinned to its original
+test project. Live functional build mode validates the explicitly selected
+development project before loading the backend.

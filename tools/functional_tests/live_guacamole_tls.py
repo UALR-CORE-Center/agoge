@@ -223,16 +223,21 @@ def _cleanup(config, bucket, client, created_bucket, created_secret):
     return not failed
 
 
+def verify_development_project(project):
+    if not PROJECT_ID.fullmatch(project):
+        raise ValueError('Use an explicit Google Cloud project ID, not a name or number.')
+    credentials, _ = google.auth.default(scopes=['https://www.googleapis.com/auth/cloud-platform'])
+    metadata = resourcemanager_v3.ProjectsClient(credentials=credentials).get_project(
+        name=f'projects/{project}', timeout=RESOURCE_TIMEOUT,
+    )
+    validate_project(project, metadata)
+    return credentials
+
+
 def run(project, verbose=False):
     """Run against the selected development project using current ADC."""
     try:
-        if not PROJECT_ID.fullmatch(project):
-            raise ValueError('Use an explicit Google Cloud project ID, not a name or number.')
-        credentials, _ = google.auth.default(scopes=['https://www.googleapis.com/auth/cloud-platform'])
-        metadata = resourcemanager_v3.ProjectsClient(credentials=credentials).get_project(
-            name=f'projects/{project}', timeout=RESOURCE_TIMEOUT,
-        )
-        validate_project(project, metadata)
+        credentials = verify_development_project(project)
     except ValueError as error:
         print(f'Live Guacamole TLS test refused: {error}', file=sys.stderr)
         return 2

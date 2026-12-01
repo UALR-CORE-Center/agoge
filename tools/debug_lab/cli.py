@@ -56,9 +56,10 @@ class LocalBackend:
     def __init__(self, env_dict, db, unit_class, workout_class, users_class,
                  worker=invoke_local_worker,
                  gateway_startup_timeout_seconds=DEFAULT_GATEWAY_STARTUP_TIMEOUT_SECONDS,
-                 gateway_status_reader=None):
-        if env_dict.get('project') != TEST_PROJECT:
-            raise ValueError(f'Local debug builds require project {TEST_PROJECT}')
+                 gateway_status_reader=None, *, project=TEST_PROJECT):
+        if env_dict.get('project') != project:
+            raise ValueError(f'Local debug builds require project {project}')
+        self.project = project
         # Older profiles/automation may still pass this setting. Guest health
         # no longer gates the lifecycle, so there is no readiness wait to tune.
         self.env_dict = dict(env_dict)
@@ -76,7 +77,7 @@ class LocalBackend:
 
         unit = self.db.get(collection_name=DbCollections.UNIT, doc_id=unit_id)
         if not unit:
-            raise ValueError(f'Lab {unit_id} was not found in {TEST_PROJECT}')
+            raise ValueError(f'Lab {unit_id} was not found in {self.project}')
         return unit
 
     def _requester(self, email, *, admin=False):
@@ -98,7 +99,7 @@ class LocalBackend:
         peers = self._peer_service().list_remote_peers(requester)
         items = [{**peer.model_dump(by_alias=True),
                   'available': peer.enabled and not peer.assigned_unit_id} for peer in peers]
-        return {'project': TEST_PROJECT, 'items': items, 'total': len(items)}
+        return {'project': self.project, 'items': items, 'total': len(items)}
 
     def enroll_peer(self, admin, spec, token_out):
         from common.models.wireguard_provisioning import WireGuardRemotePeerCreate
@@ -111,7 +112,7 @@ class LocalBackend:
         with enrollment_token_output(token_out) as save:
             result = self._peer_service().enroll_remote_peer(peer, requester)
             save(result['enrollment_token'])
-        return {'project': TEST_PROJECT, 'remote_peer': result['remote_peer'].model_dump(by_alias=True),
+        return {'project': self.project, 'remote_peer': result['remote_peer'].model_dump(by_alias=True),
                 'token_file': str(token_out)}
 
     @staticmethod
@@ -160,7 +161,7 @@ class LocalBackend:
                     item['unit_id'])
 
         items.sort(key=sort_key, reverse=True)
-        return {'project': TEST_PROJECT, 'items': items, 'total': len(items)}
+        return {'project': self.project, 'items': items, 'total': len(items)}
 
     def _cleanup_confirmation(self, unit):
         from common.constants.database import DbCollections
@@ -207,7 +208,7 @@ class LocalBackend:
         # Validate the complete batch before the first resource mutation.
         targets = [selected(identifier) for identifier in identifiers]
         if not execute:
-            return {'project': TEST_PROJECT, 'dry_run': True,
+            return {'project': self.project, 'dry_run': True,
                     'items': [self._lab_summary(unit) for unit in targets], 'total': len(targets)}
         items = []
         for identifier in identifiers:
@@ -224,7 +225,7 @@ class LocalBackend:
                 # worker logs for debugging and report only the exception type.
                 items.append({'unit_id': identifier, 'deleted': False, 'error': type(error).__name__})
         deleted = sum(item['deleted'] for item in items)
-        return {'project': TEST_PROJECT, 'dry_run': False, 'items': items,
+        return {'project': self.project, 'dry_run': False, 'items': items,
                 'total': len(items), 'deleted': deleted, 'failed': len(items) - deleted}
 
     def recent_labs(self, instructor, remote_peer_id, hours=24):
@@ -308,8 +309,12 @@ class LocalBackend:
 
         if not self.env_dict.get('region') or not self.env_dict.get('zone'):
             raise DebugLabInputError('The environment must configure a region and zone for GCP verification')
-        instance = ComputeInstanceAPI(project=TEST_PROJECT, region=self.env_dict['region'],
-                                      zone=self.env_dict['zone']).get(resource_name=server_name)
+        from common.constants.database import DbCollections
+
+        record = self.db.get(collection_name=DbCollections.SERVER, doc_id=server_name) or {}
+        zone = record.get('zone') or self.env_dict['zone']
+        instance = ComputeInstanceAPI(project=self.project, region=self.env_dict['region'],
+                                      zone=zone).get(resource_name=server_name)
         return instance.get('status') if isinstance(instance, dict) else instance.status
 
     def _verify_student_stage(self, unit_id, workouts, running):
@@ -403,7 +408,7 @@ class LocalBackend:
     def run_lab(self, args, read_input=None):
         """Run one prompted lifecycle, retaining failed runs for inspection."""
         read_input = input if read_input is None else read_input
-        result = {'project': TEST_PROJECT, 'unit_id': None, 'outcome': 'kept',
+        result = {'project': self.project, 'unit_id': None, 'outcome': 'kept',
                   'completed_steps': [], 'exit_code': 0}
         stage = 'recent cleanup'
 
@@ -509,10 +514,14 @@ class LocalBackend:
                 print(result['detail'], flush=True)
         finally:
             if result['unit_id'] and result['outcome'] != 'deleted':
-                print(f'Lab {result["unit_id"]} was retained. Inspect it with python -m tools.debug_lab status '
-                      f'--unit-id {result["unit_id"]}.', flush=True)
-                print(f'Cleanup: python -m tools.debug_lab delete-labs --instructor {args.instructor} '
-                      f'--unit-id {result["unit_id"]} --yes', flush=True)
+                if self.project == TEST_PROJECT:
+                    print(f'Lab {result["unit_id"]} was retained. Inspect it with python -m tools.debug_lab status '
+                          f'--unit-id {result["unit_id"]}.', flush=True)
+                    print(f'Cleanup: python -m tools.debug_lab delete-labs --instructor {args.instructor} '
+                          f'--unit-id {result["unit_id"]} --yes', flush=True)
+                else:
+                    print(f'Lab {result["unit_id"]} was retained in {self.project}. '
+                          'Inspect or delete that specific test lab in Agoge.', flush=True)
         return result
 
     def create_lab(self, args, *, on_created=None):
@@ -523,7 +532,7 @@ class LocalBackend:
             peer = self._peer_service().get_authorized_remote_peer(args.remote_peer_id, instructor)
         except NotFound:
             raise DebugLabInputError(
-                f"Remote peer '{args.remote_peer_id}' is not registered or enabled in {TEST_PROJECT}. "
+                f"Remote peer '{args.remote_peer_id}' is not registered or enabled in {self.project}. "
                 'Register it with enroll-peer or Admins → Build Manager → Remote Labs. '
                 f'Use list-peers --instructor {args.instructor} to inspect authorized peers.') from None
         except Unauthorized:
@@ -537,7 +546,9 @@ class LocalBackend:
                 'expires': (datetime.now(timezone.utc) + timedelta(hours=args.expires_hours)).isoformat(),
                 'registration_required': False, 'lms_integration': False, 'test': True}
         manager = self.unit_class(env_dict=self.env_dict, debug=True)
-        unit_id = manager.build(requester=instructor, data=data)
+        catalog = getattr(args, 'catalog_override', None)
+        unit_id = (manager.build(requester=instructor, data=data, catalog_override=catalog)
+                   if catalog is not None else manager.build(requester=instructor, data=data))
         if on_created is not None:
             on_created(unit_id)
         # Print before provisioning so failures/breakpoints retain a resumable ID.
@@ -577,7 +588,7 @@ class LocalBackend:
         if scope == 'unit':
             self._unit(identifier)
         elif not self.db.get(collection_name=DbCollections.WORKOUT, doc_id=identifier):
-            raise ValueError(f'Workout {identifier} was not found in {TEST_PROJECT}')
+            raise ValueError(f'Workout {identifier} was not found in {self.project}')
         attrs = {'handler': (PubSub.Handlers.BUILD if action == 'build' else PubSub.Handlers.CONTROL).value,
                  'action': str(PubSub.Actions[action.upper()].value), 'build_id': identifier,
                  'course_object': str((PubSub.CourseObjects.UNIT if scope == 'unit'
@@ -628,8 +639,8 @@ class LocalBackend:
             state_name = UnitStates(unit.get('state')).name
         except ValueError:
             state_name = 'UNKNOWN'
-        return {'project': TEST_PROJECT, 'unit_id': unit_id, 'join_code': unit.get('join_code'),
-                'connection_id': f'{TEST_PROJECT}:{unit_id}' if endpoint else None,
+        return {'project': self.project, 'unit_id': unit_id, 'join_code': unit.get('join_code'),
+                'connection_id': f'{self.project}:{unit_id}' if endpoint else None,
                 'state': unit.get('state'), 'state_name': state_name,
                 'gateway': gateway,
                 'guacamole_proxy': guacamole_proxy,
@@ -645,8 +656,15 @@ class LocalBackend:
 
 
 def load_backend(project, wireguard_api_url=None,
-                 gateway_startup_timeout_seconds=DEFAULT_GATEWAY_STARTUP_TIMEOUT_SECONDS):
-    if project != TEST_PROJECT:
+                 gateway_startup_timeout_seconds=DEFAULT_GATEWAY_STARTUP_TIMEOUT_SECONDS,
+                 *, allow_development_project=False):
+    if allow_development_project:
+        # The live functional runner explicitly selects a project and must
+        # verify its real Resource Manager metadata before any build operation.
+        from tools.functional_tests.live_guacamole_tls import verify_development_project
+
+        verify_development_project(project)
+    elif project != TEST_PROJECT:
         raise ValueError(f'This runner is limited to {TEST_PROJECT}')
     # Set before importing application modules: older nested factories use ADC's
     # default project rather than passing project_id explicitly.
@@ -672,7 +690,7 @@ def load_backend(project, wireguard_api_url=None,
                                                  project_id=project, database_name=DATABASE_NAME)
     print(f'Local API + Cloud Function execution; real resources in {project}/{DATABASE_NAME}.', flush=True)
     return LocalBackend(env_dict, db, Unit, Workout, Users,
-                        gateway_startup_timeout_seconds=gateway_startup_timeout_seconds)
+                        gateway_startup_timeout_seconds=gateway_startup_timeout_seconds, project=project)
 
 
 def _identifier(value):

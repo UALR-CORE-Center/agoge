@@ -12,6 +12,9 @@ The runner is limited to **`test-dev-787001`** and its **`agoge-v1`** Firestore
 database. It explicitly sets the Python clients' project before importing the
 application, so a previous gcloud project selection cannot redirect the build.
 
+For unattended live solo or community functional tests in another explicitly
+selected development project, use the [functional test runner](../../tools/functional_tests/README.md).
+
 ## Validate community and solo behavior without GCP
 
 Run the functional scenarios before the live debug loop:
