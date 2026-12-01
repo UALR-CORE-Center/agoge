@@ -95,8 +95,12 @@ class CatalogEditListResponse(BaseModel):
     items: List[CatalogEditModel]
 
 
+class CatalogListItem(CatalogModel):
+    can_replace: bool = Field(default=False, description="Whether the requester may replace this catalog file")
+
+
 class LabSpecListResponse(BaseModel):
-    items: List[CatalogModel]
+    items: List[CatalogListItem]
 
 
 class StartupScriptListResponse(BaseModel):

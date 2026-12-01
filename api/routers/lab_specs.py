@@ -1,8 +1,9 @@
 from fastapi import APIRouter, Depends, UploadFile, HTTPException, Request, Response, File
 from urllib.parse import unquote
 from pydantic import ValidationError
+from starlette.concurrency import run_in_threadpool
 
-from common.exceptions import NotFound, BadRequest, AgogeValidationError, ContentTooLarge
+from common.exceptions import NotFound, BadRequest, AgogeValidationError, ContentTooLarge, Conflict, Forbidden
 from common.models.users import AgogeUser
 from common.models.response import (
     AgogeResponse,
@@ -29,10 +30,10 @@ logger = Logger(LoggerNames.API)
 @lab_spec_router.get("/")
 async def list_specs(
         env_dict: dict = Depends(get_cloud_env),
-        _: AgogeUser = Depends(teacher_required)
+        current_user: AgogeUser = Depends(teacher_required)
 ) -> AgogeResponse[LabSpecListResponse]:
     try:
-        specs = LabSpecs(env_dict).list()
+        specs = LabSpecs(env_dict).list(requester=current_user)
         return AgogeResponse(data={'items': specs})
     except NotFound:
         raise HTTPException(status_code=404)
@@ -98,18 +99,45 @@ async def upload_startup_script(
         raise HTTPException(status_code=400, detail=msg)
 
 
-@lab_spec_router.post("/upload/", description="Creates a new Catalog specification from an uploaded file.")
+@lab_spec_router.get("/template/", description="Download a JSON starting point for a catalog lab.")
+def download_template(_: AgogeUser = Depends(teacher_required)) -> AgogeResponse[dict]:
+    return AgogeResponse(data=LabSpecs.template())
+
+
+@lab_spec_router.post("/validate/", description="Check an uploaded catalog file without saving it.")
+async def validate_spec_file(
+    request: Request,
+    response: Response,
+    file: UploadFile = File(...),
+    env_dict: dict = Depends(get_cloud_env),
+    current_user: AgogeUser = Depends(teacher_required),
+) -> AgogeResponse[dict]:
+    response.headers['Cache-Control'] = 'no-store'
+    try:
+        specs = await run_in_threadpool(LabSpecs, env_dict)
+        report = await specs.validate_file(file, await request.form(), current_user)
+        return AgogeResponse(data=report)
+    except BadRequest as error:
+        raise HTTPException(status_code=400, detail=error.message) from None
+    except Forbidden as error:
+        raise HTTPException(status_code=403, detail=error.message) from None
+    except NotFound as error:
+        raise HTTPException(status_code=404, detail=error.message) from None
+    except Conflict as error:
+        raise HTTPException(status_code=409, detail=error.message) from None
+    except ContentTooLarge as error:
+        raise HTTPException(status_code=413, detail=error.message) from None
+
+
+@lab_spec_router.post("/upload/", description="Validate and save a catalog specification from a JSON file.")
 async def upload(
     request: Request,
     file: UploadFile = File(...),
     env_dict: dict = Depends(get_cloud_env),
     current_user: AgogeUser = Depends(teacher_required)
-) -> Response:
+) -> AgogeResponse[dict]:
     """
-    Create a new specification from file upload.
-    Expects JSON format.
-
-    Returns: `{'spec': spec}`
+    Create a new catalog lab or replace an explicitly selected revision.
     """
     log_args = {
         'user': current_user.uid,
@@ -119,15 +147,24 @@ async def upload(
 
     try:
         logger.info(f'POST request to upload specification from user {current_user.uid}', **log_args)
-        await LabSpecs(env_dict).upload_file(file, form_data)
-        return Response(status_code=200)
+        specs = await run_in_threadpool(LabSpecs, env_dict)
+        spec_id = await specs.upload_file(file, form_data, current_user)
+        return AgogeResponse(data={'id': spec_id})
     except (BadRequest, AgogeValidationError, ValidationError) as e:
         if isinstance(e, ValidationError):
-            msg = str(e)
+            msg = '\n'.join(
+                f'{".".join(map(str, item["loc"]))}: {item["msg"]}'
+                for item in e.errors(include_input=False, include_context=False, include_url=False)
+            )
         else:
             msg = e.message
-        logger.error(msg, **log_args)
-        raise HTTPException(status_code=400, detail=msg)
+        raise HTTPException(status_code=400, detail=msg) from None
+    except Forbidden as e:
+        raise HTTPException(status_code=403, detail=e.message) from None
+    except NotFound as e:
+        raise HTTPException(status_code=404, detail=e.message) from None
+    except Conflict as e:
+        raise HTTPException(status_code=409, detail=e.message) from None
     except ContentTooLarge as e:
         logger.error(e.message, **log_args)
         raise HTTPException(status_code=413, detail=e.message)
@@ -136,10 +173,10 @@ async def upload(
 @lab_spec_router.get("/edit/")
 async def list_edits_specs(
     env_dict: dict = Depends(get_cloud_env),
-    _: AgogeUser = Depends(teacher_required)
+    current_user: AgogeUser = Depends(teacher_required)
 ) -> AgogeResponse[CatalogEditListResponse]:
     try:
-        specs = LabSpecsEdit(env_dict).list()
+        specs = LabSpecsEdit(env_dict).list(requester=current_user)
         return AgogeResponse(data={'items': specs})
     except NotFound:
         raise HTTPException(status_code=404)
@@ -152,8 +189,10 @@ async def get_specification_edit(
     current_user: AgogeUser = Depends(teacher_required)
 ) -> AgogeResponse[CatalogEditModel]:
     try:
-        spec = LabSpecsEdit(env_dict).get(edit_id)
+        spec = LabSpecsEdit(env_dict).get(edit_id, requester=current_user)
         return AgogeResponse(data=spec)
+    except Forbidden as e:
+        raise HTTPException(status_code=403, detail=e.message) from None
     except NotFound as e:
         logger.error(e.message, edit_id=edit_id, user=current_user.uid)
         raise HTTPException(status_code=400, detail=e.message)
@@ -175,8 +214,10 @@ async def edit_specification(
     json_data = await request.json()
     try:
         logger.info(f'POST request to edit_specification from user {current_user.uid}', **log_args)
-        spec = LabSpecsEdit(env_dict).edit(edit_id, json_data)
+        spec = LabSpecsEdit(env_dict).edit(edit_id, json_data, requester=current_user)
         return AgogeResponse(data=spec)
+    except Forbidden as e:
+        raise HTTPException(status_code=403, detail=e.message) from None
     except ValueError as e:
         logger.error(str(e), **log_args)
         raise HTTPException(status_code=500, detail="Server could not process request")
@@ -208,14 +249,32 @@ async def delete_edit(
             f'DELETE request for specification edit with id {edit_id} from user {current_user.uid}',
             **log_args
         )
-        LabSpecsEdit(env_dict).delete_edit(edit_id)
+        LabSpecsEdit(env_dict).delete_edit(edit_id, requester=current_user)
         return Response(status_code=200)
+    except Forbidden as e:
+        raise HTTPException(status_code=403, detail=e.message) from None
     except BadRequest as e:
         logger.error(e.message, **log_args)
         raise HTTPException(status_code=400, detail=e.message)
     except NotFound as e:
         logger.error(e.message, **log_args)
         raise HTTPException(status_code=404, detail=e.message)
+
+
+@lab_spec_router.get("/{spec_id}/download/", description="Download the editable JSON file for a catalog lab.")
+def download_spec_file(
+    spec_id: str,
+    response: Response,
+    env_dict: dict = Depends(get_cloud_env),
+    current_user: AgogeUser = Depends(teacher_required),
+) -> AgogeResponse[dict]:
+    response.headers['Cache-Control'] = 'no-store'
+    try:
+        return AgogeResponse(data=LabSpecs(env_dict).download(spec_id, current_user))
+    except BadRequest as error:
+        raise HTTPException(status_code=400, detail=error.message) from None
+    except NotFound as error:
+        raise HTTPException(status_code=404, detail=error.message) from None
 
 
 @lab_spec_router.get("/{spec_id}/")
@@ -265,6 +324,8 @@ async def process_action(
             .process_action(decoded_id, json_data, requester=current_user)
         )
         return AgogeResponse(data=spec_id)
+    except Forbidden as e:
+        raise HTTPException(status_code=403, detail=e.message) from None
     except BadRequest as e:
         logger.error(e.message, **log_args)
         raise HTTPException(status_code=400, detail=e.message)

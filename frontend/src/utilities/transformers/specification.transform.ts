@@ -22,6 +22,7 @@ export const transformToSpecification = (data: any) : Specification  => {
         workout_duration_days: data?.workout_duration_days,
         accessibility_features: data?.accessibility_features,
         discriminator: data.discriminator,
+        can_replace: data.can_replace,
     };
 }
 
@@ -46,6 +47,7 @@ export const transformToCatalog = (data: any) : Specification => {
         workout_duration_days: data?.workout_duration_days,
         accessibility_features: data?.accessibility_features,
         discriminator: data.discriminator,
+        can_replace: data.can_replace,
     };
 }
 

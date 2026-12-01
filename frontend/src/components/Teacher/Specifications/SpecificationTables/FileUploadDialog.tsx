@@ -1,277 +1,240 @@
-import {Clear, CopyAll, ErrorOutline, X} from "@mui/icons-material";
-import SaveIcon from "@mui/icons-material/Save";
+import {CloudUpload, Download} from "@mui/icons-material";
 import {LoadingButton} from "@mui/lab";
-import {Box, Button, IconButton, Paper, Stack, Tooltip, Typography, useTheme} from "@mui/material";
-import Dialog from "@mui/material/Dialog";
-import DialogActions from "@mui/material/DialogActions";
-import DialogContent from "@mui/material/DialogContent";
-import DialogTitle from "@mui/material/DialogTitle";
-import {lighten} from "@mui/system";
-import React, {useEffect, useState} from "react";
-import {useClipboard} from "../../../../hooks/useClipboard";
-import {specificationService} from "../../../../services/Specification/specification.service";
 import {
-    FormFields,
-    FormGroup,
-    StyledFormFieldLabel,
-} from "../NewEditor/utils/FormFields";
+    Alert, AlertTitle, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, Paper, Stack, Typography,
+} from "@mui/material";
+import {useEffect, useRef, useState} from "react";
 
-interface DefaultSelectedFile {
-    value: any;
-    error: string | null;
-    dragging: boolean;
-}
-
-interface FilenameInputProps {
-    value: string;
-    error: null | string;
-}
+import {
+    downloadSpecificationFile, specificationFile,
+} from "../../../../services/Specification/specification-file";
+import {
+    SpecificationValidationIssue, SpecificationValidationReport,
+} from "../../../../services/Specification/specification.model";
+import {specificationService} from "../../../../services/Specification/specification.service";
 
 interface Props {
-    open: boolean
+    open: boolean;
     onClose?: () => void;
+    onSaved?: () => void | Promise<void>;
+    target?: {id: string; name: string};
+    initialFile?: File;
+    validateOnly?: boolean;
 }
 
-export default function FileUploadDialog(props: Props) {
-    const {open, onClose} = props;
-    const {copy} = useClipboard();
-    const [submitting, setSubmitting] = useState(false);
-    const [fileObject, setFileObject] = useState<File | null>(null);
-    const [validationErrors, setValidationErrors] = useState<string>("");
-    const [filenameInput, setFilenameInput] = useState<FilenameInputProps>({
-        value: '',
-        error: null
-    });
-    const [selectedFileInput, setSelectedFileInput] = useState<DefaultSelectedFile>({
-        value: null,
-        error: 'Required',
-        dragging: false
-    });
-    let fileInput: HTMLInputElement | null = null;
+function IssueList({issues}: {issues: SpecificationValidationIssue[]}) {
+    return (
+        <Box component="ul" sx={{m: 0, pl: 3, overflowWrap: "anywhere"}}>
+            {issues.map(({path, message}, index) => (
+                <li key={index}>{path && <><code>{path}</code>{" · "}</>}<span>{message}</span></li>
+            ))}
+        </Box>
+    );
+}
 
+export default function FileUploadDialog({open, onClose, onSaved, target, initialFile, validateOnly = false}: Props) {
+    const fileInput = useRef<HTMLInputElement>(null);
+    const reviewedRevision = useRef<string | null>(null);
+    const [file, setFile] = useState<File | null>(null);
+    const [cleanedFile, setCleanedFile] = useState<File | null>(null);
+    const [removed, setRemoved] = useState<SpecificationValidationIssue[]>([]);
+    const [report, setReport] = useState<SpecificationValidationReport | null>(null);
+    const [error, setError] = useState<string | null>(null);
+    const [pending, setPending] = useState<"validate" | "clean" | "save" | null>(null);
+
+    const targetId = target?.id;
     useEffect(() => {
-        setSelectedFileInput({...selectedFileInput, error: validateFileInput(selectedFileInput.value)})
-    }, [filenameInput]);
+        reviewedRevision.current = null;
+        setFile(open ? initialFile ?? null : null);
+        setCleanedFile(null);
+        setRemoved([]);
+        setReport(null);
+        setError(null);
+        if (fileInput.current) fileInput.current.value = "";
+    }, [open, initialFile, targetId]);
 
-    useEffect(() => {}, [fileObject]);
+    const currentFile = cleanedFile ?? file;
+    const isValid = Boolean(
+        report?.valid && !report.errors.length && !report.missing_resources.length
+        && (!targetId || report.replace_revision)
+    );
+    const missing = report?.missing_resources ?? [];
 
-    const handleSubmit = async () => {
-        setSubmitting(true);
+    const selectFile = (selected: File) => {
+        setFile(null);
+        setCleanedFile(null);
+        setRemoved([]);
+        setReport(null);
+        setError(null);
+        if (!/\.json$/i.test(selected.name)) {
+            setError("Choose a .json lab specification.");
+        } else if (selected.size > 5 * 1024 * 1024) {
+            setError("The lab specification must be 5 MB or smaller.");
+        } else {
+            setFile(selected);
+        }
+    };
 
-        const file = selectedFileInput.value;
-
+    const validate = async (removeMissing = false) => {
+        if (!currentFile || pending) return;
+        setPending(removeMissing ? "clean" : "validate");
+        setError(null);
         try {
-            if (file) {
-                const formData = new FormData();
-                formData.append('file', file);
-                await specificationService.upload(formData);
-                if (onClose) onClose();
+            const validation = await specificationService.validateUpload(currentFile, targetId, removeMissing);
+            if (reviewedRevision.current && validation.replace_revision !== reviewedRevision.current) {
+                setReport(null);
+                setError("The catalog specification changed. Close this window and review the current specification before replacing it.");
+                return;
             }
-        } catch (error) {
-            setSubmitting(false);
-            setSelectedFileInput((prevState) => (
-                {...prevState, error: error.message}
-            ));
-
-        }
-    }
-
-    const handleClose = () => {
-        setFileObject(null);
-        setFilenameInput({value: "", error: null});
-        setSelectedFileInput({
-            value: null,
-            error: 'Required',
-            dragging: false
-        });
-        setValidationErrors("");
-        setSubmitting(false);
-        if (fileInput) {
-            fileInput.value = "";
-        }
-        if (onClose) onClose();
-    }
-
-    const fileExtensionValidator = (fileName: string): string | null => {
-        const regexExtension = /^[a-zA-Z0-9\-]{1,63}\.(yaml|yml|json)$/;
-        if (!regexExtension.test(fileName)) {
-            return "File name must end with a valid file extension.";
-        }
-
-        return null;
-    };
-
-    const validateFileInput = (value: File | null) => {
-        if (value == null) return 'Required';
-
-        if (value && !filenameInput.value) return fileExtensionValidator(value.name);
-
-        return null;
-    }
-
-    const handleDrop = (e: any) => {
-        e.preventDefault();
-        const file = e.dataTransfer.files[0];
-        setSelectedFileInput({value: file, dragging: false, error: validateFileInput(file)})
-    }
-
-    const handleDragOver = (e: any) => {
-        e.preventDefault();
-        if (!selectedFileInput.dragging) {
-            setSelectedFileInput({...selectedFileInput, dragging: true})
-        }
-    }
-
-    const handleDragLeave = (e: any) => {
-        e.preventDefault();
-        setSelectedFileInput({...selectedFileInput, dragging: false})
-    }
-
-    const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
-        const files = event.target.files;
-        if (files && files.length > 0) {
-            setSelectedFileInput({...selectedFileInput, value: files[0], error: validateFileInput(files[0])})
+            if (validation.replace_revision) reviewedRevision.current = validation.replace_revision;
+            const removedResources = validation.removed_resources;
+            if (validation.normalized_spec && removedResources?.length) {
+                setCleanedFile(specificationFile(validation.normalized_spec, currentFile.name));
+                setRemoved(previous => [...previous, ...removedResources]);
+            }
+            setReport(validation);
+        } catch (err) {
+            setReport(null);
+            setError(err instanceof Error ? err.message : "Could not validate the specification.");
+        } finally {
+            setPending(null);
         }
     };
 
-    const handleRemoveSelectedFile = () => {
-        setFileObject(null);
-        setFilenameInput({value: "", error: null});
-        setSelectedFileInput({
-            value: null,
-            error: 'Required',
-            dragging: false
-        });
-        setValidationErrors("");
-        setSubmitting(false);
+    const save = async () => {
+        if (!currentFile || !isValid || pending || validateOnly) return;
+        setPending("save");
+        setError(null);
+        try {
+            await specificationService.upload(currentFile, targetId, report?.replace_revision);
+        } catch (err) {
+            setReport(null);
+            setError(err instanceof Error ? err.message : "Could not save the specification.");
+            return;
+        } finally {
+            setPending(null);
+        }
+        onClose?.();
+        await onSaved?.();
+    };
 
-        if (fileInput) fileInput.value = "";
-    }
-
-    const theme = useTheme();
+    const title = validateOnly ? "Validate lab specification"
+        : target ? "Replace lab specification" : "Upload lab specification";
 
     return (
-        <Dialog open={open} maxWidth={'sm'} fullWidth onClose={handleClose}>
-            <DialogTitle>
-                <Stack direction={'row'} gap={1}>
-                    Upload Lab Specification
-                    {selectedFileInput?.error && (
-                        <ErrorOutline
-                            fontSize={"medium"}
-                            sx={{
-                                marginTop: "5px"
+        <Dialog open={open} onClose={pending ? undefined : onClose} fullWidth maxWidth="sm" aria-labelledby="spec-file-dialog-title">
+            <DialogTitle id="spec-file-dialog-title">{title}</DialogTitle>
+            <DialogContent dividers>
+                <Stack spacing={2}>
+                    {target && <Typography>Replacing <strong>{target.name}</strong>.</Typography>}
+                    <Paper
+                        variant="outlined"
+                        sx={{borderStyle: "dashed", p: 2}}
+                        onDragOver={event => event.preventDefault()}
+                        onDrop={event => {
+                            event.preventDefault();
+                            if (!pending && event.dataTransfer.files[0]) selectFile(event.dataTransfer.files[0]);
+                        }}
+                    >
+                        <Stack direction={{xs: "column", sm: "row"}} gap={2} alignItems={{sm: "center"}}>
+                            <Button
+                                variant="outlined"
+                                startIcon={<CloudUpload />}
+                                onClick={() => fileInput.current?.click()}
+                                disabled={Boolean(pending)}
+                                sx={{flexShrink: 0}}
+                            >
+                                Choose JSON file
+                            </Button>
+                            <Typography variant="body2" sx={{overflowWrap: "anywhere"}}>
+                                {file?.name ?? "Or drop a .json file here"}
+                            </Typography>
+                        </Stack>
+                        <input
+                            hidden
+                            aria-label="Lab specification file"
+                            type="file"
+                            accept=".json,application/json"
+                            ref={fileInput}
+                            disabled={Boolean(pending)}
+                            onChange={event => {
+                                const selected = event.currentTarget.files?.[0];
+                                if (selected) selectFile(selected);
+                                event.currentTarget.value = "";
                             }}
-                            color={'error'}
                         />
+                    </Paper>
+                    {error && <Alert severity="error">{error}</Alert>}
+                    {missing.length > 0 && (
+                        <Alert severity="warning">
+                            <AlertTitle>Missing resources</AlertTitle>
+                            <IssueList issues={missing} />
+                        </Alert>
                     )}
+                    {removed.length > 0 && (
+                        <Alert severity="warning">
+                            <AlertTitle>References removed in preview</AlertTitle>
+                            <IssueList issues={removed} />
+                        </Alert>
+                    )}
+                    {report && report.errors.length > 0 && (
+                        <Alert severity="error">
+                            <AlertTitle>Fix these issues and select the updated file</AlertTitle>
+                            <IssueList issues={report.errors} />
+                        </Alert>
+                    )}
+                    {report && !isValid && !report.errors.length && !missing.length && (
+                        <Alert severity="warning">Validation failed. Review the file and try again.</Alert>
+                    )}
+                    {isValid && <Alert severity="success">Validation passed.</Alert>}
+                    <Stack direction="row" gap={1} flexWrap="wrap">
+                        {missing.length > 0 && (
+                            <LoadingButton
+                                variant="outlined"
+                                onClick={() => void validate(true)}
+                                loading={pending === "clean"}
+                                disabled={Boolean(pending)}
+                            >
+                                Preview removing missing references
+                            </LoadingButton>
+                        )}
+                        {cleanedFile && (
+                            <Button
+                                startIcon={<Download />}
+                                onClick={() => downloadSpecificationFile(
+                                    new File([cleanedFile], cleanedFile.name.replace(/\.json$/i, "-cleaned.json"), {
+                                        type: cleanedFile.type,
+                                    })
+                                )}
+                                disabled={Boolean(pending)}
+                            >
+                                Download cleaned JSON
+                            </Button>
+                        )}
+                    </Stack>
                 </Stack>
-            </DialogTitle>
-            <DialogContent>
-                <FormFields>
-                    <FormGroup>
-                        <Stack direction={'row'} gap={1} flexWrap={'wrap'} alignItems={'center'}>
-                            <StyledFormFieldLabel id={"upload-lab-field-label"}>Lab Specification</StyledFormFieldLabel>
-                            {selectedFileInput.value && (
-                                <>
-                                    <StyledFormFieldLabel sx={{color: theme.palette.success.main, minWidth: 0, overflowWrap: 'anywhere'}}>
-                                        ({selectedFileInput.value.name})
-                                    </StyledFormFieldLabel>
-                                    <Tooltip title="Clear selected file">
-                                        <IconButton
-                                            color={"error"}
-                                            size={"small"}
-                                            sx={{p: 0}}
-                                            onClick={handleRemoveSelectedFile}
-                                            aria-label={"clear-selected-lab-file-btn"}
-                                            aria-controls={"upload-lab-field-label"}
-                                            aria-labelledby={"upload-lab-field-label"}
-                                            aria-description={"clear selected file from form"}
-                                        >
-                                            <Clear fontSize={"small"} />
-                                        </IconButton>
-                                    </Tooltip>
-                                </>
-                            )}
-                        </Stack>
-                        <Stack gap={1}>
-                            <Paper elevation={8}>
-                                <Box component={Paper}
-                                     onDragOver={(e: any) => handleDragOver(e)}
-                                     onDragLeave={(e: any) => handleDragLeave(e)}
-                                     elevation={1}
-                                     onClick={() => fileInput?.click()}
-                                     onDrop={(e: any) => handleDrop(e)}
-                                     sx={{
-                                         border: '2px dashed ' + (!selectedFileInput.error ? 'gray' : theme.palette.error.main),
-                                         width: '100%',
-                                         height: '200px',
-                                         cursor: "pointer",
-                                         "&:hover": {
-                                             background: (theme) =>
-                                                 lighten(theme.palette.background.default, 0.15),
-                                         },
-                                         display: 'flex',
-                                         alignItems: 'center',
-                                         justifyContent: 'center',
-                                         color: selectedFileInput.dragging ? 'green' : 'black'
-                                     }}
-                                     aria-description={"select a JSON file to upload into Agoge catalog"}
-                                >
-                                    {selectedFileInput.value?.name ?
-                                        <Typography color={'text.secondary'} className={'overflow'} sx={{px: 1, minWidth: 0, overflowWrap: 'anywhere'}}>
-                                            {selectedFileInput.value.name}
-                                        </Typography> :
-                                        <Typography color={'text.secondary'}>
-                                            Click or Drag a file here
-                                        </Typography>}
-                                    <input
-                                        type="file"
-                                        style={{display: 'none'}}
-                                        ref={(input) => (fileInput = input)}
-                                        onChange={(e) => handleFileChange(e)}
-                                    />
-                                </Box>
-                            </Paper>
-                            {
-                                !!selectedFileInput?.error &&
-                                (
-                                    <>
-                                        {
-                                            selectedFileInput.error !== 'Required' &&
-                                            <Button
-                                                onClick={() => copy(selectedFileInput.error)}
-                                                startIcon={<CopyAll />}
-                                                color={"secondary"}
-                                                variant={"contained"}
-                                                fullWidth={false}
-                                            >
-                                                Copy Error
-                                            </Button>
-                                        }
-                                        <Typography sx={{ml: 1.5, overflowWrap: 'anywhere'}} variant={'caption'} color={'text.secondary'}>
-                                            {selectedFileInput.error}
-                                        </Typography>
-                                    </>
-                                )
-                            }
-                        </Stack>
-                    </FormGroup>
-                </FormFields>
             </DialogContent>
             <DialogActions>
-                <Button onClick={handleClose}>Cancel</Button>
+                <Button onClick={onClose} disabled={Boolean(pending)}>{validateOnly ? "Close" : "Cancel"}</Button>
                 <LoadingButton
-                    size="small"
-                    color="primary"
-                    onClick={handleSubmit}
-                    loading={submitting}
-                    loadingPosition="end"
-                    endIcon={<SaveIcon/>}
-                    variant="contained"
-                    disabled={selectedFileInput.error !== null || filenameInput.error !== null}>
-                    Upload
+                    variant={isValid && !validateOnly ? "outlined" : "contained"}
+                    onClick={() => void validate()}
+                    disabled={!currentFile || Boolean(pending)}
+                    loading={pending === "validate"}
+                >
+                    {report ? "Validate again" : "Validate"}
                 </LoadingButton>
+                {!validateOnly && (
+                    <LoadingButton
+                        variant="contained"
+                        onClick={() => void save()}
+                        disabled={!isValid || Boolean(pending)}
+                        loading={pending === "save"}
+                    >
+                        {target ? "Save replacement" : "Save specification"}
+                    </LoadingButton>
+                )}
             </DialogActions>
         </Dialog>
-    )
+    );
 }

@@ -20,15 +20,16 @@ Choose expiration dates and capacities conservatively. Allow time for late work,
 | --- | --- |
 | View active or expired Labs | **Teachers → Manage Labs** |
 | Build a Lab from a template | **Teachers → New Lab** |
-| Create or edit a template | **Teachers → New Lab → Create New Template** |
+| Import a JSON template | **Teachers → New Lab → Upload specification** |
+| Check, edit, or download an existing template | **Teachers → New Lab → template row actions** |
 | Manage reusable server images | **Teachers → Manage Servers** |
 | Configure your LMS connection | Account menu → **Settings** |
 
 ## Build a Lab from the catalog
 
 1. Open **Teachers → New Lab**. The page heading is **Lab Catalog**.
-2. Review the available templates. Use **View Details** or **Instructions** when those actions are available.
-3. Select one template row, then click **Build Lab**.
+2. Select a template name to review its description and details.
+3. Click **Build** on that template’s row.
 4. Set **Expires** to the final date and time learners should have access. Include any planned late-work window.
 5. For a join-code Lab, set **Max number of students** from 1 to 100. This is the maximum number of learner Workouts that can be claimed, not merely an expected enrollment.
 6. If the Lab is connected to an LMS, enable **Build with LMS**, select the configured provider, and choose the **Course Code**.
@@ -80,8 +81,8 @@ not create a gateway or assign a remote peer.
 
 1. Sign in to the correct site and open **Teachers → New Lab**. The heading is
    **Lab Catalog**. Refresh after the operator uploads the template.
-2. Select the checkbox for the uploaded WireGuard template and click **Build
-   Lab**. Existing templates named **WireGuard Factory Lab** remain valid.
+2. Click **Build** on the uploaded WireGuard template’s row. Existing templates
+   named **WireGuard Factory Lab** remain valid.
 3. Select your available **Remote peer**. The template already specifies the
    student workstation image; the registration supplies the private LAN CIDR.
 4. Set **Expires** and **Max number of students**. For your first test, choose one
@@ -103,8 +104,8 @@ The uploaded catalog record exists only in that selected project.
 
 ### Build directly without a catalog upload
 
-1. Open **Teachers → New Lab**, then click **Build WireGuard Lab** without
-   selecting a catalog row.
+1. Open **Teachers → New Lab**, choose **Build lab** above the catalog, and select
+   the built-in **WireGuard Remote Lab**.
 2. Select an available **Remote peer** and a checked-in **Student workstation
    image**. Confirm the Kali image selection if it is supplied by default.
 3. Set the student capacity and expiration, then click **Build Lab**.
@@ -179,9 +180,34 @@ Most table actions require selecting one or more learner rows first. Stopping un
 
 Expired Labs remain listed under **Expired Labs**, and their recorded assessment data may still be reviewed. Build, start, stop, rebuild, snapshot, and extension actions are disabled after expiration, so extend access before the displayed deadline.
 
+## Validate and upload a lab specification
+
+Use **Download template** above the catalog for a starter JSON file, or use
+**Download** on an existing template’s row. Edit the file locally. Refer to
+**Manage Servers** on the destination Agoge site for image names.
+
+Choose **Upload specification** to add a new catalog entry. To update the
+same entry, use **Edit → Replace from file** when you have permission.
+
+1. Choose the JSON file and select **Validate**. Agoge checks the file, boot
+   images, assessment scripts, and site-hosted instruction files.
+2. Review the reported errors. If validation confirms a reference is missing,
+   choose **Preview removing missing references**. Review the changes before
+   saving. Use **Download cleaned JSON** to make further fixes locally, then
+   select the updated file and validate it again.
+3. Save the validated specification. Then use **Build** on its catalog row
+   for a short test deployment.
+
+Use **Validate specification** in a row’s action menu to check an existing
+catalog entry. Validation runs without deploying a lab. Removing a missing
+reference changes the specification only. Cloud images, scripts, and lab
+resources are unaffected.
+
 ## Create a new lab template
 
-Open **Teachers → New Lab**, then click **Create New Template**. You can also start from an existing template with **Create Copy of Specification**.
+Open **Teachers → New Lab** and choose **Create a blank specification** below
+the catalog to use Agoge’s visual editor. Open a template’s **Edit** menu to
+edit or copy it. Use **Editor drafts** to resume earlier edits.
 
 The editor saves each valid step as you move forward. It uses this sequence:
 
@@ -229,7 +255,7 @@ Assessments are optional. Add clear questions and, when needed, an assessment sc
 
 On **Review**, inspect every section and use the section links to fix validation errors. Click **Publish** when the template is ready.
 
-There is no separate Test action. The safest validation is to build a short-lived, one-participant, non-LMS Lab from the published template, claim it with a test email, and verify:
+After publishing, build a short-lived, one-participant, non-LMS Lab. Claim it with a test email and verify:
 
 - Provisioning completes.
 - Instructions open.

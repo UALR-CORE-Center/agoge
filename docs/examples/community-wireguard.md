@@ -1,7 +1,7 @@
 # Community WireGuard example
 
 For automatic Ubuntu gateway configuration, enrolled kit assignment, and
-authenticated Pi setup, use the built-in **Build WireGuard Lab** action described
+authenticated Pi setup, use the built-in **WireGuard Remote Lab** option described
 in [Managed WireGuard factory labs](../operations/wireguard-provisioning.md).
 The image-baking instructions below describe the legacy unmanaged topology.
 New builds of this template select a registered kit and derive its managed

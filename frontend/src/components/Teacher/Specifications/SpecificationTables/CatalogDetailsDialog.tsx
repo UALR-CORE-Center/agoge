@@ -17,14 +17,19 @@ import ReviewItemValueOrSkeleton from "../NewEditor/Review/ReviewItemValueOrSkel
 import ServerReview from "../NewEditor/Review/ServerReview";
 
 interface Props {
-    specification: Specification
+    specification: Specification;
+    onClose?: () => void;
 }
 
 export default function CatalogDetailsDialog(props: Props) {
-    const {specification} = props;
+    const {specification, onClose} = props;
     const [open, setOpen] = useState(true);
     const theme = useTheme();
     const fullScreen = useMediaQuery(theme.breakpoints.down('sm'));
+    const close = () => {
+        setOpen(false);
+        onClose?.();
+    };
 
     const catalogTags = (): TeachingConcept[] => {
         const tags = specification?.summary?.tags;
@@ -41,7 +46,7 @@ export default function CatalogDetailsDialog(props: Props) {
     return (
         <Dialog
             open={open}
-            onClose={() => setOpen(false)}
+            onClose={close}
             maxWidth={"md"}
             fullWidth
             fullScreen={fullScreen}
@@ -50,7 +55,7 @@ export default function CatalogDetailsDialog(props: Props) {
                 <Stack direction={'row'} alignItems={'center'} justifyContent={'space-between'} gap={1}>
                     <span style={{minWidth: 0, overflowWrap: 'anywhere'}}>{`${specification?.summary?.name ?? 'Lab'} details`}</span>
                     <IconButton
-                        onClick={() => setOpen(false)}
+                        onClick={close}
                         aria-label={"close catalog details"}
                         color={"error"}
                         title={"Close catalog details"}
@@ -72,7 +77,7 @@ export default function CatalogDetailsDialog(props: Props) {
 
                         <ReviewListItem divider>
                             <ReviewItemKeyWrapper>
-                                <ReviewItemKey size={'small'} label={"Name"}/>
+                                <ReviewItemKey size={'small'} label={"Description"}/>
                             </ReviewItemKeyWrapper>
                             <ReviewItemValueOrSkeleton value={specification?.summary?.description} loading={loading}/>
                         </ReviewListItem>

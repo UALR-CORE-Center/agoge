@@ -2,7 +2,9 @@ from unittest.mock import MagicMock, call, patch
 
 import pytest
 
+from common.constants.states import SpecificationStates
 from common.exceptions import AgogeValidationError
+from common.models.users import AgogeUser
 from core.specifications.utilities.edit_manager import SpecEditManager
 
 
@@ -67,3 +69,94 @@ def test_valid_catalog_publish_writes_catalog_then_deletes_edit(db):
     ]
     # clean() strips edit-only keys before the catalog write.
     assert "edit_id" not in manager.spec
+
+
+@pytest.mark.parametrize("copy_spec", [False, True], ids=["create", "copy"])
+def test_new_catalog_draft_and_published_spec_belong_to_author(db, copy_spec):
+    author = AgogeUser(uid="author", email="author@example.com", name="Author")
+    manager = SpecEditManager(env_dict={})
+    source = {
+        **_valid_spec(),
+        "catalog_owner_uid": "original",
+        "instructor_id": ["original@example.com"],
+    }
+
+    if copy_spec:
+        manager.create_spec_copy(source, SpecificationStates.COPY, author)
+    else:
+        manager.create_base_spec(author)
+
+    draft = db.update.call_args.kwargs["data"]
+    assert draft["catalog_owner_uid"] == author.uid
+    assert draft["instructor_id"] == [author.email]
+    assert source["catalog_owner_uid"] == "original"
+    assert source["instructor_id"] == ["original@example.com"]
+
+    manager.validated = True
+    manager.catalog = True
+    manager.save()
+
+    published = db.update.call_args.kwargs["data"]
+    assert published["catalog_owner_uid"] == author.uid
+    assert published["instructor_id"] == [author.email]
+
+
+def test_editing_existing_spec_preserves_owner_and_instructors(db):
+    editor = AgogeUser(uid="admin", email="admin@example.com", name="Admin")
+    source = {
+        **_valid_spec(),
+        "catalog_owner_uid": "original",
+        "instructor_id": ["original@example.com", "coauthor@example.com"],
+    }
+    manager = SpecEditManager(env_dict={})
+    manager.create_spec_copy(source, SpecificationStates.EDIT, editor)
+
+    manager.catalog = True
+    manager.save()
+
+    published = db.update.call_args.kwargs["data"]
+    assert published["catalog_owner_uid"] == "original"
+    assert published["instructor_id"] == ["original@example.com", "coauthor@example.com"]
+
+
+def test_other_instructors_cannot_open_or_modify_owned_drafts(db):
+    from common.constants.database import DbCollections
+    from common.exceptions import Forbidden
+    from core.specifications.lab_spec_edit import LabSpecsEdit
+
+    draft = LabSpecsEdit.__new__(LabSpecsEdit)
+    draft.db = db
+    draft.collection = DbCollections.SPECIFICATION_EDITS
+    db.get.return_value = {"catalog_owner_uid": "owner"}
+    other = AgogeUser(uid="other", email="other@example.com")
+
+    with pytest.raises(Forbidden):
+        draft.get("abcdefghij", other)
+    with pytest.raises(Forbidden):
+        draft.edit("abcdefghij", {}, other)
+    with pytest.raises(Forbidden):
+        draft.delete_edit("abcdefghij", other)
+    db.update.assert_not_called()
+    db.delete.assert_not_called()
+
+
+def test_catalog_owner_can_edit_in_place_and_other_instructors_can_copy(db):
+    from common.constants.database import DbCollections
+    from common.exceptions import Forbidden
+    from core.specifications.lab_spec_edit import LabSpecsEdit
+
+    service = LabSpecsEdit.__new__(LabSpecsEdit)
+    service.db = db
+    service.collection = DbCollections.SPECIFICATION_EDITS
+    service.env_dict = {}
+    service.logger = MagicMock()
+    db.get.return_value = {**_valid_spec(), "catalog_owner_uid": "owner", "instructor_id": ["owner@example.com"]}
+    owner = AgogeUser(uid="owner", email="owner@example.com", name="Owner")
+    other = AgogeUser(uid="other", email="other@example.com", name="Other")
+
+    with pytest.raises(Forbidden):
+        service.process_action("lab-abcde", {"spec_action": SpecificationStates.EDIT}, other)
+    db.update.assert_not_called()
+
+    assert service.process_action("lab-abcde", {"spec_action": SpecificationStates.COPY}, other)["build_id"]
+    assert service.process_action("lab-abcde", {"spec_action": SpecificationStates.EDIT}, owner)["build_id"]

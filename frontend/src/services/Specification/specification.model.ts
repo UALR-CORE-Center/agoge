@@ -257,6 +257,28 @@ export interface Unit {
 }
 
 export interface Specification extends Unit {
-    discriminator: string,
+    discriminator: string;
+    can_replace?: boolean;
     lms_quiz?: LMSQuiz
+}
+
+export type SpecificationDocument = Record<string, unknown>;
+
+export interface SpecificationValidationIssue {
+    path?: string | null;
+    message: string;
+}
+
+export interface SpecificationValidationReport {
+    valid: boolean;
+    errors: SpecificationValidationIssue[];
+    missing_resources: SpecificationValidationIssue[];
+    removed_resources?: SpecificationValidationIssue[];
+    normalized_spec?: SpecificationDocument | null;
+    replace_revision?: string | null;
+}
+
+export interface SpecificationDownload {
+    filename: string;
+    spec: SpecificationDocument;
 }

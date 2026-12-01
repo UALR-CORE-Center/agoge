@@ -33,11 +33,20 @@ import {WireGuardRemotePeerSelector} from "../../WireGuard/WireGuardKitSelector"
 import {isWireGuardLab} from "../../../../services/WireGuard/wireguard.utils";
 import {WireGuardStudentImageSelector} from "../../WireGuard/WireGuardStudentImageSelector";
 
+export interface WorkoutBuildForm {
+    build_file: string;
+    expires: Date;
+    build_count: number;
+    remote_peer_id?: string;
+    remote_network_cidr?: string;
+    student_image?: string;
+}
+
 interface WorkoutModalProps {
     open: boolean;
     user: SafeAgogeUser | null;
     onClose: () => void;
-    onSubmit: (formData: any) => void;
+    onSubmit: (formData: WorkoutBuildForm) => void;
     selectedRow: any;
     buildPaused?: boolean;
     submitError?: string | null;
@@ -208,7 +217,7 @@ export const WorkoutModal: React.FC<WorkoutModalProps> = (props) => {
     return (
         <Dialog open={open} onClose={onClose} maxWidth="lg" fullWidth fullScreen={fullScreen}>
             <DialogTitle sx={{ overflowWrap: 'anywhere' }}>
-                {summary.name}{selectedRow.discriminator ? `#${selectedRow.discriminator}` : ''}
+                {summary?.name || 'Lab setup'}
                 <Divider />
                 <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1, mt: 1 }}>
                     {summaryTags && summaryTags.length > 0 && (

@@ -5,7 +5,7 @@ from common.constants.database import (
 )
 from common.constants.states import SpecificationStates
 from common.document_database.factory import DocumentDatabaseFactory
-from common.exceptions import BadRequest, NotFound, AgogeValidationError
+from common.exceptions import BadRequest, Forbidden, NotFound, AgogeValidationError
 from common.models.agoge import CatalogEditModel
 from common.models.model_validators.model_validator import ModelValidator
 from common.models.users import AgogeUser
@@ -13,6 +13,7 @@ from common.utilities.gcp.cloud_env import CloudEnv
 from common.utilities.gcp.cloud_logger import Logger, LoggerNames
 
 from .utilities.edit_manager import SpecEditManager
+from .utilities.spec_import import can_replace
 
 
 class LabSpecsEdit:
@@ -33,16 +34,28 @@ class LabSpecsEdit:
 
     def get(
         self,
-        edit_id: str
+        edit_id: str,
+        requester: AgogeUser,
     ) -> CatalogEditModel:
-        if spec := self.db.get(collection_name=self.collection, doc_id=edit_id):
-            return CatalogEditModel(**spec)
-        raise NotFound(message="No specification found for given ID")
+        return CatalogEditModel(**self._draft(edit_id, requester))
 
-    def list(self) -> list[CatalogEditModel]:
-        if specs := self.db.query(collection_name=self.collection):
-            return ModelValidator(model=CatalogEditModel).load(specs, halt_on_error=False)
-        raise NotFound
+    def list(self, requester: AgogeUser) -> list[CatalogEditModel]:
+        specs = self.db.query(collection_name=self.collection) or []
+        visible = [spec for spec in specs if self._can_manage_draft(spec, requester)]
+        return ModelValidator(model=CatalogEditModel).load(visible, halt_on_error=False) if visible else []
+
+    @staticmethod
+    def _can_manage_draft(spec: dict, requester: AgogeUser) -> bool:
+        owner_uid = spec.get('catalog_owner_uid')
+        return not owner_uid or requester.is_admin or requester.uid == owner_uid
+
+    def _draft(self, edit_id: str, requester: AgogeUser) -> dict:
+        spec = self.db.get(collection_name=self.collection, doc_id=edit_id)
+        if not spec:
+            raise NotFound(message="No specification found for given ID")
+        if not self._can_manage_draft(spec, requester):
+            raise Forbidden("Only the specification owner or an administrator can open this draft.")
+        return spec
 
     def create(
         self,
@@ -60,6 +73,7 @@ class LabSpecsEdit:
         self,
         edit_id: str,
         data: dict,
+        requester: AgogeUser,
     ) -> dict:
         """
         Edits data stored in SpecificationEdit datastore
@@ -68,6 +82,7 @@ class LabSpecsEdit:
             data ():
         Returns:
         """
+        self._draft(edit_id, requester)
         lab_spec = SpecEditManager(env_dict=self.env_dict)
         lab_spec.load(edit_id=edit_id, form=data)
         valid, msg = lab_spec.is_valid()
@@ -99,8 +114,11 @@ class LabSpecsEdit:
             if not spec_db:
                 raise NotFound("No specification found for given ID")
 
-            if spec_db.get('status') == SpecificationStates.EDIT and spec_action == SpecificationStates.EDIT:
-                raise BadRequest(message="Could not process request. Specification already reserved for edits!")
+            if spec_action == SpecificationStates.EDIT:
+                if spec_db.get('status') == SpecificationStates.EDIT:
+                    raise BadRequest(message="Could not process request. Specification already reserved for edits!")
+                if not can_replace(spec_db, requester):
+                    raise Forbidden("Only the specification owner, a listed instructor, or an administrator can edit this lab.")
 
             lab_spec.create_spec_copy(spec_db, spec_action, requester=requester)
         else:
@@ -112,8 +130,10 @@ class LabSpecsEdit:
 
     def delete_edit(
         self,
-        edit_id: str
+        edit_id: str,
+        requester: AgogeUser,
     ) -> None:
+        self._draft(edit_id, requester)
         lab_spec = SpecEditManager(env_dict=self.env_dict)
         lab_spec.delete(edit_id=edit_id)
 

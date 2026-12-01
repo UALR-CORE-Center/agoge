@@ -210,6 +210,8 @@ class SpecEditManager(LabSpecBase):
             discriminator = self.generate_discriminator()
             self.spec['discriminator'] = discriminator
             self.spec['id'] = self._get_id_from_name(spec_db['summary']['name'], discriminator)
+            self.spec['instructor_id'] = [requester.email]
+            self.spec['catalog_owner_uid'] = requester.uid
             self.spec['status'] = action
 
         # If we are editing a spec, mark base with edit state to prevent multiple users
@@ -232,7 +234,8 @@ class SpecEditManager(LabSpecBase):
             'edit_id': self.generate_edit_id(),
             'firewall_rules': [],
             'id': 'temp-id',
-            'instructor_id': ['instructor@example.com'],
+            'instructor_id': [requester.email],
+            'catalog_owner_uid': requester.uid,
             'networks': [BuildConstants.Networks.WORKOUT_DEFAULT_NETWORK_CONFIG],
             'status': SpecificationStates.EDIT,
             'servers': [],

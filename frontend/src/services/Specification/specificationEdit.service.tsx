@@ -55,8 +55,7 @@ const create = async (type: SpecificationStates, specId?: string) => {
             transformToSpecificationEditId
         );
     } else if ([SpecificationStates.COPY, SpecificationStates.EDIT].includes(type)) {
-        const encode = Boolean(type === SpecificationStates.COPY)
-        endpoint = formatString(URL_SPEC_API_ITEM, {"ITEM_ID": specId}, encode);
+        endpoint = formatString(URL_SPEC_API_ITEM, {"ITEM_ID": specId}, true);
         return await apiService.post<SpecificationEditId>(
             endpoint,
             {'spec_action': type.toString()},

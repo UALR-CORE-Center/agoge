@@ -10,12 +10,10 @@ class AssessmentValidator:
         config: dict
     ) -> None:
         self.config = config
-        self.bucket_manager = BucketManager(log_name=LoggerNames.API)
 
     def load(self) -> dict:
         config = self.config
         server_names = [server['name'] for server in config.get('servers', [])]
-        script_names = self.bucket_manager.get_scripts()
 
         assessment = config.get('assessment')
         assessment_script = config.get('assessment_script')
@@ -28,6 +26,7 @@ class AssessmentValidator:
                 )
 
         if assessment_script:
+            script_names = BucketManager(log_name=LoggerNames.API).get_scripts()
             script_name = assessment_script.get('script')
             if script_name not in script_names:
                 raise AgogeValidationError(

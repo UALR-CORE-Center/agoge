@@ -1,479 +1,358 @@
+import {Build, CloudUpload, DeleteOutline, Download, EditOutlined, MoreHoriz} from '@mui/icons-material';
 import {
-    Build,
-    CloudUpload,
-    DeleteOutlined,
-    EditNote,
-    EditNoteOutlined,
-    FileCopyOutlined,
-    KeyboardTab,
-    SettingsInputAntenna,
-} from '@mui/icons-material';
-import AddIcon from '@mui/icons-material/Add';
-import {Box, Button, Chip, Container, Paper, useTheme} from '@mui/material';
-import {GridColDef, GridRenderCellParams, GridRowSelectionModel} from '@mui/x-data-grid';
+    Alert, Button, Container, Dialog, DialogActions, DialogContent, DialogTitle,
+    Link, List, ListItem, ListItemButton, ListItemText, Menu, MenuItem, Paper, Skeleton, Stack,
+    Table, TableBody, TableCell, TableContainer, TableHead, TablePagination, TableRow,
+    TextField, Tooltip, Typography,
+} from '@mui/material';
 import {useModal} from 'mui-modal-provider';
-import React, {useEffect, useState} from 'react';
-import {useNavigate} from 'react-router-dom';
+import React, {useCallback, useEffect, useMemo, useState} from 'react';
+import {Link as RouterLink, useNavigate} from 'react-router-dom';
 
 import {useAuthContext} from '../../../../context/AuthContext';
 import {useBuildAvailability} from '../../../../context/BuildAvailabilityContext';
-import {useDigitalTwinEnabled} from '../../../../hooks/useDigitalTwinEnabled';
-import {URL_TEACHER_CONNECTED_LABS, URL_TEACHER_SPECIFICATION_EDIT, URL_TEACHER_UNIT} from '../../../../router/urls';
+import {URL_TEACHER_SPECIFICATION_EDIT, URL_TEACHER_UNIT} from '../../../../router/urls';
 import {quotaHoldMessage} from '../../../../services/BuildIncidents/build-incidents.model';
 import {Specification} from '../../../../services/Specification/specification.model';
 import {specificationService} from '../../../../services/Specification/specification.service';
-import {SpecificationEditId} from "../../../../services/Specification/specificationEdit.model";
 import {specificationEditService} from '../../../../services/Specification/specificationEdit.service';
 import {unitService} from '../../../../services/Unit/unit.service';
 import {wireguardService} from '../../../../services/WireGuard/wireguard.service';
+import {isWireGuardLab} from '../../../../services/WireGuard/wireguard.utils';
 import {SpecificationStates} from '../../../../types/AgogeStates';
-import {AppUiObjectNames} from '../../../../types/AppObjectNames';
-import {ActionButton} from "../../../Buttons/ControlButtons/ActionButton";
-import {CreateCopyButton} from "../../../Buttons/ControlButtons/CreateCopyButton";
-import {DeleteButton} from "../../../Buttons/ControlButtons/DeleteButton";
-import {ExpandableCell} from '../../../Common/DataGrid/ExpandableCell';
-import StyledDataGrid, {ButtonConfig} from "../../../Common/DataGrid/StyledDataGrid";
-import HttpError from "../../../Common/Errors/HttpError";
-import SimpleSnackbar from '../../../Common/SnackBar/SnackBar';
+import ConfirmationDialog from '../../../Common/Dialogs/ConfirmationDialog/Confirmation';
+import HttpError from '../../../Common/Errors/HttpError';
 import BuildWaitDialog from './BuildWaitDialog';
-import CatalogDetailsDialog from "./CatalogDetailsDialog";
+import CatalogDetailsDialog from './CatalogDetailsDialog';
 import FileUploadDialog from './FileUploadDialog';
-import {InstructionsDialog} from "./InstructionsDialog";
-import {WorkoutModal} from './WorkoutModal';
+import {InstructionsDialog} from './InstructionsDialog';
+import {WorkoutModal, WorkoutBuildForm} from './WorkoutModal';
 
-
-interface ButtonLoaders {
-    confirmDelete: boolean;
-    create: boolean;
-    copy: boolean;
-    delete: boolean;
-}
-
-const CatalogTable: React.FC = () => {
-    const {showModal} = useModal();
-    const theme = useTheme();
-    const { agogeUser} = useAuthContext();
-    const navigate = useNavigate();
-    const [catalogList, setCatalogList] = useState<Specification[]>([]);
-    const [flattenedData, setFlattenedData] = useState<any[]>([]);
-    const [selectedRow, setSelectedRow] = useState<any>(null);
-    const [workoutModalOpen, setWorkoutModalOpen] = useState<boolean>(false);
-    const [waitingModalOpen, setWaitingModalOpen] = useState<boolean>(false);
-    const [errorMessage, setErrorMessage] = useState<string | null>(null);
-    const [loading, setLoading] = useState<boolean>(true);
-    const [buttonLoading, setButtonLoading] = useState<ButtonLoaders>({
-        confirmDelete: false,
-        create: false,
-        copy: false,
-        delete: false
-    });
-    const quotaHold = useBuildAvailability()?.hold;
-    const digitalTwinEnabled = useDigitalTwinEnabled();
-    const buildPaused = Boolean(quotaHold && (
-        selectedRow?.managed_wireguard || selectedRow?.networks === undefined || selectedRow.networks?.length
-    ));
-
-    const hasAssessment = (spec: Specification) => {
-        if (spec.assessment) {
-            if (spec.assessment.questions !== null) return "Agoge";
-        } else if (spec.lms_quiz) {
-            return "LMS Quiz";
-        }
-        return "No Assessment";
-    }
-
-    useEffect(() => {
-        const fetchSpecs = async () => {
-            try {
-                const fetchedSpecs = await specificationService.list();
-                const catalogList = fetchedSpecs.filter(spec => !spec.build_type || spec.build_type === 'unit');
-                setCatalogList(catalogList);
-            } catch (error) {
-                console.error('Error fetching specifications:', error);
-            } finally {
-                setLoading(false);
-            }
-        };
-        fetchSpecs();
-    }, []);
-
-    useEffect(() => {
-        const flattenData = () => {
-            const flattened = catalogList.map(item => ({
-                id: item.id,
-                name: item.summary?.name || 'N/A',
-                description: item.summary?.description || 'N/A',
-                tags: item.summary?.tags || [],
-                discriminator: item.discriminator,
-                lms_quiz: item.lms_quiz || null,
-                assessment: item.assessment || null,
-                assessment_type: hasAssessment(item),
-                student_instruction: item.summary?.student_instructions_url,
-                teacher_instruction: item.summary?.teacher_instructions_url,
-            }));
-            setFlattenedData(flattened);
-        };
-
-        flattenData();
-    }, [catalogList]);
-
-    const handleRowSelection = (selectionModel: GridRowSelectionModel) => {
-        if (selectionModel.length > 0) {
-            const selectedRowData = catalogList.find((row) => row.id === selectionModel[0]);
-            setSelectedRow(selectedRowData);
-        } else {
-            setSelectedRow(null);
-        }
-    };
-
-    const handleFormSubmit = async (formData: any) => {
-        if (buildPaused) return;
-        setErrorMessage(null);
-        setWorkoutModalOpen(false);
-        setWaitingModalOpen(true);
-        try {
-            const response = selectedRow?.managed_wireguard
-                ? await wireguardService.createLab({remote_peer_id: formData.remote_peer_id, build_count: formData.build_count,
-                    expires: formData.expires, student_image: formData.student_image,
-                    ...(formData.remote_network_cidr ? {remote_network_cidr: formData.remote_network_cidr} : {})})
-                : await unitService.create(formData);
-            if (response?.build_id) {
-                navigate(`${URL_TEACHER_UNIT}/${response.build_id}`);
-            } else {
-                throw new Error("Failed to redirect to unit. Received an invalid response");
-            }
-        } catch (error) {
-            const message = error instanceof HttpError && error.code === 'build_quota_hold'
-                ? error.message : 'Failed to create lab.';
-            setErrorMessage(message);
-            setWaitingModalOpen(false);
-            setWorkoutModalOpen(true);
-        }
-    };
-
-    const handleBuildDialog = () => {
-        setErrorMessage(null);
-        setWorkoutModalOpen(true);
-    };
-
-    const handleCreateNew = async () => {
-        try {
-            showModal(SimpleSnackbar, {
-                message: "Creating new specification template ...",
-                severity: "info",
-                autoHideDuration: 5000,
-                vertical: "bottom",
-            });
-            setButtonLoading((prevState) => ({...prevState, create: true}));
-            const newSpecId = await specificationEditService.create(SpecificationStates.CREATE);
-            navigateToEdit(newSpecId);
-        } catch (error) {
-            console.log(error);
-            showModal(SimpleSnackbar, {
-                message: "Failed to create specification template",
-                severity: "error",
-                vertical: "bottom",
-            });
-        } finally {
-            setButtonLoading((prevState) => ({...prevState, create: false}));
-        }
-    };
-
-    const navigateToEdit = (spec: SpecificationEditId) => {
-        if (spec?.build_id) {
-            navigate(`${URL_TEACHER_SPECIFICATION_EDIT}/${spec.build_id}`);
-        } else {
-            console.log("Received response but could not process data", spec);
-        }
-    };
-
-    const handleConfirmDelete = async (row: Partial<Specification>) => {
-        setCatalogList(prevList => prevList.filter(item => item.id !== row.id));
-        setFlattenedData(prevData => prevData.filter(item => item.id !== row.id));
-    };
-
-    const columns: GridColDef[] = [
-        {
-            field: 'name',
-            headerName: 'Name',
-            flex: 1,
-            minWidth: 160,
-            filterable: true,
-            sortable: true,
-            renderCell: (params: any) => (
-                <ExpandableCell {...params} value={params.value} variant={"body1"} />
-            ),
-        },
-        {
-            field: 'discriminator',
-            headerName: 'Discriminator',
-            minWidth: 110,
-            sortable: false,
-            filterable: false,
-            renderCell: (cellValues: any) => (
-                <Box sx={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    height: '100%',
-                    overflowY: 'auto',
-                    whiteSpace: 'pre-wrap',
-                    wordBreak: 'break-word'
-                }}
-                >
-                    <Chip
-                        variant={"outlined"}
-                        label={`#${cellValues.row.discriminator}`}
-                        sx={{
-                            borderColor: theme.palette.primary.light,
-                            borderRadius: "4px",
-                        }}
-                    />
-                </Box>
-            )
-        },
-        {
-            field: 'assessment_type',
-            headerName: 'Assessment',
-            flex: 1,
-            minWidth: 140,
-            filterable: true,
-            sortable: true,
-            renderCell: (params: GridRenderCellParams) => (
-                <div>
-                    {params.value && params.value !== 'No Assessment' ? (
-                        <Chip variant={"outlined"} label={params.value} color="success" />
-                    ) : (
-                        <Chip variant={"outlined"} label={params.value} color="error" />
-                    )}
-                </div>
-            ),
-        },
-        {
-            field: 'actions',
-            headerName: 'Actions',
-            width: 180,
-            minWidth: 140,
-            renderCell: (params: any) => {
-                return renderLabRowActions(params.row);
-            }
-        },
-        {
-            field: 'description',
-            headerName: 'Description',
-            width: 150,
-            minWidth: 130,
-            filterable: false,
-            sortable: false,
-            renderCell: (params: GridRenderCellParams) => {
-                const spec = catalogList.find(cl => cl.id === params.row.id);
-                return (
-                    <Button
-                        onClick={() => showModal(CatalogDetailsDialog, {specification: spec!})}
-                    >
-                        View Details
-                    </Button>
-                )
-            }
-        },
-    ];
-
-    const getButtonConfig = () => {
-        const buttonConfig: ButtonConfig[] = [
-            ...(digitalTwinEnabled ? [{
-                label: "Digital Twin Only",
-                variant: 'outlined' as const,
-                color: 'primary' as const,
-                icon: <SettingsInputAntenna />,
-                requiresSelection: false,
-                addTooltip: true,
-                tooltip: "Start a headset session without building cloud lab resources",
-                onClick: () => navigate(URL_TEACHER_CONNECTED_LABS),
-            }] : []),
-            {
-                label: "Build WireGuard Lab",
-                variant: 'contained',
-                color: "primary",
-                icon: <Build />,
-                requiresSelection: false,
-                addTooltip: true,
-                tooltip: quotaHold ? quotaHoldMessage : "Build a shared Ubuntu gateway and student machines for one registered remote peer and its private LAN",
-                isDisabled: Boolean(quotaHold),
-                onClick: () => {
-                    setErrorMessage(null);
-                    setSelectedRow({
-                        id: "managed-wireguard",
-                        managed_wireguard: true,
-                        summary: {
-                            name: "WireGuard Remote Lab",
-                            description: "Connect student workstations to one registered remote lab through a shared Ubuntu 24.04 WireGuard gateway.",
-                        },
-                        servers: [{wireguard_gateway: true}],
-                    });
-                    setWorkoutModalOpen(true);
-                },
-            },
-            {
-                label: "Create New Template",
-                variant: 'contained',
-                color: "info",
-                icon: <AddIcon />,
-                requiresSelection: false,
-                addTooltip: true,
-                tooltip: "Create a new specification to use in future labs",
-                loading: buttonLoading.create,
-                onClick: handleCreateNew
-            },
-            {
-                label: "Upload New Template",
-                variant: 'outlined',
-                color: "success",
-                icon: <CloudUpload />,
-                requiresSelection: false,
-                addTooltip: true,
-                tooltip: "Upload a new specification to use in future labs",
-                onClick: () => showModal(FileUploadDialog)
-            },
-            {
-                label: "Build Lab",
-                variant: 'outlined',
-                color: "info",
-                requiresSelection: true,
-                icon: <Build />,
-                addTooltip: true,
-                tooltip: buildPaused ? quotaHoldMessage : "Build a lab using selected specification",
-                isDisabled: !selectedRow || buildPaused,
-                onClick: handleBuildDialog
-            }
-        ]
-        return buttonConfig;
-    }
-
-    const renderLabRowActions = (row: Specification) => {
-        return (
-            <>
-                <CreateCopyButton
-                    title={"Create Copy"}
-                    label={"Create Copy of Specification"}
-                    isDisabled={loading}
-                    iconButton={true}
-                    iconProps={{
-                        size: 'small',
-                        fontSize: 'small',
-                        label: 'create copy of specification'
-                    }}
-                    IconComponent={FileCopyOutlined}
-                    row={row}
-                />
-                {((row as any).student_instruction || (row as any).teacher_instruction) && (
-                    <ActionButton
-                        title="View Instructions"
-                        label="Instructions"
-                        controlType="specification"
-                        action="viewInstructions"
-                        isActionDisabled={({ loading }) => loading}
-                        iconButton={true}
-                        OutlinedIconComponent={EditNoteOutlined}
-                        iconProps={{
-                            size: "small",
-                            fontSize: "small",
-                            label: "view instructions"
-                        }}
-                        row={row}
-                        onClick={() => showModal(InstructionsDialog, {row: row})}
-                        data={{ id: row.id }}
-                        successMessage="Instructions loaded!"
-                        errorMessage="Failed to load instructions!"
-                        color="info"
-                        IconComponent={EditNote}
-                    />
-                )}
-                {agogeUser?.user?.permissions.admin && (
-                    <DeleteButton
-                        title="Delete Specification"
-                        label="Delete Specification"
-                        controlType="specification"
-                        isDisabled={loading}
-                        iconButton={true}
-                        iconProps={{
-                            size: "small",
-                            fontSize: "small",
-                            label: "delete specification"
-                        }}
-                        row={row}
-                        IconComponent={DeleteOutlined}
-                        onSuccess={() => handleConfirmDelete(row)}
-                    />
-                )}
-            </>
-        )
-    };
-    return (
-        <>
-            <Container maxWidth={"lg"} sx={{ px: { xs: 0, md: 3 } }}>
-                <Paper
-                    sx={{
-                        height: "auto",
-                        display: "flex",
-                        flexDirection: "column",
-                        overflow: "hidden",
-                        padding: 1,
-                    }}
-                    square={false}
-                >
-                    <Box mb={2}>
-                        <Button
-                            variant="outlined"
-                            color="info"
-                            onClick={() => navigate(URL_TEACHER_SPECIFICATION_EDIT)}
-                            sx={(theme) => ({
-                                mt: 2,
-                                ml: 2,
-                                borderColor: theme.palette.info.light,
-                                color: theme.palette.info.light
-                            })}
-                            endIcon={<KeyboardTab />}
-                        >
-                            View Existing Catalog Edits
-                        </Button>
-                    </Box>
-                    <StyledDataGrid
-                        data={flattenedData}
-                        buttonsConfig={getButtonConfig()}
-                        columns={columns}
-                        disableMultiRowSelection={true}
-                        disableSelectBtn={false}
-                        disableRowSelectionOnClick={true}
-                        labelProps={{
-                            text: `${AppUiObjectNames.UNIT} Catalog`
-                        }}
-                        loading={loading}
-                        onSelection={handleRowSelection}
-                        selectedRow={selectedRow}
-                    />
-                </Paper>
-            </Container>
-
-            {/* Generate Page Modals */}
-            <BuildWaitDialog
-                open={waitingModalOpen}
-                onClose={() => setWaitingModalOpen(false)}
-            />
-            {selectedRow && (
-                <>
-                    <WorkoutModal
-                        key={selectedRow.id}
-                        open={workoutModalOpen}
-                        user={agogeUser.user}
-                        onClose={() => setWorkoutModalOpen(false)}
-                        onSubmit={handleFormSubmit}
-                        selectedRow={selectedRow}
-                        buildPaused={buildPaused}
-                        submitError={errorMessage}
-                    />
-                </>
-            )}
-        </>
-    );
+const managedWireGuardLab = {
+    id: 'managed-wireguard',
+    managed_wireguard: true,
+    networks: undefined,
+    summary: {
+        name: 'WireGuard Remote Lab',
+        description: 'Connect student workstations to a registered remote lab through a shared WireGuard gateway.',
+    },
+    servers: [{wireguard_gateway: true}],
 };
 
-export default CatalogTable;
+type BuildTarget = Specification | typeof managedWireGuardLab;
+type UploadRequest = {
+    target?: {id: string; name: string};
+    initialFile?: File;
+    validateOnly?: boolean;
+};
+
+const labName = (spec: BuildTarget) => spec.summary?.name || 'Untitled specification';
+const labKind = (spec: BuildTarget) => isWireGuardLab(spec) ? 'Cloud connection'
+    : 'unit_type' in spec && spec.unit_type === 'community' ? 'Community lab' : 'Solo lab';
+const errorText = (error: unknown, fallback: string) => error instanceof Error && error.message ? error.message : fallback;
+
+export default function CatalogTable() {
+    const {showModal} = useModal();
+    const {agogeUser} = useAuthContext();
+    const navigate = useNavigate();
+    const quotaHold = useBuildAvailability()?.hold;
+
+    const [specs, setSpecs] = useState<Specification[]>([]);
+    const [loading, setLoading] = useState(true);
+    const [loadError, setLoadError] = useState<string | null>(null);
+    const [error, setError] = useState<string | null>(null);
+    const [search, setSearch] = useState('');
+    const [page, setPage] = useState(0);
+    const [pageSize, setPageSize] = useState(10);
+
+    const [pickBuild, setPickBuild] = useState(false);
+    const [buildSearch, setBuildSearch] = useState('');
+    const [buildTarget, setBuildTarget] = useState<BuildTarget | null>(null);
+    const [building, setBuilding] = useState(false);
+    const [buildError, setBuildError] = useState<string | null>(null);
+    const [upload, setUpload] = useState<UploadRequest | null>(null);
+    const [editMenu, setEditMenu] = useState<{anchor: HTMLElement; spec: Specification} | null>(null);
+    const [deleteTarget, setDeleteTarget] = useState<Specification | null>(null);
+    const [busy, setBusy] = useState(false);
+
+    const fetchSpecs = useCallback(async () => {
+        setLoading(true);
+        setLoadError(null);
+        try {
+            const list = await specificationService.list();
+            setSpecs(list.filter(spec => !spec.build_type || spec.build_type === 'unit'));
+        } catch (err) {
+            if (err instanceof HttpError && err.status === 404) {
+                setSpecs([]);
+            } else {
+                setLoadError(errorText(err, 'Could not load the lab catalog.'));
+            }
+        } finally {
+            setLoading(false);
+        }
+    }, []);
+
+    useEffect(() => { void fetchSpecs(); }, [fetchSpecs]);
+
+    const buildPaused = (target: BuildTarget) => Boolean(quotaHold && (
+        'managed_wireguard' in target || target.networks === undefined || target.networks?.length
+    ));
+
+    function openBuild(target: BuildTarget) {
+        if (buildPaused(target)) return;
+        setPickBuild(false);
+        setBuildError(null);
+        setBuildTarget(target);
+    }
+
+    async function submitBuild(formData: WorkoutBuildForm) {
+        if (!buildTarget || buildPaused(buildTarget) || building) return;
+        setBuildError(null);
+        setBuilding(true);
+        try {
+            const response = 'managed_wireguard' in buildTarget
+                ? await wireguardService.createLab({
+                    remote_peer_id: formData.remote_peer_id!,
+                    build_count: formData.build_count,
+                    expires: formData.expires,
+                    student_image: formData.student_image,
+                    ...(formData.remote_network_cidr ? {remote_network_cidr: formData.remote_network_cidr} : {}),
+                })
+                : await unitService.create(formData);
+            if (!response?.build_id) throw new Error('The build did not return a lab ID.');
+            navigate(`${URL_TEACHER_UNIT}/${response.build_id}`);
+        } catch (err) {
+            setBuildError(errorText(err, 'Could not create the lab.'));
+            setBuilding(false);
+        }
+    }
+
+    async function catalogAction(action: () => Promise<unknown>, fallback: string) {
+        setError(null);
+        setEditMenu(null);
+        setBusy(true);
+        try {
+            await action();
+        } catch (err) {
+            setError(errorText(err, fallback));
+        } finally {
+            setBusy(false);
+        }
+    }
+
+    const openEditor = (action: SpecificationStates, spec?: Specification) => catalogAction(async () => {
+        const result = await specificationEditService.create(action, spec?.id);
+        if (!result?.build_id) throw new Error('Could not open the specification editor.');
+        navigate(`${URL_TEACHER_SPECIFICATION_EDIT}/${result.build_id}`);
+    }, 'Could not open the specification editor.');
+
+    const validateSpec = (spec: Specification) => catalogAction(async () => {
+        const file = await specificationService.getSpecificationFile(spec.id);
+        setUpload({initialFile: file, validateOnly: true});
+    }, 'Could not load the specification for validation.');
+
+    function confirmDelete(spec: Specification) {
+        setDeleteTarget(null);
+        return catalogAction(async () => {
+            await specificationService.del(spec.id);
+            setSpecs(previous => previous.filter(item => item.id !== spec.id));
+        }, 'Could not delete the specification.');
+    }
+
+    const sortedSpecs = useMemo(() => [...specs].sort((a, b) => labName(a).localeCompare(labName(b))), [specs]);
+    const query = search.trim().toLocaleLowerCase();
+    const filtered = useMemo(() => sortedSpecs.filter(spec =>
+        [labName(spec), spec.summary?.description, labKind(spec), ...(spec.summary?.tags ?? []).map(tag => tag.name)]
+            .some(value => value?.toLocaleLowerCase().includes(query))
+    ), [sortedSpecs, query]);
+    const buildChoices = useMemo(() => {
+        const query = buildSearch.trim().toLocaleLowerCase();
+        return [managedWireGuardLab, ...sortedSpecs].filter(target => labName(target).toLocaleLowerCase().includes(query));
+    }, [sortedSpecs, buildSearch]);
+    const currentPage = Math.min(page, Math.max(0, Math.ceil(filtered.length / pageSize) - 1));
+    const menuSpec = editMenu?.spec;
+    const canEdit = (spec: Specification) => spec.can_replace !== false;
+
+    return (
+        <Container maxWidth="lg" sx={{px: {xs: 1, sm: 3}, py: 2}}>
+            <Stack spacing={2}>
+                <Stack direction={{xs: 'column', sm: 'row'}} justifyContent="space-between" gap={1}>
+                    <Typography variant="h4" component="h1">Lab catalog</Typography>
+                    <Stack direction="row" flexWrap="wrap" useFlexGap spacing={1}>
+                        <Button variant="contained" startIcon={<Build />} disabled={loading || building}
+                                onClick={() => { setBuildSearch(''); setPickBuild(true); }}>Build lab</Button>
+                        <Button variant="outlined" startIcon={<CloudUpload />} disabled={busy}
+                                onClick={() => { setError(null); setUpload({}); }}>Upload specification</Button>
+                    </Stack>
+                </Stack>
+
+                <Stack direction={{xs: 'column', sm: 'row'}} alignItems={{sm: 'center'}} spacing={1.5}>
+                    <TextField
+                        size="small" label="Search lab specifications" value={search}
+                        sx={{flexGrow: 1}}
+                        onChange={event => { setSearch(event.target.value); setPage(0); }}
+                    />
+                    <Link component="button" type="button" disabled={busy} sx={{alignSelf: {xs: 'flex-start', sm: 'auto'}}}
+                          onClick={() => void catalogAction(
+                              specificationService.downloadSpecificationTemplate, 'Could not download the template.'
+                          )}>Download template</Link>
+                </Stack>
+                {loadError && <Alert severity="error" action={
+                    <Button color="inherit" size="small" onClick={() => void fetchSpecs()}>Retry</Button>
+                }>{loadError}</Alert>}
+                {error && <Alert severity="error" onClose={() => setError(null)}>{error}</Alert>}
+
+                <Paper variant="outlined">
+                    <TableContainer>
+                        <Table aria-label="Lab specifications">
+                            <TableHead>
+                                <TableRow>
+                                    <TableCell>Lab specification</TableCell>
+                                    <TableCell>Actions</TableCell>
+                                </TableRow>
+                            </TableHead>
+                            <TableBody>
+                                {loading ? Array.from({length: 3}, (_, index) => (
+                                    <TableRow key={index}>
+                                        <TableCell><Skeleton /></TableCell>
+                                        <TableCell><Skeleton /></TableCell>
+                                    </TableRow>
+                                )) : filtered.slice(currentPage * pageSize, (currentPage + 1) * pageSize).map(spec => {
+                                    const name = labName(spec);
+                                    const paused = buildPaused(spec);
+                                    return (
+                                        <TableRow key={spec.id} hover>
+                                            <TableCell component="th" scope="row" sx={{width: '50%', overflowWrap: 'anywhere'}}>
+                                                <Link component="button" type="button" textAlign="left" fontWeight={600}
+                                                      onClick={() => showModal(CatalogDetailsDialog, {specification: spec})}>
+                                                    {name}
+                                                </Link>
+                                                <Typography variant="body2" color="text.secondary">{labKind(spec)}</Typography>
+                                            </TableCell>
+                                            <TableCell>
+                                                <Stack direction="row" alignItems="center" flexWrap="wrap" useFlexGap spacing={0.75}>
+                                                    <Tooltip title={paused ? quotaHoldMessage : ''}>
+                                                        <span>
+                                                            <Button size="small" variant="contained" disabled={paused || building}
+                                                                    aria-label={`Build ${name}`} onClick={() => openBuild(spec)}>
+                                                                Build
+                                                            </Button>
+                                                        </span>
+                                                    </Tooltip>
+                                                    <Button size="small" startIcon={<Download />} disabled={busy}
+                                                            aria-label={`Download ${name}`} onClick={() => void catalogAction(
+                                                                () => specificationService.downloadSpecification(spec.id),
+                                                                'Could not download the specification.'
+                                                            )}>
+                                                        Download
+                                                    </Button>
+                                                    <Button size="small" disabled={busy}
+                                                            startIcon={canEdit(spec) ? <EditOutlined /> : <MoreHoriz />}
+                                                            aria-haspopup="menu" aria-expanded={editMenu?.spec.id === spec.id}
+                                                            aria-label={`${canEdit(spec) ? 'Edit' : 'Actions for'} ${name}`}
+                                                            onClick={event => setEditMenu({anchor: event.currentTarget, spec})}>
+                                                        {canEdit(spec) ? 'Edit' : 'More'}
+                                                    </Button>
+                                                    {agogeUser.user?.permissions.admin && (
+                                                        <Button size="small" color="error" startIcon={<DeleteOutline />}
+                                                                aria-label={`Delete ${name}`} disabled={busy}
+                                                                onClick={() => { setError(null); setDeleteTarget(spec); }}>
+                                                            Delete
+                                                        </Button>
+                                                    )}
+                                                </Stack>
+                                            </TableCell>
+                                        </TableRow>
+                                    );
+                                })}
+                                {!loading && !loadError && filtered.length === 0 && (
+                                    <TableRow>
+                                        <TableCell colSpan={2}>
+                                            {query ? 'No specifications match your search.' : 'Upload a specification to add it to this catalog.'}
+                                        </TableCell>
+                                    </TableRow>
+                                )}
+                            </TableBody>
+                        </Table>
+                    </TableContainer>
+                    {filtered.length > 0 && (
+                        <TablePagination component="div" count={filtered.length} page={currentPage} rowsPerPage={pageSize}
+                                         rowsPerPageOptions={[10, 25, 50]} onPageChange={(_, value) => setPage(value)}
+                                         onRowsPerPageChange={event => { setPageSize(Number(event.target.value)); setPage(0); }}
+                                         labelRowsPerPage="Labs per page" />
+                    )}
+                </Paper>
+                <Stack direction="row" flexWrap="wrap" useFlexGap spacing={2}>
+                    <Link component="button" type="button" disabled={busy} onClick={() => void openEditor(SpecificationStates.CREATE)}>
+                        Create a blank specification
+                    </Link>
+                    <Link component={RouterLink} to={URL_TEACHER_SPECIFICATION_EDIT}>Editor drafts</Link>
+                </Stack>
+            </Stack>
+
+            <Menu open={Boolean(editMenu)} anchorEl={editMenu?.anchor} onClose={() => setEditMenu(null)}>
+                {menuSpec?.can_replace === true && (
+                    <MenuItem onClick={() => {
+                        setEditMenu(null);
+                        setUpload({target: {id: menuSpec.id, name: labName(menuSpec)}});
+                    }}>Replace from file</MenuItem>
+                )}
+                {menuSpec && canEdit(menuSpec) && (
+                    <MenuItem onClick={() => void openEditor(SpecificationStates.EDIT, menuSpec)}>Edit in browser</MenuItem>
+                )}
+                {menuSpec && <MenuItem onClick={() => void validateSpec(menuSpec)}>Validate specification</MenuItem>}
+                {menuSpec && <MenuItem onClick={() => void openEditor(SpecificationStates.COPY, menuSpec)}>Create a copy</MenuItem>}
+                {(menuSpec?.summary?.student_instructions_url || menuSpec?.summary?.teacher_instructions_url) && (
+                    <MenuItem onClick={() => {
+                        setEditMenu(null);
+                        showModal(InstructionsDialog, {row: menuSpec});
+                    }}>View instructions</MenuItem>
+                )}
+            </Menu>
+
+            <Dialog open={pickBuild} onClose={() => setPickBuild(false)} aria-labelledby="pick-lab-title" fullWidth>
+                <DialogTitle id="pick-lab-title">Build lab</DialogTitle>
+                <DialogContent>
+                    <TextField label="Find a lab to build" size="small" fullWidth margin="dense" autoFocus
+                               value={buildSearch} onChange={event => setBuildSearch(event.target.value)} />
+                    {pickBuild && (
+                        <List disablePadding>
+                            {buildChoices.map(target => (
+                                <ListItem disableGutters disablePadding key={'managed_wireguard' in target ? 'built-in-wireguard' : target.id}>
+                                    <Tooltip title={buildPaused(target) ? quotaHoldMessage : ''}>
+                                        <span style={{width: '100%'}}>
+                                            <ListItemButton disabled={buildPaused(target)} onClick={() => openBuild(target)}>
+                                                <ListItemText primary={labName(target)}
+                                                    secondary={target.summary?.description || labKind(target)}
+                                                    slotProps={{secondary: {sx: {
+                                                        display: '-webkit-box', WebkitBoxOrient: 'vertical',
+                                                        WebkitLineClamp: 2, overflow: 'hidden',
+                                                    }}}} />
+                                            </ListItemButton>
+                                        </span>
+                                    </Tooltip>
+                                </ListItem>
+                            ))}
+                        </List>
+                    )}
+                    {buildChoices.length === 0 && <Typography color="text.secondary">No labs match your search.</Typography>}
+                </DialogContent>
+                <DialogActions><Button onClick={() => setPickBuild(false)}>Cancel</Button></DialogActions>
+            </Dialog>
+
+            {upload && <FileUploadDialog open {...upload} onClose={() => setUpload(null)} onSaved={fetchSpecs} />}
+            {deleteTarget && (
+                <ConfirmationDialog open action="delete" expectedText={labName(deleteTarget)}
+                                    message={`Remove ${labName(deleteTarget)} from the catalog?`}
+                                    onClose={() => { if (!busy) setDeleteTarget(null); }}
+                                    handleConfirm={() => void confirmDelete(deleteTarget)} loading={busy} />
+            )}
+            <BuildWaitDialog open={building} onClose={() => undefined} />
+            {buildTarget && (
+                <WorkoutModal key={buildTarget.id} open={!building} user={agogeUser.user}
+                              onClose={() => setBuildTarget(null)} onSubmit={submitBuild} selectedRow={buildTarget}
+                              buildPaused={buildPaused(buildTarget)} submitError={buildError} />
+            )}
+        </Container>
+    );
+}
