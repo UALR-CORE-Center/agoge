@@ -10,7 +10,7 @@ import {ReactNode, useEffect, useId, useRef, useState} from "react";
 import {useNavigate, useParams} from "react-router-dom";
 import {useForm} from "../../../../hooks/useForm";
 import {useForms} from "../../../../hooks/useForms";
-import {URL_TEACHER_SPECIFICATIONS_BASE} from "../../../../router/urls";
+import {URL_TEACHER_CATALOG} from "../../../../router/urls";
 import {CtfSpec} from "../../../../services/Ctf/ctf.model";
 import {DocSummary} from "../../../../services/Documents/docs.model";
 import {docsService} from "../../../../services/Documents/docs.service";
@@ -402,7 +402,7 @@ function SpecificationDraft({editId, onClose, onSaved}: Props) {
 export default function Editor() {
     const {edit_id} = useParams<{edit_id: string}>();
     const navigate = useNavigate();
-    const close = () => navigate(URL_TEACHER_SPECIFICATIONS_BASE);
+    const close = () => navigate(URL_TEACHER_CATALOG);
     return edit_id ? (
         <Container maxWidth="lg" sx={{py: 2}}>
             <Typography variant="h5" component="h1">Edit lab specification</Typography>

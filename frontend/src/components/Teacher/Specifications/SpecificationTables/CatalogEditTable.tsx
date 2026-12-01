@@ -8,8 +8,8 @@ import React, {useEffect, useState} from 'react';
 import {useNavigate} from "react-router-dom";
 import {useAuthContext} from '../../../../context/AuthContext';
 import {
-  URL_TEACHER_SPECIFICATION_EDIT,
-  URL_TEACHER_SPECIFICATIONS_BASE,
+  URL_TEACHER_CATALOG_EDIT,
+  URL_TEACHER_CATALOG,
 } from '../../../../router/urls';
 import {SpecificationEdit} from '../../../../services/Specification/specificationEdit.model';
 import {specificationEditService} from '../../../../services/Specification/specificationEdit.service';
@@ -136,7 +136,7 @@ const CatalogEditTable: React.FC = () => {
                     variant={"contained"}
                     color={"info"}
                     buildId={params.value}
-                    endpoint={URL_TEACHER_SPECIFICATION_EDIT}
+                    endpoint={URL_TEACHER_CATALOG_EDIT}
                     endIcon={<EditIcon />}
                     target={"_self"}
                     width={"150px"}
@@ -286,7 +286,7 @@ const CatalogEditTable: React.FC = () => {
                         <Button
                             variant={"outlined"}
                             color={"info"}
-                            onClick={() => navigate(URL_TEACHER_SPECIFICATIONS_BASE)}
+                            onClick={() => navigate(URL_TEACHER_CATALOG)}
                             sx={{ mt: 2, ml: 2 }}
                             endIcon={<KeyboardBackspace />}
                         >

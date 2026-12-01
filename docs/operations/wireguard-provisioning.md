@@ -196,7 +196,7 @@ Python change.
 6. Accept the default catalog ID **`wireguard-factory-lab`**, or enter a new ID
    when you need a separate starter template. Wait for setup to confirm the
    selected project and saved catalog ID.
-7. Open that site's frontend and refresh **Teachers → New Lab**. The starter
+7. Open that site's frontend and refresh **Teachers → Lab Catalog**. The starter
    appears under its uploaded template name. Existing records named **WireGuard
    Factory Lab** and the `wireguard-factory-lab` catalog ID remain valid; no
    rename or re-upload is required. For `project_path=test-dev`, the site
@@ -322,8 +322,8 @@ and [image list command](https://docs.cloud.google.com/sdk/gcloud/reference/comp
 1. Sign in to the selected site's frontend using the instructor email supplied
    during upload. Confirm that the administrator has enrolled the remote peer and that
    its authorized-instructor list includes this account.
-2. Open **Teachers → New Lab**. The page heading is **Lab Catalog**. Refresh the
-   page if the newly uploaded template is not yet visible.
+2. Open **Teachers → Lab Catalog**. Refresh the page if the newly uploaded
+   template is not yet visible.
 3. Click **Build** on the uploaded WireGuard template’s row. Older records
    may be named **WireGuard Factory Lab**. The template uses
    the student image chosen during upload.
@@ -353,7 +353,7 @@ environment.
 
 ## Build directly without uploading a template
 
-1. Open **Teachers → New Lab → Build lab**, then select **WireGuard Remote Lab**.
+1. Open **Teachers → Lab Catalog → Build lab**, then select **WireGuard Remote Lab**.
 2. Select an available **Remote peer** and a **Student workstation image**.
    Choose a checked-in AMD64 student image with a password-based SSH/RDP/VNC
    display connection. If the registered Kali image is available it is selected

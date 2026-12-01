@@ -18,17 +18,17 @@ Choose expiration dates and capacities conservatively. Allow time for late work,
 
 | Task | Current interface path |
 | --- | --- |
-| View active or expired Labs | **Teachers → Manage Labs** |
-| Build a Lab from a template | **Teachers → New Lab** |
-| Create a specification | **Teachers → New Lab → Create specification → Lab type → Continue** |
-| View, edit, or download a specification | **Teachers → New Lab → select the specification name** |
-| Validate or replace a JSON file | **Teachers → New Lab → specification row menu** |
+| View active or expired Labs | **Teachers → Existing Labs** |
+| Build a Lab from a template | **Teachers → Lab Catalog** |
+| Create a specification | **Teachers → Lab Catalog → Create specification → Lab type → Continue** |
+| View, edit, or download a specification | **Teachers → Lab Catalog → select the specification name** |
+| Validate or replace a JSON file | **Teachers → Lab Catalog → specification row menu** |
 | Manage reusable server images | **Teachers → Manage Servers** |
 | Configure your LMS connection | Account menu → **Settings** |
 
 ## Build a Lab from the catalog
 
-1. Open **Teachers → New Lab**. The page heading is **Lab catalog**.
+1. Open **Teachers → Lab Catalog**.
 2. Select a template name to review its description and details.
 3. Click **Build** on that template’s row.
 4. Set **Expires** to the final date and time learners should have access. Include any planned late-work window.
@@ -47,7 +47,7 @@ For Canvas, configure the **API Key (Canvas)** and **URL (Canvas)** under **Sett
 
 ## Start a digital twin
 
-Select **Build** on a **Digital Twin Only** specification in the Lab catalog
+Select **Build** on a **Digital Twin Only** specification in the Lab Catalog
 to open the session form with its name filled in. To start a session directly,
 open **Teachers → Connected Labs** and choose **Start digital twin**. Set the
 duration, enter the students' Agoge sign-in emails under **Viewer emails**, and
@@ -83,8 +83,8 @@ Template**. The operator selects the student image, your instructor email, and a
 catalog ID; the default ID is `wireguard-factory-lab`. Uploading the template does
 not create a gateway or assign a remote peer.
 
-1. Sign in to the correct site and open **Teachers → New Lab**. The heading is
-   **Lab Catalog**. Refresh after the operator uploads the template.
+1. Sign in to the correct site and open **Teachers → Lab Catalog**. Refresh after
+   the operator uploads the template.
 2. Click **Build** on the uploaded WireGuard template’s row. Existing templates
    named **WireGuard Factory Lab** remain valid.
 3. Select your available **Remote peer**. The template already specifies the
@@ -108,7 +108,7 @@ The uploaded catalog record exists only in that selected project.
 
 ### Build directly without a catalog upload
 
-1. Open **Teachers → New Lab**, choose **Build lab** above the catalog, and select
+1. Open **Teachers → Lab Catalog**, choose **Build lab** above the catalog, and select
    the built-in **WireGuard Remote Lab**.
 2. Select an available **Remote peer** and a checked-in **Student workstation
    image**. Confirm the Kali image selection if it is supplied by default.
@@ -164,7 +164,7 @@ As learners claim the Lab, they appear in **Student Lab Workouts**. A learner wh
 
 ## Monitor and manage a Lab
 
-Open **Teachers → Manage Labs**. The page has **Active Labs** and **Expired Labs** tabs under **Your Labs**. Select a Lab by clicking its ID.
+Open **Teachers → Existing Labs**. Choose the **Active Labs** or **Expired Labs** tab and select a Lab by its ID.
 
 The Lab detail page provides these controls:
 
@@ -186,7 +186,7 @@ Expired Labs remain listed under **Expired Labs**, and their recorded assessment
 
 ## View or change a catalog specification
 
-In **Teachers → New Lab**, select a specification name to review its
+In **Teachers → Lab Catalog**, select a specification name to review its
 configuration. Choose **Edit** in the same dialog to change the existing
 catalog entry if you have editing permission. The row menu also offers
 **Edit in browser**. To keep the original and make a separate version,
@@ -228,7 +228,7 @@ configuration issue before saving. After saving a cloud lab template, use
 
 ## Create a new lab template
 
-1. Open **Teachers → New Lab** and choose **Create specification** above the
+1. Open **Teachers → Lab Catalog** and choose **Create specification** above the
    catalog.
 2. In the chooser dialog, open the **Lab type** dropdown, select an option,
    and choose **Continue**. The editor opens over the catalog with the

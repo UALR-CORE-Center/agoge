@@ -11,7 +11,7 @@ import {Link as RouterLink, useNavigate} from 'react-router-dom';
 
 import {useAuthContext} from '../../../../context/AuthContext';
 import {useBuildAvailability} from '../../../../context/BuildAvailabilityContext';
-import {URL_TEACHER_CONNECTED_LABS, URL_TEACHER_SPECIFICATION_EDIT, URL_TEACHER_UNIT} from '../../../../router/urls';
+import {URL_TEACHER_CONNECTED_LABS, URL_TEACHER_CATALOG_EDIT, URL_TEACHER_UNIT} from '../../../../router/urls';
 import {quotaHoldMessage} from '../../../../services/BuildIncidents/build-incidents.model';
 import {LAB_TYPES, LabType} from '../../../../services/Specification/labType';
 import {Specification} from '../../../../services/Specification/specification.model';
@@ -238,7 +238,7 @@ export default function CatalogTable() {
         <Container maxWidth="lg" sx={{px: {xs: 1, sm: 3}, py: 2}}>
             <Stack spacing={2}>
                 <Stack direction={{xs: 'column', sm: 'row'}} justifyContent="space-between" gap={1}>
-                    <Typography variant="h4" component="h1">Lab catalog</Typography>
+                    <Typography variant="h4" component="h1">Lab Catalog</Typography>
                     <Stack direction="row" flexWrap="wrap" useFlexGap spacing={1}>
                         <Button variant="contained" startIcon={<Build />} disabled={loading || building}
                                 onClick={() => { setBuildSearch(''); setPickBuild(true); }}>Build lab</Button>
@@ -332,7 +332,7 @@ export default function CatalogTable() {
                                          labelRowsPerPage="Labs per page" />
                     )}
                 </Paper>
-                <Link component={RouterLink} to={URL_TEACHER_SPECIFICATION_EDIT} sx={{alignSelf: 'flex-start'}}>Editor drafts</Link>
+                <Link component={RouterLink} to={URL_TEACHER_CATALOG_EDIT} sx={{alignSelf: 'flex-start'}}>Editor drafts</Link>
             </Stack>
 
             <Dialog open={createOpen} onClose={() => setCreateOpen(false)} aria-labelledby="create-specification-title"

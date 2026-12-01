@@ -40,14 +40,14 @@ import {
     URL_TEACHER_HOME,
     URL_TEACHER_SERVERS,
     URL_TEACHER_SETTINGS,
-    URL_TEACHER_SPECIFICATIONS_BASE,
+    URL_TEACHER_CATALOG,
     URL_LOGIN,
     URL_HELP,
     URL_ADMIN_MANAGE_USERS,
     URL_ADMIN_BASE,
     URL_ADMIN_MANAGE_IMAGES, URL_ADMIN_MANAGE_PROJECT
 } from "../../../router/urls";
-import { AppUiObjectNames, Users } from "../../../types/AppObjectNames";
+import { Users } from "../../../types/AppObjectNames";
 import { useDrawer } from "../InfoDrawer/InfoDrawerContext";
 import { AgogeBrand } from "../Logo";
 import AppBarMenu from "./AppBarMenu";
@@ -97,14 +97,14 @@ const AgogeAppBar: React.FC<AgogeAppBarProps> = ({ onSidebarToggle }) => {
                         textOverflow={false}
                         menuItems={[
                             {
-                                label: `Manage ${AppUiObjectNames.UNIT}s`,
+                                label: 'Existing Labs',
                                 icon: <HomeIcon fontSize="small" />,
                                 to: URL_TEACHER_HOME
                             },
                             {
-                                label: `New ${AppUiObjectNames.UNIT.toString()}`,
+                                label: 'Lab Catalog',
                                 icon: <Science fontSize="small" />,
-                                to: URL_TEACHER_SPECIFICATIONS_BASE
+                                to: URL_TEACHER_CATALOG
                             },
                             ...(digitalTwinEnabled ? [{
                                 label: 'Connected Labs',

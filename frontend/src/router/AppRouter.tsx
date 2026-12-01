@@ -40,6 +40,7 @@ import TeacherUnit from "../components/Teacher/Unit/TeacherUnit";
 import {useAuthContext} from "../context/AuthContext";
 import {BuildAvailabilityProvider} from "../provider/BuildAvailabilityProvider";
 import {BASENAME} from "../utilities/appContext";
+import LegacyCatalogRedirect from "./LegacyCatalogRedirect";
 import {ProtectedRoute} from "./ProtectedRoute";
 import {
     URL_LOGIN,
@@ -50,7 +51,7 @@ import {
     URL_TEACHER_HOME,
     URL_TEACHER_SETTINGS,
     URL_TEACHER_UNIT,
-    URL_TEACHER_SPECIFICATION_EDIT,
+    URL_TEACHER_CATALOG_EDIT,
     URL_TEACHER_SERVERS,
     URL_TEACHER_SERVERS_CREATE,
     URL_TEACHER_SERVERS_EDITOR,
@@ -58,7 +59,8 @@ import {
     URL_STUDENT_WORKOUT,
     URL_ADMIN_MANAGE_USERS,
     URL_STUDENT_GUACAMOLE,
-    URL_TEACHER_SPECIFICATIONS_BASE,
+    URL_TEACHER_CATALOG,
+    URL_TEACHER_LEGACY_SPECIFICATIONS,
     URL_ADMIN_BASE,
     URL_ADMIN_MANAGE_PROJECT,
     URL_ADMIN_MANAGE_IMAGES,
@@ -105,9 +107,10 @@ const AppRouter: React.FC = () => {
                     { path: URL_TEACHER_SERVERS, element: <ProtectedRoute element={<ServerManager />} level={"instructor"} /> },
                     { path: URL_TEACHER_SERVERS_CREATE, element: <ProtectedRoute element={<ServerCreatorForm />} level={"instructor"} /> },
                     { path: `${URL_TEACHER_SERVERS_EDITOR}/:image_id`, element: <ProtectedRoute element={<ServerEditorForm />} level={"instructor"} /> },
-                    { path: URL_TEACHER_SPECIFICATIONS_BASE, element: <ProtectedRoute element={<CatalogTable />} level={"instructor"} /> },
-                    { path: URL_TEACHER_SPECIFICATION_EDIT, element: <ProtectedRoute element={<CatalogEditTable />} level={"instructor"} /> },
-                    { path: `${URL_TEACHER_SPECIFICATION_EDIT}/:edit_id`, element: <ProtectedRoute element={<Editor />} level={"instructor"} /> },
+                    { path: URL_TEACHER_CATALOG, element: <ProtectedRoute element={<CatalogTable />} level={"instructor"} /> },
+                    { path: URL_TEACHER_CATALOG_EDIT, element: <ProtectedRoute element={<CatalogEditTable />} level={"instructor"} /> },
+                    { path: `${URL_TEACHER_CATALOG_EDIT}/:edit_id`, element: <ProtectedRoute element={<Editor />} level={"instructor"} /> },
+                    { path: `${URL_TEACHER_LEGACY_SPECIFICATIONS}/*`, element: <LegacyCatalogRedirect /> },
                     { path: `${URL_TEACHER_UNIT}/:build_id`, element: <ProtectedRoute element={<TeacherUnit />} level={"staff"} /> },
                     { path: URL_TEACHER_CTF_BASE, element: <ProtectedRoute element={<CtfEventList />} level={"instructor"} /> },
                     { path: `${URL_TEACHER_CTF_EVENT}/:ctf_id`, element: <ProtectedRoute element={<CtfDashboard />} level={"instructor"} /> },

@@ -46,6 +46,18 @@ afterEach(() => {
     permissions = { instructor: true };
 });
 
+it('links Teachers to the lab catalog and existing labs within the current site', () => {
+    render(
+        <MemoryRouter basename="/ualr" initialEntries={['/ualr/teacher/home']}>
+            <AgogeAppBar onSidebarToggle={vi.fn()} />
+        </MemoryRouter>
+    );
+    fireEvent.click(screen.getByRole('button', {name: 'Teachers'}));
+
+    expect(screen.getByRole('menuitem', {name: 'Lab Catalog'}).getAttribute('href')).toBe('/ualr/teacher/catalog');
+    expect(screen.getByRole('menuitem', {name: 'Existing Labs'}).getAttribute('href')).toBe('/ualr/teacher/home');
+});
+
 describe('AgogeAppBar CTF menu item', () => {
     it('links to the CTF events list when CTF is enabled', () => {
         ctfEnabled = true;
