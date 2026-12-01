@@ -6,6 +6,7 @@ import {
     EditNoteOutlined,
     FileCopyOutlined,
     KeyboardTab,
+    SettingsInputAntenna,
 } from '@mui/icons-material';
 import AddIcon from '@mui/icons-material/Add';
 import {Box, Button, Chip, Container, Paper, useTheme} from '@mui/material';
@@ -16,7 +17,8 @@ import {useNavigate} from 'react-router-dom';
 
 import {useAuthContext} from '../../../../context/AuthContext';
 import {useBuildAvailability} from '../../../../context/BuildAvailabilityContext';
-import {URL_TEACHER_SPECIFICATION_EDIT, URL_TEACHER_UNIT} from '../../../../router/urls';
+import {useDigitalTwinEnabled} from '../../../../hooks/useDigitalTwinEnabled';
+import {URL_TEACHER_CONNECTED_LABS, URL_TEACHER_SPECIFICATION_EDIT, URL_TEACHER_UNIT} from '../../../../router/urls';
 import {quotaHoldMessage} from '../../../../services/BuildIncidents/build-incidents.model';
 import {Specification} from '../../../../services/Specification/specification.model';
 import {specificationService} from '../../../../services/Specification/specification.service';
@@ -66,6 +68,7 @@ const CatalogTable: React.FC = () => {
         delete: false
     });
     const quotaHold = useBuildAvailability()?.hold;
+    const digitalTwinEnabled = useDigitalTwinEnabled();
     const buildPaused = Boolean(quotaHold && (
         selectedRow?.managed_wireguard || selectedRow?.networks === undefined || selectedRow.networks?.length
     ));
@@ -276,6 +279,16 @@ const CatalogTable: React.FC = () => {
 
     const getButtonConfig = () => {
         const buttonConfig: ButtonConfig[] = [
+            ...(digitalTwinEnabled ? [{
+                label: "Digital Twin Only",
+                variant: 'outlined' as const,
+                color: 'primary' as const,
+                icon: <SettingsInputAntenna />,
+                requiresSelection: false,
+                addTooltip: true,
+                tooltip: "Start a headset session without building cloud lab resources",
+                onClick: () => navigate(URL_TEACHER_CONNECTED_LABS),
+            }] : []),
             {
                 label: "Build WireGuard Lab",
                 variant: 'contained',

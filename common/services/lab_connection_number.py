@@ -1,0 +1,49 @@
+from common.constants.database import DbCollections
+from common.exceptions import BadRequest
+
+
+MIN_LAB_CONNECTION_NUMBER = 10000
+MAX_LAB_CONNECTION_NUMBER = 99999
+LAB_CONNECTION_NUMBER_PATTERN = r'^[1-9][0-9]{4}$'
+
+
+class LabConnectionNumberPool:
+    """Share the existing per-site five-digit pool across both lab capabilities."""
+
+    def __init__(self, client, minimum=MIN_LAB_CONNECTION_NUMBER, maximum=MAX_LAB_CONNECTION_NUMBER):
+        self.client = client
+        self.minimum = minimum
+        self.maximum = maximum
+        # Keep the existing cursor document and deployed numbering sequence.
+        self.cursor = client.collection(DbCollections.WIREGUARD_ENDPOINT_CURSOR.value).document('allocation')
+
+    def twin_claim(self, number):
+        return self.client.collection(DbCollections.DIGITAL_TWIN_CONNECTION.value).document(number)
+
+    def scan(self, transaction, limit):
+        """Find a free number and advance the cursor in the caller's transaction.
+
+        Call after any other reads. Only writes may follow this method within
+        the same Firestore transaction.
+        """
+        cursor = self.cursor.get(transaction=transaction)
+        next_number = cursor.to_dict().get('next_number') if cursor.exists else self.minimum
+        if type(next_number) is not int:
+            raise BadRequest('Lab connection allocation cursor is invalid')
+        if not self.minimum <= next_number <= self.maximum:
+            next_number = self.minimum
+
+        endpoints = self.client.collection(DbCollections.WIREGUARD_ENDPOINT.value)
+        available = None
+        for _ in range(limit):
+            candidate = str(next_number)
+            next_number = self.minimum if next_number == self.maximum else next_number + 1
+            if endpoints.document(candidate).get(transaction=transaction).exists:
+                continue
+            if self.twin_claim(candidate).get(transaction=transaction).exists:
+                continue
+            available = candidate
+            break
+
+        transaction.set(self.cursor, {'next_number': next_number})
+        return available

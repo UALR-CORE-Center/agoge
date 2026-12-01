@@ -1,5 +1,8 @@
 # Managed WireGuard remote labs
 
+See the [Connected Lab architecture](connected-lab-architecture.md) for
+Cloud Connection and Digital Twin configurations.
+
 Instructors can build a managed Community Lab in either of two ways:
 
 | Path | When to use it |

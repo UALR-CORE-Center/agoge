@@ -25,6 +25,7 @@ import PlayerHomePage from "../components/PuzzleControl/PuzzlePlayerHome";
 import PuzzleQuestionPage from "../components/PuzzleControl/PuzzleQuestionPage";
 import JoinWorkout from "../components/Student/JoinWorkout";
 import StudentWorkout from "../components/Student/Workout";
+import ConnectedLabs from "../components/Teacher/ConnectedLabs/ConnectedLabs";
 import CtfDashboard from "../components/Teacher/Ctf/CtfDashboard";
 import CtfEventList from "../components/Teacher/Ctf/CtfEventList";
 import TeacherHome from '../components/Teacher/Home/Home';
@@ -42,6 +43,7 @@ import {BASENAME} from "../utilities/appContext";
 import {ProtectedRoute} from "./ProtectedRoute";
 import {
     URL_LOGIN,
+    URL_TEACHER_CONNECTED_LABS,
     URL_TEACHER_CTF_BASE,
     URL_TEACHER_CTF_EVENT,
     URL_LOGOUT,
@@ -98,6 +100,7 @@ const AppRouter: React.FC = () => {
                 children: [
                     { index: true, element: <DefaultHome /> },
                     { path: URL_TEACHER_HOME, element: <ProtectedRoute element={<TeacherHome />} level={"instructor"} /> },
+                    { path: URL_TEACHER_CONNECTED_LABS, element: <ProtectedRoute element={<ConnectedLabs />} level={"instructor"} /> },
                     { path: URL_TEACHER_SETTINGS, element: <ProtectedRoute element={<TeacherSettings />} level={"instructor"} /> },
                     { path: URL_TEACHER_SERVERS, element: <ProtectedRoute element={<ServerManager />} level={"instructor"} /> },
                     { path: URL_TEACHER_SERVERS_CREATE, element: <ProtectedRoute element={<ServerCreatorForm />} level={"instructor"} /> },

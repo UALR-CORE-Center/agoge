@@ -13,6 +13,7 @@ export const
     URL_TEACHER_BASE: string = `/${Users.TEACHER.toLowerCase()}`,
     URL_TEACHER_MARKDOWN_EDITOR: string = `${URL_TEACHER_BASE}/editor`,
     URL_TEACHER_HOME: string = `${URL_TEACHER_BASE}/home`,
+    URL_TEACHER_CONNECTED_LABS: string = `${URL_TEACHER_BASE}/connected-labs`,
     URL_TEACHER_SETTINGS: string = `${URL_TEACHER_BASE}/settings`,
     URL_TEACHER_UNIT: string = `${URL_TEACHER_BASE}/${AppUiObjectNames.UNIT.toLowerCase()}`,
     URL_TEACHER_SPECIFICATIONS_BASE: string = `${URL_TEACHER_BASE}/specifications`,

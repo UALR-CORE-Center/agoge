@@ -43,6 +43,22 @@ Only use an LMS provider that your deployment administrator has configured and t
 
 For Canvas, configure the **API Key (Canvas)** and **URL (Canvas)** under **Settings** before building the Lab. LMS-specific setup varies by institution, so do not include credentials in lab instructions or repository files.
 
+## Start a digital twin
+
+Open **Teachers → Connected Labs** and choose **Start digital twin** to start a
+Digital Twin Only session. Enter a name, the duration, and the students'
+Agoge sign-in emails. The page
+displays the **Lab Connection ID** for the active session. Share the ID with
+students so they can enter it in their headsets. Keep the publisher configuration
+with the person who operates the equipment or simulator.
+
+To add a digital twin to a WireGuard cloud lab, open its instructor details
+page and choose **Manage digital twin**. The digital twin shares the lab's
+gateway number as its Lab Connection ID.
+
+See the [Connected Lab architecture](../operations/connected-lab-architecture.md)
+for the connectivity and resource requirements of each lab configuration.
+
 ## Build a WireGuard remote Lab
 
 An administrator must first register the remote lab under **Admins → Build

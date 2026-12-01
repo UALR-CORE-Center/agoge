@@ -20,6 +20,8 @@ These pages describe the interface and workflows in the matching deployed revisi
 - [Shared project setup and API secrets](operations/shared-project-setup.md)
 - [Firebase authentication setup and troubleshooting](operations/firebase-authentication.md)
 - [Community WireGuard example](examples/community-wireguard.md)
+- [Connected Lab architecture](operations/connected-lab-architecture.md)
+- [Configure the shared digital twin broker](operations/digital-twin-broker.md)
 - [Managed WireGuard factory labs and deployment](operations/wireguard-provisioning.md)
 - [Debug API and Cloud Function builds locally](operations/local-backend-debugging.md)
 - [Validate community and solo behavior before deployment](operations/local-backend-debugging.md#validate-community-and-solo-behavior-without-gcp)

@@ -15,6 +15,7 @@ except ModuleNotFoundError:  # Keep model/service unit tests hermetic.
 from common.constants.database import DATABASE_NAME, DatabaseTypes, DbCollections, DbOperators
 from common.exceptions import BadRequest, NotFound
 from common.models.wireguard import WireGuardEndpointModel, WireGuardEndpointRecordModel
+from common.services.lab_connection_number import LabConnectionNumberPool
 from common.utilities.gcp.cloud_logger import Logger, LoggerNames
 from common.utilities.timestamps import Timestamps
 
@@ -146,7 +147,7 @@ class WireGuardEndpointRegistry:
         Occupied IDs include released tombstones until maintenance purges them.
         """
         claim = self._claim_document(unit_id)
-        cursor = self.db.db.collection(DbCollections.WIREGUARD_ENDPOINT_CURSOR.value).document("allocation")
+        numbers = LabConnectionNumberPool(self.db.db, self.number_min, self.number_max)
         remaining = self.number_max - self.number_min + 1
 
         while remaining:
@@ -164,48 +165,27 @@ class WireGuardEndpointRegistry:
                     self._verify_claimable(endpoint)
                     return endpoint
 
-                snapshot = cursor.get(transaction=transaction)
-                next_number = snapshot.to_dict().get("next_number") if snapshot.exists else self.number_min
-                if not isinstance(next_number, int) or isinstance(next_number, bool):
-                    raise BadRequest("WireGuard allocation cursor is invalid")
-                if not self.number_min <= next_number <= self.number_max:
-                    next_number = self.number_min
+                peer_id = numbers.scan(transaction, scan_size)
+                if peer_id is None:
+                    return None
 
-                for _ in range(scan_size):
-                    peer_id = str(next_number)
-                    candidate = self._endpoint_document(peer_id)
-                    occupied = candidate.get(transaction=transaction).exists
-                    next_number = (
-                        self.number_min if next_number == self.number_max else next_number + 1
-                    )
-                    if occupied:
-                        continue
-
-                    timestamp = self._timestamp()
-                    endpoint = WireGuardEndpointRecordModel(
-                        id=peer_id,
-                        connection_id=self._connection_id(unit_id),
-                        hostname=self._hostname(peer_id),
-                        unit_id=unit_id,
-                        server_name=server_name,
-                        port=self._port(),
-                        external_ip_name=external_ip_name,
-                        status="reserved",
-                        created_timestamp=timestamp,
-                        updated_timestamp=timestamp,
-                        expires=expires,
-                    )
-                    # Firestore requires all reads before any write. No other
-                    # reads occur after the candidate is selected.
-                    transaction.set(candidate, endpoint.model_dump())
-                    transaction.set(claim, self._claim_data(unit_id, peer_id))
-                    transaction.set(cursor, {"next_number": next_number})
-                    return endpoint
-
-                # This bounded slice was completely occupied. Advancing it is
-                # serialized with allocations by the same cursor document.
-                transaction.set(cursor, {"next_number": next_number})
-                return None
+                timestamp = self._timestamp()
+                endpoint = WireGuardEndpointRecordModel(
+                    id=peer_id,
+                    connection_id=self._connection_id(unit_id),
+                    hostname=self._hostname(peer_id),
+                    unit_id=unit_id,
+                    server_name=server_name,
+                    port=self._port(),
+                    external_ip_name=external_ip_name,
+                    status="reserved",
+                    created_timestamp=timestamp,
+                    updated_timestamp=timestamp,
+                    expires=expires,
+                )
+                transaction.set(self._endpoint_document(peer_id), endpoint.model_dump())
+                transaction.set(claim, self._claim_data(unit_id, peer_id))
+                return endpoint
 
             endpoint = self.db.transaction(reserve)
             if endpoint is not None:
@@ -253,6 +233,7 @@ class WireGuardEndpointRegistry:
         """Atomically reserve the Unit claim and an explicitly supplied candidate."""
         claim = self._claim_document(registration.unit_id)
         candidate = self._endpoint_document(registration.id)
+        twin_claim = LabConnectionNumberPool(self.db.db).twin_claim(registration.id)
 
         def reserve(transaction):
             claim_snapshot = claim.get(transaction=transaction)
@@ -270,7 +251,7 @@ class WireGuardEndpointRegistry:
                 return endpoint
 
             candidate_snapshot = candidate.get(transaction=transaction)
-            if candidate_snapshot.exists:
+            if candidate_snapshot.exists or twin_claim.get(transaction=transaction).exists:
                 return None
 
             transaction.set(candidate, registration.model_dump())

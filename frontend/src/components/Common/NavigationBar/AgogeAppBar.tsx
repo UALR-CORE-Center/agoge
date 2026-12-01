@@ -8,6 +8,7 @@ import {
     Memory,
     School,
     Science,
+    SettingsInputAntenna,
 } from "@mui/icons-material";
 import ComputerIcon from '@mui/icons-material/Computer';
 import DarkModeIcon from '@mui/icons-material/DarkMode';
@@ -31,8 +32,10 @@ import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { useAuthContext } from '../../../context/AuthContext';
 import { THEME_MODE_CYCLE, ThemeMode, useThemeMode } from '../../../context/ThemeModeContext';
 import { useCtfEnabled } from "../../../hooks/useCtfEnabled";
+import {useDigitalTwinEnabled} from "../../../hooks/useDigitalTwinEnabled";
 import {useLocalStorage} from "../../../hooks/useLocalStorage";
 import {
+    URL_TEACHER_CONNECTED_LABS,
     URL_TEACHER_CTF_BASE,
     URL_TEACHER_HOME,
     URL_TEACHER_SERVERS,
@@ -69,6 +72,7 @@ const AgogeAppBar: React.FC<AgogeAppBarProps> = ({ onSidebarToggle }) => {
     const themeModeLabel = `Theme: ${THEME_MODE_DISPLAY[themeMode].label} (switch to ${THEME_MODE_DISPLAY[nextThemeMode].label})`;
     const { showDrawerButton, openDrawer, drawerData, closeDrawer, isOpen } = useDrawer();
     const { ctfEnabled } = useCtfEnabled();
+    const digitalTwinEnabled = useDigitalTwinEnabled();
 
     const handleLogin = () => {
         setItem('redirectAfterLogin', location.pathname);
@@ -102,6 +106,11 @@ const AgogeAppBar: React.FC<AgogeAppBarProps> = ({ onSidebarToggle }) => {
                                 icon: <Science fontSize="small" />,
                                 to: URL_TEACHER_SPECIFICATIONS_BASE
                             },
+                            ...(digitalTwinEnabled ? [{
+                                label: 'Connected Labs',
+                                icon: <SettingsInputAntenna fontSize="small" />,
+                                to: URL_TEACHER_CONNECTED_LABS
+                            }] : []),
                             {
                                 label: 'Manage Servers',
                                 icon: <ComputerIcon fontSize="small" />,

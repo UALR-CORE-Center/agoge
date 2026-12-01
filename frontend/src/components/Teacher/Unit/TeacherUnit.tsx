@@ -1,9 +1,11 @@
-import { Box, Skeleton } from '@mui/material';
+import {SettingsInputAntenna} from '@mui/icons-material';
+import { Box, Button, Skeleton } from '@mui/material';
 import React, { useEffect, useState, useRef, useMemo } from 'react';
-import { useParams, useNavigate } from "react-router-dom";
+import { Link, useParams, useNavigate } from "react-router-dom";
 import {useAuthContext} from "../../../context/AuthContext";
+import {useDigitalTwinEnabled} from "../../../hooks/useDigitalTwinEnabled";
 import {usePolling} from "../../../hooks/usePolling";
-import { URL_ERROR } from "../../../router/urls";
+import { URL_ERROR, URL_TEACHER_CONNECTED_LABS } from "../../../router/urls";
 import { UnitFull, UnitRoster } from "../../../services/Unit/unit.model";
 import { unitService } from "../../../services/Unit/unit.service";
 import { Workout } from "../../../services/Workout/workout.model";
@@ -20,6 +22,7 @@ const TeacherUnit: React.FC = () => {
     const { firebaseUser } = useAuthContext();
     const { build_id } = useParams<{ build_id: string }>();
     const navigate = useNavigate();
+    const digitalTwinEnabled = useDigitalTwinEnabled();
 
     // typically this would have pending set to true, but the global loader is isLoading, so we don't
     // want to trigger that when fetching periodically
@@ -195,6 +198,14 @@ const TeacherUnit: React.FC = () => {
                             isLoading={isLoading}
                             onRemoteLabSettingsSaved={() => fetchData()}
                         />
+                        {digitalTwinEnabled && unit.wireguard_endpoint && !isExpired && (
+                            <Button component={Link} variant="outlined" startIcon={<SettingsInputAntenna />}
+                                to={{pathname: URL_TEACHER_CONNECTED_LABS,
+                                    search: new URLSearchParams({unit: String(build_id)}).toString()}}
+                                state={{unitName: unit.summary?.name}} sx={{alignSelf: 'flex-start'}}>
+                                Manage digital twin
+                            </Button>
+                        )}
                         <Box sx={{ mt: 2, width: '100%' }}>
                             <UnitTable
                                 buildId={String(build_id)}

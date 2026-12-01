@@ -73,6 +73,8 @@ class DbCollections(str, Enum):
     WIREGUARD_ENDPOINT_CURSOR = 'wireguard-endpoint-cursor'
     WIREGUARD_KIT = 'wireguard-kit'
     WIREGUARD_LEASE = 'wireguard-lease'
+    DIGITAL_TWIN_SESSION = 'digital-twin-session'
+    DIGITAL_TWIN_CONNECTION = 'digital-twin-connection'
     CTF = 'agoge-ctf'
     CTF_BOARD = 'agoge-ctf-board'
     CTF_DIGEST = 'agoge-ctf-digest'

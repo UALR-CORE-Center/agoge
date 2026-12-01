@@ -28,6 +28,7 @@ from routers.compute_snapshot import compute_snapshot_router
 from routers.cloud_monitoring import cloud_monitoring_router
 from routers.ctf import ctf_router
 from routers.ctf_board import ctf_board_router
+from routers.digital_twin import digital_twin_router
 from routers.docs import docs_router
 from routers.guacamole import guacamole_router
 from routers.lab_specs import lab_spec_router
@@ -90,6 +91,7 @@ app.include_router(cloud_monitoring_router)
 app.include_router(ctf_router)
 app.include_router(ctf_board_router)
 app.include_router(docs_router)
+app.include_router(digital_twin_router)
 app.include_router(guacamole_router)
 app.include_router(lab_spec_router)
 app.include_router(unit_router)
