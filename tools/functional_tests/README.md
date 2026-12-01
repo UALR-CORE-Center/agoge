@@ -155,7 +155,11 @@ cp docs/examples/local-backend-debug/solo-functional-profile.example.json .local
 ```
 
 Set `template` to a reviewed, simple solo catalog spec already in the selected
-project: one ordinary VM, one private NIC and a network. Standard
+project: one ordinary VM, one NIC and a network. The disposable test copy
+disables external NAT, direct-connect access, and any reserved public IP
+on the student VM, preserving its internal address, network and subnet.
+The separate Guacamole proxy remains available. Templates with multiple
+NICs or IP aliases are not supported. Standard
 Agoge-generated lab firewall rules are supported. On the disposable template
 copy, the Guacamole proxy entry rule is narrowed to HTTPS and never targets
 the student VM. The stored catalog template is unchanged. Custom rules that do

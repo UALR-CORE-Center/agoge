@@ -139,9 +139,19 @@ def _catalog_snapshot(backend, template, catalog_override=None):
         'startup_scripts', 'guacamole_startup_script', 'metadata', 'sshkey', 'hostname', 'firewall_rules',
     )), 'The test VM must be ordinary; shared resources, injected scripts and custom identities are not accepted.')
     nics = server.get('nics') or []
-    _require(len(nics) == 1 and not any(nic.get('direct_connect') or nic.get('external_nat')
-                                       or nic.get('external_ip_name') or nic.get('ip_aliases') for nic in nics),
-             'The test VM must use a private NIC without direct Internet or alias configuration.')
+    _require(isinstance(nics, list) and len(nics) == 1 and isinstance(nics[0], dict),
+             'The live Solo test requires one ordinary student network interface.')
+    nic = nics[0]
+    _require(not nic.get('ip_aliases'),
+             'The live Solo test does not support NIC aliases or nested guest targets.')
+    # Ordinary catalog VMs may request an external IP, including direct
+    # connection access. The disposable lifecycle test needs only the separate
+    # Guacamole proxy. Never assign or release the template's reserved external
+    # address, and do not open direct student-VM access for the test.
+    if any(nic.get(key) for key in ('external_nat', 'direct_connect', 'external_ip_name')):
+        print('Using a private student NIC in the disposable test copy; external NAT, direct access, '
+              'and any reserved public IP are disabled. The catalog template is unchanged.', flush=True)
+    nic.update(external_nat=False, direct_connect=False, external_ip_name=None)
     _require(not any(subnet.get('promiscuous_mode') for network in networks for subnet in network.get('subnets') or []),
              'Packet mirroring is not part of this lifecycle test.')
     _require(not any(connection.get('nested_guest') or connection.get('alias_index') is not None

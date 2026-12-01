@@ -227,3 +227,41 @@ def test_actual_catalog_firewall_validator_defaults_are_accepted(boundary):
     assert [rule['ip_ranges'] for rule in accepted['firewall_rules'][:4]] == [
         ['10.1.1.0/24'], ['10.1.1.0/24'], ['10.1.2.0/24'], ['10.1.2.0/24'],
     ]
+
+
+@pytest.mark.parametrize('settings', [
+    {'external_nat': True},
+    {'external_nat': True, 'direct_connect': True},
+    {'external_nat': True, 'external_ip_name': 'existing-reserved-address'},
+    {'external_nat': True, 'direct_connect': True, 'external_ip_name': 'existing-reserved-address'},
+])
+def test_ordinary_catalog_nic_is_private_in_disposable_test_copy(boundary, settings, capsys):
+    from common.models.agoge import NicModel
+
+    backend, profile, catalog, _, _ = boundary
+    nic = NicModel(network='external', internal_ip='10.1.1.20', subnet_name='default', **settings)
+    catalog['servers'][0]['nics'] = [nic.model_dump()]
+    original = deepcopy(catalog)
+    profile.catalog_override = catalog
+
+    assert run_solo(backend, profile) == 0
+    used = backend.unit_class.return_value.build.call_args.kwargs['catalog_override']
+    selected = used['servers'][0]['nics'][0]
+    assert selected == {**original['servers'][0]['nics'][0], 'external_nat': False,
+                        'direct_connect': False, 'external_ip_name': None}
+    assert catalog == original
+    assert 'private student NIC' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('nics', [
+    [],
+    [{'network': 'external'}, {'network': 'internal'}],
+    [{'network': 'external', 'ip_aliases': ['10.1.1.21']}],
+    ['invalid'],
+])
+def test_multiple_or_aliased_nics_still_refused_before_creation(boundary, nics):
+    backend, profile, catalog, _, _ = boundary
+    catalog['servers'][0]['nics'] = nics
+    assert run_solo(backend, profile) != 0
+    backend.unit_class.assert_not_called()
+    backend.delete_labs.assert_not_called()

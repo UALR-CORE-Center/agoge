@@ -89,9 +89,13 @@ def _resolve_catalog(backend, selection):
     # Display names can contain slashes and other non-document-path syntax.
     # Never use such a name as a Firestore document path.
     if _document_id(selection):
-        catalog = backend.db.get(collection_name=DbCollections.CATALOG, doc_id=selection)
-        if catalog:
-            return selection, catalog
+        # A missing ID is expected when the profile uses a display name. The
+        # normal database wrapper logs missing documents as errors; inspect
+        # the snapshot directly to distinguish an ordinary miss from an API
+        # failure, and retain precedence even for a malformed existing entry.
+        snapshot = backend.db.db.collection(DbCollections.CATALOG.value).document(selection).get(timeout=30)
+        if snapshot.exists:
+            return selection, snapshot.to_dict()
     matches = backend.db.query(
         collection_name=DbCollections.CATALOG,
         filters=[('summary.name', DbOperators.EQUAL, selection)], limit=2,
