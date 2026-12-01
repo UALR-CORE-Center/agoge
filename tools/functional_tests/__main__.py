@@ -1,4 +1,4 @@
-"""Run the predeployment lab scenarios without cloud credentials or resources."""
+"""Run offline predeployment tests or explicitly selected live integration checks."""
 from __future__ import annotations
 
 import argparse
@@ -10,6 +10,7 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 COMMON_SCENARIOS = (
     'common/tests/test_api_readiness.py',
     'build_files/cloud_deployment/tests/test_deployment_command_output.py',
+    'tools/functional_tests/test_live_runner.py',
 )
 SUITES = {
     'community': (
@@ -23,6 +24,7 @@ SUITES = {
     ),
     'solo': ('tools/functional_tests/test_solo_workout.py',),
     'guacamole-tls': (
+        'tools/functional_tests/test_live_guacamole_tls.py',
         'cloud_functions/tests/test_guacamole_certificate_issuer.py',
         'common/tests/test_guacamole_tls_startup.py',
         'build_files/cloud_deployment/tests/test_shared_guacamole_tls_setup.py',
@@ -40,19 +42,45 @@ def parser() -> argparse.ArgumentParser:
         description=(
             'Validate community and solo lab lifecycles and Guacamole TLS locally. These scenarios '
             'run application code with fake cloud services and Guacamole transport; '
-            'they do not create resources or require GCP credentials.'
+            'by default they do not create resources or require GCP credentials. '
+            'Use --live with the Guacamole TLS suite and an explicitly selected development project.'
         ),
     )
     result.add_argument('--suite', choices=('all', *SUITES), default='all',
                         help='Choose the scenarios to run (default: all).')
+    result.add_argument('--live', action='store_true',
+                        help='Run the selected live GCP integration suite (Guacamole TLS only).')
+    result.add_argument('--project', help='Explicit development GCP project ID for --live.')
     result.add_argument('--verbose', action='store_true', help='Show each scenario name.')
     result.add_argument('--list', action='store_true', dest='list_scenarios',
                         help='List the selected scenario files without running them.')
     return result
 
 
+def add_source_paths():
+    # Keep both runners independent of debug_lab.load_backend.
+    for relative in ('', 'api', 'cloud_functions', 'build_files'):
+        directory = str(REPOSITORY_ROOT / relative)
+        if directory not in sys.path:
+            sys.path.insert(0, directory)
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = parser().parse_args(argv)
+    cli = parser()
+    args = cli.parse_args(argv)
+    if args.live:
+        if not args.project:
+            cli.error('--live requires an explicit --project')
+        if args.suite != 'guacamole-tls':
+            cli.error('--live currently supports only --suite guacamole-tls')
+        if args.list_scenarios:
+            cli.error('--list is available only for offline scenarios')
+        add_source_paths()
+        from .live_guacamole_tls import run
+        return run(args.project, verbose=args.verbose)
+    if args.project is not None:
+        cli.error('--project requires --live')
+
     names = tuple(SUITES) if args.suite == 'all' else (args.suite,)
     scenarios = tuple(dict.fromkeys([
         *COMMON_SCENARIOS,
@@ -70,12 +98,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f'Missing functional scenario: {scenario}', file=sys.stderr)
             return 2
 
-    # Match the application's existing source layout while keeping this entry point
-    # independent of debug_lab.load_backend (which intentionally talks to real GCP).
-    for relative in ('', 'api', 'cloud_functions', 'build_files'):
-        directory = str(REPOSITORY_ROOT / relative)
-        if directory not in sys.path:
-            sys.path.insert(0, directory)
+    add_source_paths()
     try:
         import pytest
     except ImportError:

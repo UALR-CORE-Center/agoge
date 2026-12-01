@@ -52,3 +52,51 @@ application behavior errors; guest startup scripts, IAM, firewall reachability,
 and GCP operation timing require the real-cloud debug workflow. To validate the
 shared community VMs against GCP, use the prompted
 [`tools.debug_lab student-lifecycle`](../debug_lab/README.md) command.
+
+## Live Guacamole TLS integration (development projects)
+
+Run the certificate renewal code directly on your workstation against real
+Cloud Storage and Secret Manager APIs. This mode does **not** require an
+Agoge deployment, a running VM, or access to the shared production certificate.
+
+From the repository root, using your Python 3.12 environment:
+
+```sh
+gcloud auth application-default print-access-token >/dev/null
+./.venv312/bin/python -m tools.functional_tests --live \
+  --project test-dev-787001 --suite guacamole-tls --verbose
+```
+
+Use `gcloud auth application-default login` if the first command fails.
+Substitute the desired **development** project ID and your virtualenv's Python.
+
+- The selected project must be active and have Resource Manager label
+  `env=dev` (the label assigned by Agoge's development project setup).
+  Production, unlabeled, inactive and mismatched projects are refused.
+  Check an existing project's label with
+  `gcloud projects describe PROJECT_ID --format='value(labels.env)'`.
+- The operator's ADC must have permission to read the selected project's
+  Resource Manager metadata and create/read/update/delete temporary
+  Cloud Storage buckets and objects, and Secret Manager secrets and versions.
+  Those APIs must already be enabled. The runner does not change IAM or
+  enable services. The disposable bucket is in `us-central1`.
+- The test creates a uniquely named private bucket and a uniquely named
+  staging secret. It exercises the real issuer's lease and archive persistence,
+  initial publication, subsequent rotation, active/previous aliases,
+  unchanged renewal, and rejection of a mismatched certificate/key pair.
+  It allows bounded time for Secret Manager alias propagation.
+- It substitutes locally generated certificates for Certbot issuance, using
+  a reserved test domain. It makes no ACME requests, does not modify DNS,
+  and does not deploy functions, create VMs or touch existing TLS resources.
+  Actual Let's Encrypt issuance and installation on running guests remain
+  separate acceptance checks.
+- The runner deletes only the resources created for that invocation, even
+  when a test fails. It reports cleanup failures and the exact resource names;
+  the selected project's storage retention/soft-delete policies still apply.
+  A process kill or ambiguous creation timeout may require manual cleanup.
+- Only `--suite guacamole-tls` supports `--live` today. The default runner and
+  solo/community suites remain offline; `tools.debug_lab` is still available
+  for real community VM lifecycle testing in its dedicated test project.
+
+Live mode returns a nonzero exit code if project validation, the scenario,
+or cleanup fails. No certificate material or credential tokens are printed.

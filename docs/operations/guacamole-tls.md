@@ -2,6 +2,22 @@
 
 Agoge's standard workout proxies and managed community proxies can use one wildcard certificate per shared DNS suffix. A certificate-only Pub/Sub Cloud Function in the parent project runs Certbot with Cloud DNS. The function uses its own Google Cloud service account and stores its ACME lineage in a private Cloud Storage bucket. The certificate chain and key are published together to a Secret Manager version. Proxy VMs read the `active` version at boot and refresh it periodically.
 
+## Test the renewal logic locally
+
+Use the [functional test runner](../../tools/functional_tests/README.md) to check
+the issuer locally. The default suite is offline; the explicit live mode uses
+real Cloud Storage and Secret Manager in an active development project with
+label `env=dev`, and cleans up its own temporary resources.
+
+```sh
+python -m tools.functional_tests --suite guacamole-tls --verbose
+python -m tools.functional_tests --live --project test-dev-787001 --suite guacamole-tls --verbose
+```
+
+Live mode uses Application Default Credentials and generated test certificates,
+not public ACME issuance or production certificate secrets. It does not deploy
+the issuer or update existing proxies.
+
 ## Deploy in the shared project
 
 Run the commands from the Agoge checkout using the setup Python environment. Both the active `gcloud` account and Application Default Credentials need access. Deployment creates the issuer and trigger identities, private state bucket, certificate secret, and function. DNS permissions are granted separately in the project that owns the public managed zone.
