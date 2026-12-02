@@ -122,6 +122,31 @@ describe('Server image workflow', () => {
         );
     });
 
+    it('copies the saved version of a checked-out local image and checks out the new name', async () => {
+        const copy = image({name: 'kali-sandbox'});
+        vi.mocked(imageService.list).mockResolvedValueOnce([runningImage] as never)
+            .mockResolvedValue([runningImage, copy] as never);
+        vi.mocked(imageService.copy).mockResolvedValue(copy as never);
+        render(<ImageListTable />);
+
+        fireEvent.click(await screen.findByRole('button', {name: 'More actions for kali-template'}));
+        fireEvent.click(await screen.findByRole('menuitem', {name: 'Copy and check out'}));
+        const copyDialog = await screen.findByRole('dialog', {name: 'Copy kali-template'});
+        expect(within(copyDialog).getByText(/copies the last checked-in image/)).toBeInTheDocument();
+        fireEvent.change(within(copyDialog).getByRole('textbox', {name: 'Image name for this site'}), {
+            target: {value: 'kali-sandbox'},
+        });
+        fireEvent.click(within(copyDialog).getByRole('button', {name: 'Copy and check out'}));
+
+        await waitFor(() => expect(imageService.post_action).toHaveBeenCalledTimes(1));
+        expect(imageService.copy).toHaveBeenCalledWith('kali-template', 'kali-sandbox');
+        expect(imageService.post_action).toHaveBeenCalledWith(
+            [expect.objectContaining({name: 'kali-sandbox', is_shared: false})], String(PubSub.Actions.CHECK_OUT), false,
+        );
+        const sourceRow = await screen.findByRole('region', {name: 'kali-template'});
+        expect(within(sourceRow).getByRole('button', {name: 'Connect'})).toBeEnabled();
+    });
+
     it('lets instructors connect to a running nested host while guests are building', async () => {
         const nestedBuild = {phase: 'building', message: 'A guest requires manual installation.'};
         vi.mocked(nestedService.get_build_status).mockResolvedValue(nestedBuild as never);
@@ -157,6 +182,9 @@ describe('Server image workflow', () => {
         render(<ImageListTable />);
 
         fireEvent.click(await screen.findByRole('button', {name: 'More actions for kali-template'}));
+        const menu = await screen.findByRole('menu', {name: 'Actions for kali-template'});
+        if (imageExists) expect(within(menu).getByRole('menuitem', {name: 'Copy and check out'})).toBeEnabled();
+        else expect(within(menu).queryByRole('menuitem', {name: 'Copy and check out'})).not.toBeInTheDocument();
         fireEvent.click(await screen.findByRole('menuitem', {name: 'Discard changes'}));
         fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', {name: 'Discard changes'}));
 

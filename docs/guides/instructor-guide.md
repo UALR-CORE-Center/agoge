@@ -374,6 +374,8 @@ Reusable server images provide the operating system, applications, data, and con
 
 The **Scope** column shows **Shared across sites** or **This site only**. To update the software or files in a shared image, choose **Copy and check out** and name the copy. Agoge copies the saved image into the site before creating the working server. Use the new image name in labs that should pick up your changes. Other sites continue to use the shared image.
 
+For an image marked **This site only**, choose **More → Copy and check out** to make a separate version. Agoge copies the last checked-in image and starts a working server under the new name.
+
 To change only the description, machine type, or connection settings, open **More → Copy and edit settings** on the shared image.
 
 ### Modify an existing image
@@ -383,6 +385,8 @@ To change only the description, machine type, or connection settings, open **Mor
 3. Wait for **Ready to connect**, then choose **Connect**. Make and verify your changes on the working server.
 4. Choose **Check in** when you're ready to save the reusable image. The status bar follows the server stop, snapshot, image creation, verification, and working-server cleanup. These steps can take several minutes.
 5. When the row returns to **Checked in**, build a pilot lab using the updated image.
+
+If Agoge times out waiting for the disk snapshot, the working server stays checked out and the previous image remains available for labs. The status text identifies the stage that failed.
 
 The **More** menu includes **Edit settings**, **Manage snapshots**, and **Stop server** where available. Choose **Discard changes** to delete the working server and keep the previous saved image, if one exists.
 

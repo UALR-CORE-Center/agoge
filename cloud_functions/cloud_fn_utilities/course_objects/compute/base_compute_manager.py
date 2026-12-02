@@ -591,6 +591,14 @@ class BaseComputeManager:
     def _resource_tail(value) -> str:
         return str(value or '').rstrip('/').rsplit('/', 1)[-1]
 
+    @staticmethod
+    def _canonical_compute_resource(value: str) -> str:
+        """Compare project-qualified Compute resource paths across API URL forms."""
+        value = (value or '').strip().rstrip('/')
+        if '/projects/' in value:
+            return 'projects/' + value.split('/projects/', 1)[1]
+        return value
+
     def _start_server(self, finalize_state: bool = True, *, start_guard=None) -> bool:
         """
         Starts a server based on the specification in the database document with name server_name.

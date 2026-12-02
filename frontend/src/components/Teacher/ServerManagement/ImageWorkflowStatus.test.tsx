@@ -15,6 +15,17 @@ const received = '2026-12-02T21:40:00Z';
 afterEach(cleanup);
 
 describe('server image workflow status', () => {
+    it('shows the animated server indicator until checkout finishes', () => {
+        const {rerender} = render(<ImageWorkflowStatus image={image()} pendingAction="checkOut" />);
+        expect(screen.getByTestId('DnsOutlinedIcon')).toBeInTheDocument();
+        rerender(<ImageWorkflowStatus image={image({state: ServerStates.STARTING,
+            image_operation: {action: 'check_out', phase: 'provisioning', updated_at: received}})} />);
+        expect(screen.getByRole('status')).toHaveTextContent('Starting the working server');
+        expect(screen.getByTestId('DnsOutlinedIcon')).toBeInTheDocument();
+        rerender(<ImageWorkflowStatus image={image({state: ServerStates.RUNNING, status: ImageStates.CHECKED_OUT})} />);
+        expect(screen.queryByTestId('DnsOutlinedIcon')).not.toBeInTheDocument();
+    });
+
     it('uses the persisted check-in stage even after the working server stops', () => {
         render(<ImageWorkflowStatus image={image({state: ServerStates.STOPPED, status: ImageStates.CHECKED_OUT,
             image_operation: {action: 'check_in', phase: 'snapshotting', updated_at: received}})} />);

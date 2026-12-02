@@ -52,6 +52,8 @@ const STATUS_WAIT_MS = 120_000;
 const isCheckedOut = (image: AgogeImage) => image.status === ImageStates.CHECKED_OUT
     || (image.status == null && [ServerStates.RUNNING, ServerStates.STOPPED].includes(image.state));
 const isStopped = (image: AgogeImage) => [ServerStates.STOPPED, ServerStates.READY].includes(image.state);
+const canCopySavedImage = (image: AgogeImage) => (image.image_exists === true || image.is_shared === true)
+    && (!image.nested || image.nested_build?.phase === 'finalized');
 
 // Guest installation can require an instructor to connect to a running nested host.
 const isHostBusy = (image: AgogeImage, pendingAction?: ImageWorkflowAction) =>
@@ -209,7 +211,7 @@ const ImageListTable = () => {
         const pending = pendingRequests[image.name]?.action;
         if (isHostBusy(image, pending)) return null;
         if (!canManage(image)) {
-            return <Button variant="outlined" size="small" onClick={() => setCopyRequest({image, action: 'checkOut'})}>
+            return canCopySavedImage(image) && <Button variant="outlined" size="small" onClick={() => setCopyRequest({image, action: 'checkOut'})}>
                 Copy and check out
             </Button>;
         }
@@ -308,6 +310,11 @@ const ImageListTable = () => {
         <Menu anchorEl={menu?.anchor} open={menuOpen}
             slotProps={{list: {id: menuId, 'aria-label': menuImage ? `Actions for ${menuImage.name}` : undefined}}}
             onClose={() => setMenu(null)}>
+            {menuImage && !menuImage.is_shared && canCopySavedImage(menuImage) && (
+                <MenuItem onClick={() => chooseMenuAction(image => setCopyRequest({image, action: 'checkOut'}))}>
+                    Copy and check out
+                </MenuItem>
+            )}
             {menuImage?.is_shared ? (
                 <MenuItem onClick={() => chooseMenuAction(editSettings)}>Copy and edit settings</MenuItem>
             ) : (

@@ -28,7 +28,7 @@ from cloud_fn_utilities.server_specific.agoge_user_startup_script import AgogeUs
 from cloud_fn_utilities.server_specific.nested_scripts import render_builder_bootstrap, render_finalize_bootstrap
 
 from .base_compute_manager import BaseComputeManager, is_zone_stockout
-from .snapshot_manager import SnapshotManager
+from .snapshot_manager import SnapshotManager, SnapshotWaitTimeout
 from ...state_managers import ImageStateManager
 
 
@@ -42,6 +42,17 @@ MSG_FINALIZE_TIMEOUT = (f'The host did not answer the finalize within {NESTED_FI
                         'Check In again to retry.')
 MSG_CHECK_IN_FAILED = 'The image could not be created after the finalize. Check In again to retry.'
 MSG_CLEAN_UP_FAILED = 'The image is ready, but Agoge could not remove the editing server.'
+MSG_SNAPSHOT_WAIT_TIMEOUT = (
+    'Agoge timed out waiting for the disk snapshot. Google Cloud may still finish it. '
+    'The working server remains checked out.'
+)
+CHECK_IN_FAILURE_MESSAGES = {
+    'stopping': 'Agoge could not stop the working server. Try checking in again.',
+    'snapshotting': 'Agoge could not create or verify the disk snapshot. Try checking in again.',
+    'replacing_image': 'Agoge could not remove the previous image. Try checking in again.',
+    'imaging': 'Agoge could not create the replacement image. Try checking in again.',
+    'verifying': 'Agoge could not verify the replacement image. Try checking in again.',
+}
 
 
 class ImageTemplateManager(BaseComputeManager):
@@ -182,15 +193,16 @@ class ImageTemplateManager(BaseComputeManager):
         self._require_image_management()
         cleanup_id = token_hex(16)
         self._image_check_in_id = cleanup_id
-        self._write_image_operation('check_in', 'stopping', token=cleanup_id)
+        self._check_in_stage('stopping')
         try:
             if not self.create_production_image():
                 raise OperationTimeout(f'Could not create image {self.image_name}. The server remains checked out.')
-        except Exception:
+        except Exception as error:
             # The API refuses Check In while `finalizing`, so a failed image must not leave it there.
             self._reset_finalizing_phase()
-            self._write_image_operation('check_in', 'failed',
-                                        message='The image could not be saved. Try checking in again.')
+            message = (MSG_SNAPSHOT_WAIT_TIMEOUT if isinstance(error, SnapshotWaitTimeout)
+                       else CHECK_IN_FAILURE_MESSAGES[self._image_check_in_phase])
+            self._write_image_operation('check_in', 'failed', message=message)
             raise
         finally:
             self._image_check_in_id = None
@@ -277,6 +289,7 @@ class ImageTemplateManager(BaseComputeManager):
 
     def _check_in_stage(self, phase: str) -> None:
         if token := getattr(self, '_image_check_in_id', None):
+            self._image_check_in_phase = phase
             self._write_image_operation('check_in', phase, token=token)
 
     def finalize_nested(self) -> bool:
@@ -500,7 +513,7 @@ class ImageTemplateManager(BaseComputeManager):
                 f"before imaging."
             )
 
-            snapshot_name = self.snapshot_manager.create_snapshot()
+            snapshot_name = self.snapshot_manager.create_snapshot(for_check_in=True)
             self.logger.info(f"{self.class_name}:{self.server_name} - Completed taking the snapshot. "
                              f"Now beginning to image the server from the snapshot.")
 
@@ -836,14 +849,6 @@ class ImageTemplateManager(BaseComputeManager):
             'initializing the selected image. The disk was retained. Inspect its source '
             'and attachments, then create the server with a new name and fresh boot disk.'
         )
-
-    @staticmethod
-    def _canonical_compute_resource(value: str) -> str:
-        """Compare project-qualified Compute resource paths across API URL forms."""
-        value = (value or '').strip().rstrip('/')
-        if '/projects/' in value:
-            return 'projects/' + value.split('/projects/', 1)[1]
-        return value
 
     def _add_metadata(self) -> None:
         """Generates and adds metadata for the server based on specifications."""
