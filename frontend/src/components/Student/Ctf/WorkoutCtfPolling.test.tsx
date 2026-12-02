@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import {act, cleanup, render, screen} from "@testing-library/react";
+import {act, cleanup, fireEvent, render, screen} from "@testing-library/react";
 import React from "react";
 import {MemoryRouter, Route, Routes} from "react-router-dom";
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
@@ -16,15 +16,12 @@ vi.mock("../../../services/Workout/workout.service", () => ({
     workoutService: {get_full: vi.fn()},
 }));
 vi.mock("../../../hooks/userIp", () => ({useUserIp: () => null}));
-// The page's children have their own data fetching; only the two polls are under test here.
-vi.mock("../../Common/Timer", () => ({default: () => null}));
+vi.mock("../../../hooks/useAccessConfiguration", () => ({useAccessConfiguration: vi.fn()}));
+vi.mock("../../Common/Timer", () => ({default: () => <div data-testid="workout-timer" />}));
 vi.mock("../../Common/InfoCard/InfoCard", () => ({InfoCard: () => null}));
-// A marker, so the flag card's position below it can be checked.
-vi.mock("../ConfigureAccess", () => ({ConfigureAccess: () => <div data-testid="configure-access" />}));
 vi.mock("mui-modal-provider", () => ({useModal: () => ({showModal: vi.fn()})}));
-// A marker, so the challenge list's position below it can be checked.
-vi.mock("../WorkoutTable", () => ({default: () => <div data-testid="workout-table" />}));
-vi.mock("../WorkoutAssessment", () => ({default: () => null}));
+vi.mock("../WorkoutLabMap", () => ({default: () => <div data-testid="workout-lab-map" />}));
+vi.mock("../WorkoutAssessment", () => ({default: () => <div>Assessment content</div>}));
 
 const WORKOUT_ID = "workoutaaa";
 
@@ -60,7 +57,7 @@ describe("StudentWorkout CTF polling", () => {
         vi.useFakeTimers();
         // One server keeps the page's own workout poll at its 3.5 s cadence.
         vi.mocked(workoutService.get_full).mockResolvedValue({
-            workout: {state: "RUNNING", student_external_ip_addresses: []},
+            workout: {id: WORKOUT_ID, state: "50", student_external_ip_addresses: []},
             servers: [{}],
         } as never);
     });
@@ -117,13 +114,14 @@ describe("StudentWorkout CTF polling", () => {
         expect(screen.queryByText("Time remaining")).toBeNull();
     });
 
-    it("shows the flag submission card below ConfigureAccess for an enrolled workout", async () => {
+    it("shows the flag submission card below the timer for an enrolled workout", async () => {
         vi.mocked(ctfBoardService.getBoard).mockResolvedValue(BOARD(true));
         render(page());
         await advance(0);
 
         const card = screen.getByRole("region", {name: "Submit a flag"});
-        expect(screen.getByTestId("configure-access").nextElementSibling).toBe(card);
+        expect(screen.getByTestId("workout-timer").nextElementSibling).toBe(card);
+        expect(screen.queryByText("Access Configuration")).toBeNull();
     });
 
     it("renders no flag submission card when the workout is not enrolled", async () => {
@@ -133,13 +131,13 @@ describe("StudentWorkout CTF polling", () => {
 
         expect(screen.queryByRole("region", {name: "Submit a flag"})).toBeNull();
     });
-    it("shows the challenge list below WorkoutTable for an enrolled workout", async () => {
+    it("shows the challenge list below the lab map for an enrolled workout", async () => {
         vi.mocked(ctfBoardService.getBoard).mockResolvedValue(BOARD(true));
         render(page());
         await advance(0);
 
         const list = screen.getByRole("region", {name: "Challenges"});
-        expect(screen.getByTestId("workout-table").nextElementSibling).toBe(list);
+        expect(screen.getByTestId("workout-lab-map").nextElementSibling).toBe(list);
         expect(screen.getByRole("region", {name: "Workout details"}).contains(list)).toBe(true);
     });
 
@@ -149,5 +147,32 @@ describe("StudentWorkout CTF polling", () => {
         await advance(0);
 
         expect(screen.queryByRole("region", {name: "Challenges"})).toBeNull();
+    });
+
+    it.each([undefined, {questions: []}])("omits assessment navigation without questions", async (assessment) => {
+        vi.mocked(ctfBoardService.getBoard).mockResolvedValue(BOARD(false));
+        vi.mocked(workoutService.get_full).mockResolvedValue({
+            workout: {id: WORKOUT_ID, state: "50", assessment},
+        } as never);
+        render(page());
+        await advance(0);
+
+        expect(screen.queryByRole("navigation", {name: "Assessment navigation"})).toBeNull();
+        expect(screen.queryByText("Assessment content")).toBeNull();
+        expect(screen.getByTestId("workout-lab-map")).toBeTruthy();
+    });
+
+    it("opens the assessment when the workout has questions", async () => {
+        vi.mocked(ctfBoardService.getBoard).mockResolvedValue(BOARD(false));
+        vi.mocked(workoutService.get_full).mockResolvedValue({
+            workout: {id: WORKOUT_ID, state: "50", assessment: {questions: [{question: "Example?"}]}},
+        } as never);
+        render(page());
+        await advance(0);
+
+        fireEvent.click(screen.getByRole("button", {name: "Go to Assessment"}));
+        expect(screen.getByRole("region", {name: "Workout assessment"})).toBeTruthy();
+        fireEvent.click(screen.getByRole("button", {name: "Back to Workout"}));
+        expect(screen.getByRole("region", {name: "Workout details"})).toBeTruthy();
     });
 });

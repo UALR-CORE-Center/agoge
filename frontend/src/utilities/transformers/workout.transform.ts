@@ -21,7 +21,8 @@ export const transformToWorkout = (data: any): Workout => {
         shutoff_timestamp: data?.shutoff_timestamp,
         unit_type: data.unit_type,
         summary: data?.summary,
-        web_applications: data?.web_applications
+        web_applications: data?.web_applications,
+        student_external_ip_addresses: data?.student_external_ip_addresses,
     };
 };
 
@@ -46,7 +47,8 @@ export const transformToWorkoutId = (data: any): WorkoutId => {
 export const transformToFullWorkout = (data: any): WorkoutFull =>{
     return {
         workout: transformToWorkout(data.workout),
-        servers: data.servers
+        servers: data.servers,
+        topology: data.topology,
     }
 }
 

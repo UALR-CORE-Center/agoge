@@ -42,24 +42,29 @@ Provisioning commonly takes 5–10 minutes, depending on the exercise and curren
 2. Check the state shown beside the session controls.
 3. A first server-based session is normally started automatically and runs for roughly two hours.
 4. If the state is **Stopped**, choose **Duration (hours)** and click **Start Workout**.
-5. Wait for the state to become **Running**. Server **Connect** buttons remain disabled until then.
-6. Under **Access Configuration**, wait for either:
-   - **This lab is secured for public IP: ...**, or
-   - **This lab is available for public access**.
+5. Wait for the state to become **Running** before opening a server connection.
 
-If you change Wi-Fi networks, enable or disable a VPN, or move to a hotspot, your public IP may change. Refresh the Workout page and use **Check Access** when it becomes available so Agoge can authorize the new address.
+If you change Wi-Fi networks, enable or disable a VPN, or move to a hotspot, reload the Workout page before retrying a direct connection. Agoge updates access for your current address on sites that restrict connections by IP.
 
-Web-application-only Labs may not show server or session controls. Open the appropriate button in the **Web Applications** panel instead.
+For a Lab that uses only browser services, open the appropriate button in the **Web Applications** panel.
 
 ## Connect to a server
 
-The **Servers** table lists each visible server's name, host, IP address, and connection action.
+Use **Lab map** to find and inspect the devices available in your Workout. You can
+switch between **Map** and **Device list**. Agoge shows **Cloud lab** and
+**Physical lab** groups when they apply. The view includes your assigned
+devices, shared Community lab devices you can use, and the visible devices
+in your CTF workspace. Agoge filters out infrastructure proxies and devices
+marked hidden.
 
-1. Make sure the Workout state is **Running**.
-2. Click **Connect** beside the server.
-3. Select the configured protocol tab, usually **rdp** or **ssh**.
-4. Copy the displayed hostname or command, username, and password.
-5. Connect with a local client, or choose **Connect with Guacamole** under **Alternative Connection Method**.
+1. Select a device to open **Device details**. Review its location, network,
+   and available connection options. A device marked **View only** is shown
+   for context.
+2. Wait for the Workout to reach **Running**. If **Open desktop** or **Open
+   terminal** is available, select it to open a browser session in a new tab.
+3. To connect using a local client, select **Connection details** and open the
+   configured protocol tab, usually **rdp** or **ssh**. Copy the hostname or
+   command, username, and password.
 
 ### Recommended clients
 
@@ -67,8 +72,8 @@ The **Servers** table lists each visible server's name, host, IP address, and co
 | --- | --- | --- |
 | Windows | Built-in **Remote Desktop Connection** | PowerShell or Windows Terminal |
 | macOS | [Windows App](https://learn.microsoft.com/en-us/windows-app/get-started-connect-devices-desktops-apps) | Terminal |
-| Chromebook | Use **Connect with Guacamole** | Linux or Terminal environment, if your organization enables it |
-| Restricted or shared device | Use **Connect with Guacamole** | Use Guacamole when local terminal access is not permitted |
+| Chromebook | Use **Open desktop** | Linux or Terminal environment, if your organization enables it |
+| Restricted or shared device | Use **Open desktop** | Use **Open terminal** when local terminal access is restricted |
 
 Chrome Remote Desktop is not a general RDP client for an Agoge hostname, username, and password. On a Chromebook, use Guacamole for an RDP-based Lab unless your institution supplies another compatible client.
 
@@ -82,13 +87,13 @@ The SSH tab provides a complete **SSH Command** and **User Password**. Run the c
 
 ### Guacamole
 
-Click **Connect with Guacamole**. A new tab displays **Apache Guacamole** and **Contacting Server ...** while the browser session is prepared, then redirects automatically.
+Select **Open desktop** or **Open terminal** in **Device details**. A new tab displays **Apache Guacamole** and **Contacting Server ...** while the browser session is prepared, then redirects automatically.
 
 Guacamole is the preferred fallback when a school or workplace blocks direct RDP or SSH. If Guacamole reports a terminal error, record the message and contact your instructor.
 
 ## Use web applications
 
-If the Lab includes browser services, the **Web Applications** panel appears beside the server list. Click the named application to open it in a new tab. A web-application-only Lab may use these buttons as its primary interface.
+If the Lab includes browser services, use the **Web Applications** panel. Click the named application to open it in a new tab. A web-application-only Lab may use these buttons as its primary interface.
 
 ## Understand expiration and session time
 
@@ -105,6 +110,8 @@ Stopping a Workout conserves cloud resources; it does not extend the **Expires**
 
 ## Complete the assessment
 
+Agoge shows **Go to Assessment** when the Lab has an assessment available.
+
 1. Click **Go to Assessment**.
 2. Expand **Question 1**, **Question 2**, and each remaining question.
 3. Enter the requested response in **Answer 1**, **Answer 2**, and so on.
@@ -112,7 +119,7 @@ Stopping a Workout conserves cloud resources; it does not extend the **Expires**
 5. Check the feedback. A completed question displays a green check and cannot be edited.
 6. Click **Back to Workout** when you need to return to the environment.
 
-There is no single final-submit button for the whole assessment. Enter exact values, capitalization, and formatting when the instructions require them. If the page displays **No Questions**, the Lab does not have an Agoge assessment.
+There is no single final-submit button for the whole assessment. Enter exact values, capitalization, and formatting when the instructions require them.
 
 ## Finish safely
 
@@ -129,9 +136,9 @@ There is no single final-submit button for the whole assessment. Enter exact val
 | **Join code not found** | Re-enter the code without spaces and confirm it with your instructor |
 | Lab capacity has been reached | Contact your instructor for another Lab or other course-specific direction |
 | **Finding your lab ...** remains on screen | Allow 5–10 minutes, then refresh once; if it still does not advance, contact your instructor |
-| **Connect** is disabled | Wait for the Workout to reach **Running** |
-| Direct connection is denied or times out | Wait for **Access Configuration**, refresh after any network or VPN change, then try Guacamole |
-| RDP or SSH credentials fail | Copy the values again from **Connect** and make sure you selected the correct protocol tab and server |
+| The device connection is unavailable | For a connectable device, wait for the Workout to reach **Running** |
+| Direct connection is denied or times out | Reload the Workout after any network or VPN change, then try opening the browser session |
+| RDP or SSH credentials fail | Open the device’s connection details again and confirm the protocol and server before copying its values |
 | Guacamole remains on **Contacting Server ...** | Wait briefly, then retry once; send the displayed error to your instructor if it fails |
 | State is **Expired**, **Broken**, or **Deleted** | Stop retrying and contact your instructor with the exact state |
 | Assessment answer is rejected | Re-read the requested format and submit the exact value; ask your instructor if the expected answer appears incorrect |

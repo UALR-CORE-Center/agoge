@@ -107,5 +107,6 @@ export const WorkoutConnectButton: React.FC<ConnectButtonProps> = (props) => {
         );
     };
 
-    return <BaseConnectButton item={props.item} isDisabled={isDisabled} renderDetails={renderDetails} />;
+    return <BaseConnectButton item={props.item} isDisabled={isDisabled} renderDetails={renderDetails}
+        buttonLabel={props.buttonLabel} buttonVariant={props.buttonVariant} />;
 };
