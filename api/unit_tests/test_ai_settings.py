@@ -1,10 +1,11 @@
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from google.api_core.exceptions import NotFound as SecretNotFound, PermissionDenied
+from google.api_core.exceptions import AlreadyExists, NotFound as SecretNotFound, PermissionDenied
+from google.rpc.error_details_pb2 import ErrorInfo
 
 from common.constants.database import ADMIN_INFO_DOCUMENT, DbCollections
 from common.exceptions import BadRequest, NotReady
@@ -66,6 +67,7 @@ def test_admin_can_enable_ai_integration_without_reading_back_key(context, monke
     context.secrets.add_secret_version.assert_called_once_with(
         parent=SECRET_NAME, payload={'data': SECRET.encode()}, retry=None, timeout=5,
     )
+    context.secrets.create_secret.assert_not_called()
     stored = context.project.db.update.call_args.kwargs['data']
     assert stored == {
         'ai_enabled': True,
@@ -194,9 +196,68 @@ def test_existing_openai_key_can_be_reused(context, shared):
     )
 
 
-def test_missing_secret_resource_returns_sanitized_configuration_error(context):
+@pytest.mark.parametrize('concurrent_creation', [False, True])
+def test_first_key_save_creates_missing_secret_before_storing_version(context, concurrent_creation):
+    context.project.db.get.return_value = {
+        **ENV, 'parent_project': 'agoge-shared', 'shared_api_secrets': ['openai_api_key'],
+    }
+    context.secrets.add_secret_version.side_effect = [
+        SecretNotFound('Dedicated secret is missing'),
+        context.secrets.add_secret_version.return_value,
+    ]
+    if concurrent_creation:
+        context.secrets.create_secret.side_effect = AlreadyExists('Another request created the secret')
+
+    context.project.update(SimpleNamespace(uid='admin'), {'ai_enabled': True, 'ai_api_key': SECRET})
+
+    assert [request[0] for request in context.secrets.mock_calls] == [
+        'add_secret_version', 'create_secret', 'add_secret_version',
+    ]
+    create_kwargs = context.secrets.create_secret.call_args.kwargs
+    create = create_kwargs.get('request', create_kwargs)
+    assert create['parent'] == f'projects/{PROJECT}'
+    assert create['secret_id'] == AI_OPENAI_SECRET
+    assert create['secret']['replication'] == {'automatic': {}}
+    assert SECRET not in repr(create)
+    assert context.secrets.add_secret_version.call_args_list == [
+        call(parent=SECRET_NAME, payload={'data': SECRET.encode()}, retry=None, timeout=5),
+    ] * 2
+    context.project.db.update.assert_called_once_with(
+        DbCollections.ADMIN_INFO, doc_id=ADMIN_INFO_DOCUMENT,
+        data={'ai_enabled': True, 'ai_api_key_version': '3'},
+    )
+
+
+def test_secret_version_permission_error_is_actionable_and_sanitized(context):
     context.secrets.add_secret_version.side_effect = PermissionDenied(SECRET)
-    with pytest.raises(NotReady, match='could not be saved') as error:
+    with pytest.raises(NotReady, match='Secret Version Adder|secretVersionAdder') as error:
         context.project.update(SimpleNamespace(uid='admin'), {'ai_api_key': SECRET})
+    assert AI_OPENAI_SECRET in str(error.value)
     assert SECRET not in str(error.value)
+    context.secrets.create_secret.assert_not_called()
+    context.project.db.update.assert_not_called()
+
+
+def test_secret_creation_permission_error_is_actionable_and_sanitized(context):
+    context.secrets.add_secret_version.side_effect = SecretNotFound('Dedicated secret is missing')
+    context.secrets.create_secret.side_effect = PermissionDenied(SECRET)
+
+    with pytest.raises(NotReady, match=r'(?i)create') as error:
+        context.project.update(SimpleNamespace(uid='admin'), {'ai_api_key': SECRET})
+
+    assert AI_OPENAI_SECRET in str(error.value)
+    assert SECRET not in str(error.value)
+    context.secrets.add_secret_version.assert_called_once()
+    context.project.db.update.assert_not_called()
+
+
+def test_disabled_secret_manager_returns_enablement_guidance(context):
+    context.secrets.add_secret_version.side_effect = PermissionDenied(
+        SECRET, error_info=ErrorInfo(reason='SERVICE_DISABLED'),
+    )
+    with pytest.raises(NotReady, match=f'Enable the Secret Manager API in {PROJECT}') as error:
+        context.project.update(SimpleNamespace(uid='admin'), {'ai_api_key': SECRET})
+
+    assert SECRET not in str(error.value)
+    context.secrets.create_secret.assert_not_called()
     context.project.db.update.assert_not_called()

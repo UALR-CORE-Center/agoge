@@ -134,24 +134,53 @@ On the tenant site, open **Admin → Project Settings → AI Integration**. Sele
 settings**. OpenAI is the supported provider. AI features that use the
 integration share the tenant's configured model and credentials. The
 integration can use the existing `openai_api_key` secret, including a
-configured parent reference.
+configured parent reference. Leave the key field blank to keep using the
+configured key.
 
-To provide a dedicated key, create a secret named `agoge-openai-api-key` in
-the tenant project. Grant the API service account **Secret Accessor**
-(`roles/secretmanager.secretAccessor`) and **Secret Version Adder**
-(`roles/secretmanager.secretVersionAdder`) on that secret. Enter the key in
-**OpenAI API key** and save. Agoge records the secret version and displays
-only the key's configuration status.
-[Secret Manager roles and permissions](https://cloud.google.com/iam/docs/roles-permissions/secretmanager)
-
-Existing dedicated keys stored in `agoge-assessment-openai-api-key` continue
-to work. To replace one through Project Settings, create the new dedicated
-secret and grant the permissions above before saving the replacement key.
+To provide a dedicated key, enter it in **OpenAI API key** and save. Agoge
+saves a version of `agoge-openai-api-key` in the tenant project and displays
+only the key's configuration status. On first save, Agoge creates the secret
+if the API service account already has permission to create secrets in that
+project. Existing versions stored in `agoge-assessment-openai-api-key` remain
+valid, and any replacement saved in Project Settings uses the new secret.
 
 Instructors can use the integration to draft assessment checks. Deploy the
 updated frontend and API for generation. Deploy the updated cloud function
 to run checks on fresh instructor assessment test Workouts.
 [HTTP response check walkthrough](../guides/instructor-guide.md#draft-and-test-an-http-response-check)
+
+### Prepare the dedicated secret for a restricted API service account
+
+If Agoge reports a missing secret or a permissions error, have a Google
+Cloud administrator check `agoge-openai-api-key` in the tenant project. Create
+it if it is missing and grant the API service account **Secret Accessor**
+and **Secret Version Adder** on that secret. Standard Agoge deployments use
+`agoge-service@<tenant-project>.iam.gserviceaccount.com` for `agoge-api`. Use
+the account assigned to `agoge-api` if your deployment uses a different one.
+[Secret Manager roles and permissions](https://cloud.google.com/iam/docs/roles-permissions/secretmanager)
+
+In Cloud Shell or another Bash shell, set the tenant project ID and API
+service account. Run the create command once if the secret is missing.
+
+```bash
+AGOGE_PROJECT=YOUR_TENANT_PROJECT_ID
+AGOGE_API_ACCOUNT="agoge-service@${AGOGE_PROJECT}.iam.gserviceaccount.com"
+
+gcloud secrets create agoge-openai-api-key \
+  --project="$AGOGE_PROJECT" --replication-policy=automatic
+```
+
+Apply both bindings to the secret, then retry saving the key in Agoge.
+
+```bash
+gcloud secrets add-iam-policy-binding agoge-openai-api-key \
+  --project="$AGOGE_PROJECT" --member="serviceAccount:$AGOGE_API_ACCOUNT" \
+  --role=roles/secretmanager.secretAccessor --condition=None
+
+gcloud secrets add-iam-policy-binding agoge-openai-api-key \
+  --project="$AGOGE_PROJECT" --member="serviceAccount:$AGOGE_API_ACCOUNT" \
+  --role=roles/secretmanager.secretVersionAdder --condition=None
+```
 
 ### Review AI usage
 
