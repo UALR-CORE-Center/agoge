@@ -11,9 +11,7 @@ from common.models.users import AgogeUser
 from common.utilities.gcp.cloud_env import CloudEnv
 from common.utilities.gcp.cloud_logger import LoggerNames, Logger
 
-from .assessment_llm_settings import (
-    DEFAULT_ASSESSMENT_LLM_MODEL, EDITABLE_ASSESSMENT_LLM_FIELDS, AssessmentLlmProjectSettings,
-)
+from .ai_settings import DEFAULT_AI_MODEL, EDITABLE_AI_FIELDS, AiProjectSettings
 from .mqtt_project_settings import EDITABLE_MQTT_FIELDS, MqttProjectSettings
 
 
@@ -34,9 +32,9 @@ class ProjectSettings(CloudEnvModel):
     mqtt_admin_username: str | None = None
     mqtt_admin_password_configured: bool = False
     mqtt_credential_key_configured: bool = False
-    assessment_llm_enabled: bool = False
-    assessment_llm_model: str = DEFAULT_ASSESSMENT_LLM_MODEL
-    assessment_llm_api_key_configured: bool = False
+    ai_enabled: bool = False
+    ai_model: str = DEFAULT_AI_MODEL
+    ai_api_key_configured: bool = False
 
 
 class Project:
@@ -62,8 +60,8 @@ class Project:
         if as_dict:
             return env
         mqtt = MqttProjectSettings(self.env.project, self.db)
-        assessment = AssessmentLlmProjectSettings(self.env.get_env(), self.db, self.env.secret_client)
-        return ProjectSettings(**{**env, **mqtt.public_settings(mqtt.read()), **assessment.public_settings(env)})
+        ai = AiProjectSettings(self.env.get_env(), self.db, self.env.secret_client)
+        return ProjectSettings(**{**env, **mqtt.public_settings(mqtt.read()), **ai.public_settings(env)})
 
     def update(
         self,
@@ -75,16 +73,16 @@ class Project:
         if 'project' in data:
             # WireGuard DNS names and MQTT topics use the immutable GCP project ID.
             raise BadRequest('The GCP project ID is immutable')
-        if data.keys() - (PROJECT_SETTING_ERRORS.keys() | EDITABLE_MQTT_FIELDS | EDITABLE_ASSESSMENT_LLM_FIELDS):
+        if data.keys() - (PROJECT_SETTING_ERRORS.keys() | EDITABLE_MQTT_FIELDS | EDITABLE_AI_FIELDS):
             raise BadRequest('A submitted field cannot be edited from Project settings.')
 
         env = self.get(as_dict=True)
         project_data = {key: value for key, value in data.items() if key in PROJECT_SETTING_ERRORS}
         updates = self._validated_project_updates(env, project_data)
-        assessment_data = {key: value for key, value in data.items() if key in EDITABLE_ASSESSMENT_LLM_FIELDS}
-        if assessment_data:
-            assessment = AssessmentLlmProjectSettings(self.env.get_env(), self.db, self.env.secret_client)
-            updates.update(assessment.prepare_update(env, assessment_data))
+        ai_data = {key: value for key, value in data.items() if key in EDITABLE_AI_FIELDS}
+        if ai_data:
+            ai = AiProjectSettings(self.env.get_env(), self.db, self.env.secret_client)
+            updates.update(ai.prepare_update(env, ai_data))
         mqtt_data = {key: value for key, value in data.items() if key in EDITABLE_MQTT_FIELDS}
         mqtt_updates = {}
         if mqtt_data:

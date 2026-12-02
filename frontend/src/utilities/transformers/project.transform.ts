@@ -14,8 +14,8 @@ export const transformToProjectSettings = (data: any): ProjectSettingsModel => {
         mqtt_admin_username: data?.mqtt_admin_username,
         mqtt_admin_password_configured: data?.mqtt_admin_password_configured === true,
         mqtt_credential_key_configured: data?.mqtt_credential_key_configured === true,
-        assessment_llm_enabled: data?.assessment_llm_enabled === true,
-        assessment_llm_model: data?.assessment_llm_model,
-        assessment_llm_api_key_configured: data?.assessment_llm_api_key_configured === true,
+        ai_enabled: data?.ai_enabled === true,
+        ai_model: data?.ai_model,
+        ai_api_key_configured: data?.ai_api_key_configured === true,
     }
 }

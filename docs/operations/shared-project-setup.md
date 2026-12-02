@@ -127,24 +127,31 @@ Parent reference selection stores only secret names in the tenant environment do
 
 An absent or empty list means all secrets use local storage. Each selected secret must exist in the parent project with an enabled `latest` version. Missing, disabled, or inaccessible shared secrets fail explicitly; they never fall back to stale local credentials. Running processes may cache a key until their `CloudEnv` instance is recreated, so allow for that when rotating keys. Sharing or copying the same provider key also shares that provider account's usage and quota.
 
-## Configure Assessment AI
+## Configure AI Integration
 
-On the tenant site, open **Admin → Project Settings → Assessment AI**. Turn on
-the optional AI switch and enter the **OpenAI model ID**. The project can use
-its existing `openai_api_key` secret, including the configured parent reference.
+On the tenant site, open **Admin → Project Settings → AI Integration**. Select
+**Enable AI integration**, enter an **OpenAI model ID**, and choose **Save
+settings**. OpenAI is the supported provider. AI features that use the
+integration share the tenant's configured model and credentials. The
+integration can use the existing `openai_api_key` secret, including a
+configured parent reference.
 
-For a separate key, create a secret named `agoge-assessment-openai-api-key` in
+To provide a dedicated key, create a secret named `agoge-openai-api-key` in
 the tenant project. Grant the API service account **Secret Accessor**
 (`roles/secretmanager.secretAccessor`) and **Secret Version Adder**
 (`roles/secretmanager.secretVersionAdder`) on that secret. Enter the key in
-**OpenAI API key** on the Assessment AI settings page and save. Agoge writes
-the key as a secret version and displays only its configuration status.
-See the [Secret Manager roles and permissions](https://cloud.google.com/iam/docs/roles-permissions/secretmanager).
+**OpenAI API key** and save. Agoge records the secret version and displays
+only the key's configuration status.
+[Secret Manager roles and permissions](https://cloud.google.com/iam/docs/roles-permissions/secretmanager)
 
-Deploy the updated frontend, API, and cloud function before using the
-feature. The cloud function installs the HTTP check runner when it provisions
-a fresh instructor assessment test Workout. See the
-[HTTP response check walkthrough](../guides/instructor-guide.md#draft-and-test-an-http-response-check).
+Existing dedicated keys stored in `agoge-assessment-openai-api-key` continue
+to work. To replace one through Project Settings, create the new dedicated
+secret and grant the permissions above before saving the replacement key.
+
+Instructors can use the integration to draft assessment checks. Deploy the
+updated frontend and API for generation. Deploy the updated cloud function
+to run checks on fresh instructor assessment test Workouts.
+[HTTP response check walkthrough](../guides/instructor-guide.md#draft-and-test-an-http-response-check)
 
 ## Permissions and deployment
 

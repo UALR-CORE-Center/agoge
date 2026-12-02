@@ -295,8 +295,8 @@ Assessments are optional. Add clear questions and, when needed, an assessment sc
 ### Draft and test an HTTP response check
 
 Use **Assessment → HTTP response checks** to check an HTTP service on a
-Linux server in a Solo lab. **Generate draft** uses the optional site
-[Assessment AI settings](../operations/shared-project-setup.md#configure-assessment-ai).
+Linux server in a Solo lab. **Generate draft** uses the site's optional
+[AI Integration](../operations/shared-project-setup.md#configure-ai-integration).
 
 1. Save the Solo specification with a Linux workstation image that includes
    Python 3 and systemd. In **Lab catalog**, choose **Build** on its row and

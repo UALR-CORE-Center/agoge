@@ -13,14 +13,14 @@ from common.exceptions import AgogeValidationError, BadRequest, Forbidden, Servi
 from common.models.agoge import AssessmentModel, CatalogEditModel, CatalogModel, WorkoutModel
 from common.models.assessment import AssessmentHttpCheck
 from common.models.model_validators.model_validator import ModelValidator
-from core.assessment_llm_settings import AssessmentLlmConfiguration
+from core.ai_settings import AiConfiguration
 from core.specifications.lab_spec_edit import AssessmentTarget, LabSpecsEdit
 from core.specifications.utilities.spec_import import portable_spec
 from core.workout import Workout
 from dependencies import get_cloud_env, teacher_required
 from routers import lab_specs as routes
 from utilities.infrastructure_as_code.object_validators.assessment import AssessmentValidator
-from utilities.llm import assessment_generator
+from utilities.llm import ai_client, assessment_generator
 
 
 CHECK = {
@@ -124,15 +124,17 @@ def test_llm_draft_sends_minimal_context_and_revalidates_provider_result(monkeyp
     parsed['supported'] = True
     message = SimpleNamespace(refusal=None, parsed=assessment_generator._GeneratedAssessment(**parsed))
     parse.return_value = SimpleNamespace(choices=[SimpleNamespace(message=message)])
-    monkeypatch.setattr(assessment_generator.openai, 'OpenAI', lambda **kwargs: client)
-    configuration = AssessmentLlmConfiguration(model='configured-model', api_key='private-key')
-    service = assessment_generator.AssessmentGenerator(configuration)
+    openai_factory = Mock(return_value=client)
+    monkeypatch.setattr(ai_client.openai, 'OpenAI', openai_factory)
+    configuration = AiConfiguration(model='configured-model', api_key='private-key')
+    service = assessment_generator.AssessmentGenerator(ai_client.AiClient(configuration))
     target = AssessmentTarget('web', 'image-web-template', 'private-boot-source', 'web-template', 'linux')
 
     result = service.generate('Verify GET /health returns 200.', target)
 
     assert result.server == 'web'
     assert result.expected_status == 200
+    openai_factory.assert_called_once_with(api_key='private-key', max_retries=0, timeout=30.0)
     kwargs = parse.call_args.kwargs
     assert kwargs['model'] == 'configured-model'
     assert kwargs['store'] is False
@@ -153,21 +155,25 @@ def test_generation_endpoint_requires_opt_in_and_does_not_persist_generated_fiel
     api.dependency_overrides[teacher_required] = lambda: TEACHER
     service = editor()
     settings = Mock()
+    ai_factory = Mock()
     generator = Mock()
     generator.generate.return_value = AssessmentHttpCheck(**CHECK)
     monkeypatch.setattr(routes, 'LabSpecsEdit', lambda env: service)
-    monkeypatch.setattr(routes, 'AssessmentLlmProjectSettings', lambda env, db: settings)
+    monkeypatch.setattr(routes, 'AiProjectSettings', lambda env, db: settings)
+    monkeypatch.setattr(routes, 'AiClient', ai_factory)
     monkeypatch.setattr(routes, 'AssessmentGenerator', lambda config: generator)
     client = TestClient(api)
     request_body = {'objective': 'Verify GET /health returns 200.', 'server': 'web'}
 
     assert client.post(ENDPOINT, json=request_body).status_code == 400
     settings.runtime.assert_not_called()
+    ai_factory.assert_not_called()
     response = client.post(ENDPOINT, json={**request_body, 'confirm_ai_generation': True})
     assert response.status_code == 200
     assert response.headers['cache-control'] == 'no-store'
     assert response.json()['data'] == CHECK
     settings.runtime.assert_called_once()
+    ai_factory.assert_called_once_with(settings.runtime.return_value)
     generator.generate.assert_called_once()
     service.db.update.assert_not_called()
 

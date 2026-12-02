@@ -14,9 +14,9 @@ const saved = {
     mqtt_admin_password_configured: true,
     mqtt_credential_key_configured: true,
     wireguard_port: 51820,
-    assessment_llm_enabled: false,
-    assessment_llm_model: "gpt-4o-mini",
-    assessment_llm_api_key_configured: false,
+    ai_enabled: false,
+    ai_model: "gpt-4o-mini",
+    ai_api_key_configured: false,
 };
 
 beforeEach(() => {
@@ -66,37 +66,37 @@ it("submits only changed values and displays the refreshed settings", async () =
     expect(adminService.get_project_settings).toHaveBeenCalledTimes(2);
 });
 
-it("saves Assessment AI settings and only displays the API key status afterward", async () => {
-    const settings = await openSettings("Assessment AI");
+it("saves project-level AI settings and only displays the API key status afterward", async () => {
+    const settings = await openSettings("AI Integration");
     const model = settings.getByLabelText("OpenAI model ID");
     const key = settings.getByLabelText("OpenAI API key");
-    expect(model).toHaveValue(saved.assessment_llm_model);
+    expect(model).toHaveValue(saved.ai_model);
     expect(key).toHaveAttribute("type", "password");
     expect(key).toHaveValue("");
 
     vi.mocked(adminService.get_project_settings).mockResolvedValueOnce({
         ...saved,
-        assessment_llm_enabled: true,
-        assessment_llm_model: "gpt-4.1-mini",
-        assessment_llm_api_key_configured: true,
+        ai_enabled: true,
+        ai_model: "gpt-4.1-mini",
+        ai_api_key_configured: true,
     });
-    fireEvent.click(settings.getByLabelText("AI assessment feedback"));
+    fireEvent.click(settings.getByLabelText("Enable AI integration"));
     fireEvent.change(model, {target: {value: "gpt-4.1-mini"}});
-    fireEvent.change(key, {target: {value: "fixture-assessment-key"}});
+    fireEvent.change(key, {target: {value: "fixture-ai-key"}});
     fireEvent.click(settings.getByRole("button", {name: "Save settings"}));
 
     expect(await screen.findByText("Settings saved.")).toBeInTheDocument();
-    const section = within(screen.getByRole("form", {name: "Assessment AI"}));
+    const section = within(screen.getByRole("form", {name: "AI Integration"}));
     expect(section.getByText("Enabled")).toBeInTheDocument();
     expect(section.getByText("gpt-4.1-mini")).toBeInTheDocument();
     expect(section.getByText("Configured")).toBeInTheDocument();
-    expect(section.queryByText("fixture-assessment-key")).toBeNull();
+    expect(section.queryByText("fixture-ai-key")).toBeNull();
     expect(adminService.update_project_settings).toHaveBeenCalledExactlyOnceWith({
-        assessment_llm_enabled: true,
-        assessment_llm_model: "gpt-4.1-mini",
-        assessment_llm_api_key: "fixture-assessment-key",
+        ai_enabled: true,
+        ai_model: "gpt-4.1-mini",
+        ai_api_key: "fixture-ai-key",
     });
 
-    fireEvent.click(section.getByRole("button", {name: "Edit Assessment AI settings"}));
+    fireEvent.click(section.getByRole("button", {name: "Edit AI Integration settings"}));
     expect(section.getByLabelText("OpenAI API key")).toHaveValue("");
 });

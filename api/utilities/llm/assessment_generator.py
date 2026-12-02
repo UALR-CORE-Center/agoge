@@ -1,17 +1,16 @@
-"""Draft closed-schema assessment checks with the existing OpenAI configuration."""
+"""Draft and validate HTTP assessment checks with the configured AI service."""
 
 import json
 from typing import Annotated
 from uuid import uuid4
 
-import openai
 from pydantic import BaseModel, ConfigDict, StrictBool, StringConstraints, ValidationError
 
-from common.exceptions import BadRequest, RateLimitExceeded, ServiceUnavailable
+from common.exceptions import BadRequest, ServiceUnavailable
 from common.models.assessment import AssessmentHttpCheck, AssessmentImageName, AssessmentServerName
 from common.services.assessment_http_runner import ASSESSMENT_HTTP_PORTS
-from core.assessment_llm_settings import AssessmentLlmConfiguration
 from core.specifications.lab_spec_edit import AssessmentTarget
+from utilities.llm.ai_client import AiClient
 
 
 class AssessmentGenerationRequest(BaseModel):
@@ -51,9 +50,8 @@ _SYSTEM_PROMPT = (
 
 
 class AssessmentGenerator:
-    def __init__(self, configuration: AssessmentLlmConfiguration):
-        self.model = configuration.model
-        self.client = openai.OpenAI(api_key=configuration.api_key, max_retries=0, timeout=30.0)
+    def __init__(self, ai: AiClient):
+        self.ai = ai
 
     def generate(self, objective: str, target: AssessmentTarget) -> AssessmentHttpCheck:
         context = json.dumps({
@@ -62,30 +60,18 @@ class AssessmentGenerator:
             'image': target.image_name,
             'operating_system': target.operating_system,
         })
+        proposal = self.ai.generate_structured(
+            instructions=_SYSTEM_PROMPT,
+            prompt=context,
+            response_model=_GeneratedAssessment,
+            max_output_tokens=550,
+        )
+        if proposal is None:
+            raise BadRequest('The AI service could not draft a supported HTTP assessment for this objective.')
+        if not proposal.supported:
+            raise BadRequest('Use an objective that can be checked by a single local HTTP response status.')
+        draft = proposal.model_dump(exclude={'supported'})
         try:
-            result = self.client.beta.chat.completions.parse(
-                model=self.model,
-                messages=[{'role': 'system', 'content': _SYSTEM_PROMPT}, {'role': 'user', 'content': context}],
-                response_format=_GeneratedAssessment,
-                max_completion_tokens=550,
-                store=False,
-            )
-            message = result.choices[0].message
-            if message.refusal or message.parsed is None:
-                raise BadRequest('The AI service could not draft a supported HTTP assessment for this objective.')
-            if not message.parsed.supported:
-                raise BadRequest('Use an objective that can be checked by a single local HTTP response status.')
-            draft = message.parsed.model_dump(exclude={'supported'})
             return AssessmentHttpCheck(id=uuid4().hex, server=target.server, **draft)
-        except openai.RateLimitError as error:
-            if getattr(error, 'code', None) in ('insufficient_quota', 'credit_balance_exhausted'):
-                raise ServiceUnavailable(
-                    'The OpenAI account has reached its usage or credit limit. Ask an Agoge administrator to check billing.'
-                ) from None
-            raise RateLimitExceeded('Assessment generation is temporarily rate limited. Try again in a moment.') from None
-        except openai.APIError:
-            raise ServiceUnavailable('The AI service could not generate an assessment. Try again later.') from None
-        except (ValidationError, AttributeError, IndexError, TypeError):
-            raise ServiceUnavailable(
-                'The AI service returned an invalid assessment. Generate again or enter a check manually.'
-            ) from None
+        except ValidationError:
+            raise ServiceUnavailable('The AI service returned an invalid assessment. Try generating again.') from None

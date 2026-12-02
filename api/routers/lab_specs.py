@@ -19,7 +19,7 @@ from common.models.response import (
 from common.models.agoge import CatalogModel, CatalogEditModel
 from common.utilities.gcp.cloud_logger import Logger, LoggerNames
 
-from core.assessment_llm_settings import AssessmentLlmProjectSettings
+from core.ai_settings import AiProjectSettings
 from core.specifications.lab_specs import LabSpecs
 from core.specifications.lab_spec_edit import LabSpecsEdit
 from dependencies import (
@@ -27,6 +27,7 @@ from dependencies import (
     admin_required,
     get_cloud_env,
 )
+from utilities.llm.ai_client import AiClient
 from utilities.llm.assessment_generator import AssessmentGenerationRequest, AssessmentGenerator
 
 lab_spec_router = APIRouter(prefix="/lab-specs")
@@ -228,8 +229,8 @@ def generate_assessment(
             raise BadRequest('Confirm that generating an assessment uses your project\'s OpenAI API credits.')
         specifications = LabSpecsEdit(env_dict)
         target = specifications.assessment_target(edit_id, current_user, data.server, data.image)
-        configuration = AssessmentLlmProjectSettings(env_dict, specifications.db).runtime()
-        check = AssessmentGenerator(configuration).generate(data.objective, target)
+        configuration = AiProjectSettings(env_dict, specifications.db).runtime()
+        check = AssessmentGenerator(AiClient(configuration)).generate(data.objective, target)
         return AgogeResponse(data=check)
     except (BadRequest, Forbidden, NotFound, Conflict) as error:
         raise _publication_error(error) from None

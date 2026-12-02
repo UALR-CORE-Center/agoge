@@ -8,8 +8,8 @@ from google.api_core.exceptions import NotFound as SecretNotFound, PermissionDen
 
 from common.constants.database import ADMIN_INFO_DOCUMENT, DbCollections
 from common.exceptions import BadRequest, NotReady
-from core.assessment_llm_settings import (
-    ASSESSMENT_LLM_SECRET, DEFAULT_ASSESSMENT_LLM_MODEL, AssessmentLlmProjectSettings,
+from core.ai_settings import (
+    AI_OPENAI_SECRET, DEFAULT_AI_MODEL, AiProjectSettings,
 )
 from core.project import Project
 from dependencies import admin_required, get_cloud_env
@@ -17,9 +17,9 @@ from routers import project as routes
 
 
 PROJECT = 'agoge-test'
-SECRET_NAME = f'projects/{PROJECT}/secrets/{ASSESSMENT_LLM_SECRET}'
+SECRET_NAME = f'projects/{PROJECT}/secrets/{AI_OPENAI_SECRET}'
 ENV = {'project': PROJECT}
-SECRET = 'example-assessment-key'
+SECRET = 'example-openai-key'
 
 
 @pytest.fixture
@@ -34,20 +34,20 @@ def context():
     secrets = project.env.secret_client
     secrets.access_secret_version.side_effect = SecretNotFound('Key is not configured')
     secrets.add_secret_version.return_value.name = f'{SECRET_NAME}/versions/3'
-    settings = AssessmentLlmProjectSettings(ENV, project.db, secrets)
+    settings = AiProjectSettings(ENV, project.db, secrets)
     return SimpleNamespace(project=project, secrets=secrets, settings=settings)
 
 
-def test_admin_can_enable_assessment_ai_without_reading_back_key(context, monkeypatch):
+def test_admin_can_enable_ai_integration_without_reading_back_key(context, monkeypatch):
     app = FastAPI()
     app.include_router(routes.project_router)
     app.dependency_overrides[get_cloud_env] = lambda: ENV
     monkeypatch.setattr(routes, 'Project', lambda *_args, **_kwargs: context.project)
     client = TestClient(app)
     submitted = {
-        'assessment_llm_enabled': True,
-        'assessment_llm_model': 'gpt-4o',
-        'assessment_llm_api_key': SECRET,
+        'ai_enabled': True,
+        'ai_model': 'gpt-4o',
+        'ai_api_key': SECRET,
     }
 
     assert client.patch('/project/', json=submitted).status_code in (401, 403)
@@ -55,9 +55,9 @@ def test_admin_can_enable_assessment_ai_without_reading_back_key(context, monkey
     app.dependency_overrides[admin_required] = lambda: SimpleNamespace(uid='admin')
 
     defaults = client.get('/project/').json()['data']
-    assert defaults['assessment_llm_enabled'] is False
-    assert defaults['assessment_llm_model'] == DEFAULT_ASSESSMENT_LLM_MODEL
-    assert defaults['assessment_llm_api_key_configured'] is False
+    assert defaults['ai_enabled'] is False
+    assert defaults['ai_model'] == DEFAULT_AI_MODEL
+    assert defaults['ai_api_key_configured'] is False
 
     response = client.patch('/project/', json=submitted)
     assert response.status_code == 200
@@ -68,29 +68,28 @@ def test_admin_can_enable_assessment_ai_without_reading_back_key(context, monkey
     )
     stored = context.project.db.update.call_args.kwargs['data']
     assert stored == {
-        'assessment_llm_enabled': True,
-        'assessment_llm_model': 'gpt-4o',
-        'assessment_llm_api_key_version': '3',
+        'ai_enabled': True,
+        'ai_model': 'gpt-4o',
+        'ai_api_key_version': '3',
     }
     context.project.db.get.return_value = {**ENV, **stored}
     response = client.get('/project/')
     assert response.status_code == 200
     assert response.headers['cache-control'] == 'no-store'
     result = response.json()['data']
-    assert result['assessment_llm_enabled'] is True
-    assert result['assessment_llm_model'] == 'gpt-4o'
-    assert result['assessment_llm_api_key_configured'] is True
-    assert 'assessment_llm_api_key' not in result
-    assert 'assessment_llm_api_key_version' not in result
+    assert result['ai_enabled'] is True
+    assert result['ai_model'] == 'gpt-4o'
+    assert result['ai_api_key_configured'] is True
+    assert {'ai_api_key', 'ai_api_key_version', 'assessment_llm_api_key_version'}.isdisjoint(result)
     assert SECRET not in response.text
     assert SECRET not in repr(context.project.logger.mock_calls)
 
 
 @pytest.mark.parametrize('field,value', [
-    ('assessment_llm_enabled', 'true'),
-    ('assessment_llm_model', 'https://wrong.example.test'),
-    ('assessment_llm_api_key', 'key with gaps'),
-    ('assessment_llm_api_key', 42),
+    ('ai_enabled', 'true'),
+    ('ai_model', 'https://wrong.example.test'),
+    ('ai_api_key', 'key with gaps'),
+    ('ai_api_key', 42),
 ])
 def test_invalid_settings_fail_before_saving(context, field, value):
     with pytest.raises(BadRequest):
@@ -101,9 +100,9 @@ def test_invalid_settings_fail_before_saving(context, field, value):
 
 def test_enabling_requires_key_and_blank_patch_preserves_existing(context):
     with pytest.raises(BadRequest, match='Configure an OpenAI API key'):
-        context.settings.prepare_update(ENV, {'assessment_llm_enabled': True})
-    assert context.settings.prepare_update(ENV, {'assessment_llm_api_key': ''}) == {}
-    assert context.settings.prepare_update(ENV, {'assessment_llm_api_key': None}) == {}
+        context.settings.prepare_update(ENV, {'ai_enabled': True})
+    assert context.settings.prepare_update(ENV, {'ai_api_key': ''}) == {}
+    assert context.settings.prepare_update(ENV, {'ai_api_key': None}) == {}
     context.secrets.add_secret_version.assert_not_called()
 
 
@@ -113,8 +112,8 @@ def test_runtime_reads_current_configuration_and_exact_key_version(context):
     context.secrets.access_secret_version.assert_not_called()
 
     context.project.db.get.return_value = {
-        **ENV, 'assessment_llm_enabled': True, 'assessment_llm_model': 'gpt-4o',
-        'assessment_llm_api_key_version': '3',
+        **ENV, 'ai_enabled': True, 'ai_model': 'gpt-4o',
+        'ai_api_key_version': '3',
     }
     context.secrets.access_secret_version.side_effect = None
     context.secrets.access_secret_version.return_value.payload.data = SECRET.encode()
@@ -133,9 +132,55 @@ def test_runtime_reads_current_configuration_and_exact_key_version(context):
     assert context.secrets.access_secret_version.call_count == 2
 
 
+def test_legacy_settings_and_pinned_secret_are_reused(context):
+    legacy = {
+        **ENV, 'assessment_llm_enabled': True, 'assessment_llm_model': 'gpt-4o',
+        'assessment_llm_api_key_version': '7',
+    }
+    context.project.db.get.return_value = legacy
+    context.secrets.access_secret_version.side_effect = None
+    context.secrets.access_secret_version.return_value.payload.data = SECRET.encode()
+
+    assert context.settings.public_settings(legacy) == {
+        'ai_enabled': True, 'ai_model': 'gpt-4o', 'ai_api_key_configured': True,
+    }
+    context.secrets.access_secret_version.assert_not_called()
+    current = context.settings.runtime()
+    assert current.model == 'gpt-4o' and current.api_key == SECRET
+    context.secrets.access_secret_version.assert_called_once_with(
+        name=f'projects/{PROJECT}/secrets/agoge-assessment-openai-api-key/versions/7',
+        retry=None, timeout=5,
+    )
+
+
+def test_generic_admin_updates_take_precedence_over_legacy_settings(context):
+    legacy = {
+        **ENV, 'assessment_llm_enabled': True, 'assessment_llm_model': 'gpt-4o',
+        'assessment_llm_api_key_version': '7',
+    }
+    context.secrets.access_secret_version.side_effect = None
+    context.secrets.access_secret_version.return_value.payload.data = SECRET.encode()
+    updates = context.settings.prepare_update(legacy, {
+        'ai_enabled': False, 'ai_model': 'gpt-4o-mini', 'ai_api_key': SECRET,
+    })
+    current = {**legacy, **updates}
+    context.project.db.get.return_value = current
+    assert context.settings.public_settings(current) == {
+        'ai_enabled': False, 'ai_model': 'gpt-4o-mini', 'ai_api_key_configured': True,
+    }
+    with pytest.raises(NotReady, match='disabled'):
+        context.settings.runtime()
+    context.secrets.access_secret_version.assert_not_called()
+    current['ai_enabled'] = True
+    assert context.settings.runtime().model == 'gpt-4o-mini'
+    context.secrets.access_secret_version.assert_called_once_with(
+        name=f'{SECRET_NAME}/versions/3', retry=None, timeout=5,
+    )
+
+
 @pytest.mark.parametrize('shared', [False, True])
 def test_existing_openai_key_can_be_reused(context, shared):
-    env = {**ENV, 'assessment_llm_enabled': True, 'parent_project': 'agoge-shared'}
+    env = {**ENV, 'ai_enabled': True, 'parent_project': 'agoge-shared'}
     if shared:
         env['shared_api_secrets'] = ['openai_api_key']
     context.project.db.get.return_value = env
@@ -152,6 +197,6 @@ def test_existing_openai_key_can_be_reused(context, shared):
 def test_missing_secret_resource_returns_sanitized_configuration_error(context):
     context.secrets.add_secret_version.side_effect = PermissionDenied(SECRET)
     with pytest.raises(NotReady, match='could not be saved') as error:
-        context.project.update(SimpleNamespace(uid='admin'), {'assessment_llm_api_key': SECRET})
+        context.project.update(SimpleNamespace(uid='admin'), {'ai_api_key': SECRET})
     assert SECRET not in str(error.value)
     context.project.db.update.assert_not_called()
