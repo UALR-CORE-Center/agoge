@@ -13,6 +13,7 @@ from google.cloud.firestore_v1 import FieldFilter
 
 from common.constants.database import DbCollections
 from common.exceptions import BadRequest, Conflict, NotReady
+from core.project_secret import stage_project_secret
 
 
 MQTT_SETTINGS_DOCUMENT = 'digital-twin'
@@ -208,16 +209,10 @@ class MqttProjectSettings:
         return updates
 
     def stage_credentials(self, values):
-        try:
-            version = self.secret_client.add_secret_version(
-                parent=self.secret_path,
-                payload={'data': json.dumps(values).encode()},
-                retry=None,
-                timeout=5,
-            )
-        except GoogleAPIError:
-            raise NotReady('The digital twin credentials could not be saved. Check the project Secret Manager setup.') from None
-        return version.name.rsplit('/', 1)[-1]
+        return stage_project_secret(
+            project=self.project, secret_id=MQTT_SECRET, payload=json.dumps(values).encode(),
+            label='The digital twin credentials', client=self._secret_client,
+        )
 
     def require_no_open_sessions(self, transaction=None):
         active = self.db.db.collection(DbCollections.DIGITAL_TWIN_SESSION.value).where(

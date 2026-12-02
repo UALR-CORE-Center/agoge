@@ -53,12 +53,14 @@ Keep this key stable while sessions are open. Password and key fields show
 whether a value is configured. Leave a field blank while editing to keep its
 current value.
 
-Before the first save of a password or key through the UI, enable Secret
-Manager in the site project and create a secret named `agoge-mqtt-credentials`.
-Grant the site's `agoge-api` Cloud Run runtime service account Secret Accessor
-and Secret Version Adder on that secret. Agoge writes a secret version and
-stores the version reference alongside the project's settings. See [Secret
-Manager access control](https://cloud.google.com/secret-manager/docs/access-control).
+On the first save of a broker management password or session credential key,
+Agoge creates `agoge-mqtt-credentials` in the site project if the API service
+account has permission to create secrets. For a restricted service account,
+have a Google Cloud administrator create the secret and grant the `agoge-api`
+runtime service account Secret Accessor and Secret Version Adder on that
+secret. Agoge saves the credentials in a secret version and stores its
+version reference with the project's settings.
+[Secret Manager access control](https://cloud.google.com/secret-manager/docs/access-control)
 
 UI-configured broker hostnames must match the site's shared DNS suffix or a
 hostname allowed by the deployment. Set `AGOGE_MQTT_ALLOWED_HOSTS` on the API

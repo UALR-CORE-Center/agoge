@@ -3,14 +3,14 @@
 import re
 from dataclasses import dataclass, field
 
-from google.api_core.exceptions import AlreadyExists, GoogleAPIError, NotFound as SecretNotFound, PermissionDenied
+from google.api_core.exceptions import GoogleAPIError, NotFound as SecretNotFound
 from google.auth.exceptions import GoogleAuthError
 from google.cloud import secretmanager
 
 from common.constants.database import ADMIN_INFO_DOCUMENT, DbCollections
 from common.exceptions import BadRequest, NotReady
-from common.utilities.gcp.cloud_logger import Logger, LoggerNames
 from common.utilities.gcp.shared_secrets import shared_api_secret_names
+from core.project_secret import stage_project_secret
 
 
 DEFAULT_AI_MODEL = 'gpt-4o-mini'
@@ -22,7 +22,6 @@ _LEGACY_OPENAI_SECRET = 'agoge-assessment-openai-api-key'
 _MODEL_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}')
 _VERSION = re.compile(r'[1-9][0-9]*')
 _ACCESS_ERRORS = (GoogleAPIError, GoogleAuthError, OSError, ValueError)
-logger = Logger(LoggerNames.API)
 
 
 @dataclass(frozen=True)
@@ -142,39 +141,7 @@ class AiProjectSettings:
         return key or None
 
     def _stage_key(self, key):
-        project = self.env['project']
-        version_args = {'parent': self.secret_path, 'payload': {'data': key.encode()}, 'retry': None, 'timeout': 5}
-        try:
-            try:
-                response = self.secret_client.add_secret_version(**version_args)
-            except SecretNotFound:
-                # First save on a fresh project. A concurrent save may create the same container.
-                try:
-                    self.secret_client.create_secret(
-                        parent=f'projects/{project}', secret_id=AI_OPENAI_SECRET,
-                        secret={'replication': {'automatic': {}}}, retry=None, timeout=5,
-                    )
-                except AlreadyExists:
-                    pass
-                response = self.secret_client.add_secret_version(**version_args)
-
-            version = response.name.rsplit('/', 1)[-1]
-            if not _VERSION.fullmatch(version):
-                raise ValueError('Invalid secret version')
-        except PermissionDenied as error:
-            logger.warning('Secret Manager denied the OpenAI API key save.', project=project)
-            if error.reason == 'SERVICE_DISABLED':
-                raise NotReady(f'The OpenAI API key could not be saved. Enable the Secret Manager API in {project}.') from None
-            raise NotReady(
-                f'The OpenAI API key could not be saved. Create the {AI_OPENAI_SECRET} secret in {project} '
-                'if needed and grant the Agoge API service account Secret Version Adder and Secret Accessor on that secret.'
-            ) from None
-        except SecretNotFound:
-            logger.warning('Could not find the dedicated OpenAI secret after setup.', project=project)
-            raise NotReady(
-                f'The OpenAI API key could not be saved. Verify that {AI_OPENAI_SECRET} exists in {project} and try again.'
-            ) from None
-        except _ACCESS_ERRORS as error:
-            logger.warning('Could not save the OpenAI API key.', project=project, error_type=type(error).__name__)
-            raise NotReady('The OpenAI API key could not be saved. Check the project Secret Manager setup.') from None
-        return version
+        return stage_project_secret(
+            project=self.env['project'], secret_id=AI_OPENAI_SECRET, payload=key.encode(),
+            label='The OpenAI API key', client=self._secret_client,
+        )

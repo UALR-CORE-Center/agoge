@@ -5,7 +5,7 @@ from unittest.mock import Mock
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from google.api_core.exceptions import PermissionDenied
+from google.api_core.exceptions import AlreadyExists, NotFound as SecretNotFound, PermissionDenied
 
 from common.constants.database import ADMIN_INFO_DOCUMENT, DbCollections
 from common.exceptions import BadRequest, Conflict, NotReady
@@ -48,7 +48,8 @@ def context(monkeypatch):
     return SimpleNamespace(project=project, settings=settings, secret=secret, transaction=transaction, query=query)
 
 
-def test_admin_settings_write_only_secrets_and_read_current_values(context, monkeypatch):
+@pytest.mark.parametrize('secret_state', ['existing', 'missing', 'concurrent'])
+def test_admin_settings_write_only_secrets_and_read_current_values(context, monkeypatch, secret_state):
     app = FastAPI()
     app.include_router(routes.project_router)
     app.dependency_overrides[get_cloud_env] = lambda: BASE_ENV
@@ -65,10 +66,27 @@ def test_admin_settings_write_only_secrets_and_read_current_values(context, monk
     assert client.patch('/project/', json=patch).status_code in (401, 403)
     context.secret.add_secret_version.assert_not_called()
     app.dependency_overrides[admin_required] = lambda: SimpleNamespace(uid='admin')
+    if secret_state != 'existing':
+        context.secret.add_secret_version.side_effect = [
+            SecretNotFound('Dedicated secret is missing'), SimpleNamespace(name=SECRET_VERSION),
+        ]
+    if secret_state == 'concurrent':
+        context.secret.create_secret.side_effect = AlreadyExists('Another request created the secret')
 
     saved = client.patch('/project/', json=patch)
     assert saved.status_code == 200
     assert not saved.content
+    if secret_state == 'existing':
+        context.secret.create_secret.assert_not_called()
+        context.secret.add_secret_version.assert_called_once()
+    else:
+        assert [request[0] for request in context.secret.mock_calls] == [
+            'add_secret_version', 'create_secret', 'add_secret_version',
+        ]
+        context.secret.create_secret.assert_called_once_with(
+            parent=f'projects/{PROJECT}', secret_id='agoge-mqtt-credentials',
+            secret={'replication': {'automatic': {}}}, retry=None, timeout=5,
+        )
     write_call = context.transaction.set.call_args
     assert write_call.args[0] == context.settings.document
     stored = write_call.args[1]
@@ -88,6 +106,17 @@ def test_admin_settings_write_only_secrets_and_read_current_values(context, monk
     assert 'secret_version' not in response.text
     assert PASSWORD not in response.text and KEY not in response.text
     assert PASSWORD not in repr(context.project.logger.mock_calls)
+
+
+def test_mqtt_write_permission_failure_is_sanitized(context):
+    context.secret.add_secret_version.side_effect = PermissionDenied(PASSWORD)
+    with pytest.raises(NotReady, match='Secret Version Adder') as error:
+        context.project.update(SimpleNamespace(uid='admin'), {'mqtt_admin_password': PASSWORD})
+
+    assert 'agoge-mqtt-credentials' in str(error.value)
+    assert PASSWORD not in str(error.value)
+    context.secret.create_secret.assert_not_called()
+    context.transaction.set.assert_not_called()
 
 
 def test_existing_environment_credentials_are_not_sent_to_new_location(context, monkeypatch):
