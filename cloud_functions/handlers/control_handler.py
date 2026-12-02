@@ -281,6 +281,8 @@ class ControlHandler:
                 env_dict=self.env_dict
             )
             cm.load(server_name=self.image_name)
+            if cleanup_id := self.event_attributes.get('image_cleanup_id'):
+                return cm.finish_check_in_cleanup(cleanup_id)
             cm.delete_server(state_transition=False)
         elif self.course_object == str(PubSub.CourseObjects.IMAGE.value):
             cm = ComputeManagerFactory.create_manager_object(

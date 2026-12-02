@@ -19,6 +19,7 @@ from common.utilities.gcp.compute.image_compatibility import compatible_boot_ima
 from common.utilities.gcp.compute.image_ownership import image_source, image_source_project, is_shared_image
 from common.utilities.gcp.compute.resources.network_interface_resource import NetworkInterfaceResource
 from common.utilities.gcp.compute.resources.image_resource import ImageResource
+from common.utilities.image_operations import current_image_cleanup
 from common.utilities.nested_build_monitor import is_active_nested_build, is_stale_finalize
 from common.utilities.nested_manifest import render_manifest, render_secrets
 
@@ -40,6 +41,7 @@ FINALIZABLE_PHASES = ('ready', 'finalized')
 MSG_FINALIZE_TIMEOUT = (f'The host did not answer the finalize within {NESTED_FINALIZE_TIMEOUT_SECONDS} seconds. '
                         'Check In again to retry.')
 MSG_CHECK_IN_FAILED = 'The image could not be created after the finalize. Check In again to retry.'
+MSG_CLEAN_UP_FAILED = 'The image is ready, but Agoge could not remove the editing server.'
 
 
 class ImageTemplateManager(BaseComputeManager):
@@ -178,27 +180,104 @@ class ImageTemplateManager(BaseComputeManager):
         deleting the instance and associated DNS records.
         """
         self._require_image_management()
+        cleanup_id = token_hex(16)
+        self._image_check_in_id = cleanup_id
+        self._write_image_operation('check_in', 'stopping', token=cleanup_id)
         try:
             if not self.create_production_image():
                 raise OperationTimeout(f'Could not create image {self.image_name}. The server remains checked out.')
         except Exception:
             # The API refuses Check In while `finalizing`, so a failed image must not leave it there.
             self._reset_finalizing_phase()
+            self._write_image_operation('check_in', 'failed',
+                                        message='The image could not be saved. Try checking in again.')
             raise
+        finally:
+            self._image_check_in_id = None
 
-        if self.debug:
-            self.delete_server()
-        else:
-            self.pubsub_manager.msg(
-                handler=str(PubSub.Handlers.CONTROL.value),
-                image_name=str(self.image_name),
-                course_object=str(PubSub.CourseObjects.TEMPLATE_SERVER.value),
-                action=str(PubSub.Actions.DELETE.value),
-                shared_edit_authorized=str(self.shared_edit_authorized).lower(),
-            )
+        tracked_cleanup = self._write_image_operation('check_in', 'cleaning_up', token=cleanup_id)
+        try:
+            if self.debug:
+                if not self.delete_server():
+                    raise OperationTimeout(MSG_CLEAN_UP_FAILED)
 
-        # Publish the new source only after image creation and verification.
-        self._update_record_status(ImageStatus.CHECKED_IN, image_created=True)
+            # The image is verified. Apply the new image metadata before a
+            # cleanup worker can report that the editing VM has been removed.
+            self._update_record_status(ImageStatus.CHECKED_IN, image_created=True)
+            if not self.debug:
+                self.pubsub_manager.msg(
+                    handler=str(PubSub.Handlers.CONTROL.value),
+                    image_name=str(self.image_name),
+                    course_object=str(PubSub.CourseObjects.TEMPLATE_SERVER.value),
+                    action=str(PubSub.Actions.DELETE.value),
+                    **({'image_cleanup_id': cleanup_id} if tracked_cleanup else {}),
+                    shared_edit_authorized=str(self.shared_edit_authorized).lower(),
+                ).result(timeout=30)
+        except Exception:
+            self._reset_finalizing_phase()
+            failure = self._image_operation('check_in', 'failed', message=MSG_CLEAN_UP_FAILED)
+            if tracked_cleanup and not self.debug:
+                if not self._update_check_in_cleanup(cleanup_id, failure, only_unclaimed=True):
+                    self.logger.warning('Check-in cleanup status was already updated.', image=self.server_name)
+            else:
+                self._write_image_operation('check_in', 'failed', message=MSG_CLEAN_UP_FAILED)
+            raise
+        if self.debug or not tracked_cleanup:
+            self._write_image_operation()
+
+    def finish_check_in_cleanup(self, cleanup_id: str) -> None:
+        """Remove only the working VM associated with this check-in operation."""
+        self._require_image_management()
+        if not self._update_check_in_cleanup(cleanup_id, claim=True):
+            return
+        try:
+            if not self.delete_server(state_transition=False):
+                raise OperationTimeout(MSG_CLEAN_UP_FAILED)
+        except Exception:
+            failure = self._image_operation('check_in', 'failed', message=MSG_CLEAN_UP_FAILED)
+            self._update_check_in_cleanup(cleanup_id, failure)
+            raise
+        self._update_check_in_cleanup(cleanup_id)
+
+    def _update_check_in_cleanup(self, cleanup_id, operation=None, *, claim=False, only_unclaimed=False) -> bool:
+        ref = self.db.db.collection(self.collection.value).document(self.server_name)
+
+        def update(transaction):
+            record = ref.get(transaction=transaction).to_dict() or {}
+            current = record.get('image_operation') or {}
+            if current.get('phase') != 'cleaning_up' or current.get('token') != cleanup_id:
+                return False
+            if claim and not current_image_cleanup(current):
+                return False
+            if (claim or only_unclaimed) and current.get('claimed'):
+                return False
+            if claim:
+                operation_claim = {**current, 'claimed': True, 'updated_at': datetime.now(timezone.utc).isoformat()}
+                transaction.update(ref, {'image_operation': operation_claim})
+            else:
+                transaction.update(ref, {'image_operation': operation})
+            return True
+
+        return self.db.transaction(update)
+
+    @staticmethod
+    def _image_operation(action, phase, *, message=None, token=None) -> dict:
+        return {'action': action, 'phase': phase, 'updated_at': datetime.now(timezone.utc).isoformat(),
+                'message': message, 'token': token, 'claimed': False}
+
+    def _write_image_operation(self, action=None, phase=None, *, message=None, token=None) -> bool:
+        operation = self._image_operation(action, phase, message=message, token=token) if action else None
+        try:
+            self.db.update(collection_name=self.collection, doc_id=self.server_name, data={'image_operation': operation})
+        except Exception as error:
+            self.logger.warning('Could not save image operation status.', image=self.server_name,
+                                error_type=type(error).__name__)
+            return False
+        return True
+
+    def _check_in_stage(self, phase: str) -> None:
+        if token := getattr(self, '_image_check_in_id', None):
+            self._write_image_operation('check_in', phase, token=token)
 
     def finalize_nested(self) -> bool:
         """Have the nested host's finalize watcher snapshot its guests, then publish CHECK_IN.
@@ -309,8 +388,10 @@ class ImageTemplateManager(BaseComputeManager):
         """
         self._require_image_management()
         nested_phase = self._prepare_nested_check_out(product_keys)
+        self._write_image_operation('check_out', 'provisioning')
         try:
             self.build()
+            self._update_record_status(ImageStatus.CHECKED_OUT, nested_phase=nested_phase)
         except Exception as error:
             # The record never reaches CHECKED_OUT, so the build monitor would never time it out either.
             if nested_phase == 'provisioning':
@@ -321,9 +402,11 @@ class ImageTemplateManager(BaseComputeManager):
                     # The build error is the one to surface; a failed record write must not replace it.
                     self.logger.error(f'{self.class_name}:{self.server_name} - Could not record the failed build: '
                                       f'{record_error}')
+            self._write_image_operation('check_out', 'failed',
+                                        message='Agoge could not prepare the editing server. Try checking out again.')
             raise
 
-        self._update_record_status(ImageStatus.CHECKED_OUT, nested_phase=nested_phase)
+        self._write_image_operation()
 
     def start_server(self) -> None:
         self._require_image_management()
@@ -411,6 +494,7 @@ class ImageTemplateManager(BaseComputeManager):
             # latest is supplied, send request to generate a new snapshot from current template server state
             self.logger.info(f"{self.class_name}:{self.server_name} - Stopping the server before snapshotting.")
             self.stop_server()
+            self._check_in_stage('snapshotting')
             self.logger.info(
                 f"{self.class_name}:{self.server_name} - Server has stopped. Now beginning to take a snapshot "
                 f"before imaging."
@@ -433,13 +517,16 @@ class ImageTemplateManager(BaseComputeManager):
             raise OperationTimeout(f'Snapshot {snapshot_name} is not ready. The existing image was retained.')
 
         # Wait for previous image to delete first to avoid any insert conflicts
+        self._check_in_stage('replacing_image')
         if not self.delete_image():
             raise OperationTimeout(f'Could not delete the existing image {self.image_name}. Retry check-in.')
 
         # It is now safe to send image insert request
+        self._check_in_stage('imaging')
         self.logger.info(f"{self.class_name}:{self.server_name} - Beginning to image the server.")
         if not self._create_image_from_snapshot(snapshot_source.self_link):
             raise OperationTimeout(f'Could not create image {self.image_name}. The server remains checked out.')
+        self._check_in_stage('verifying')
         image_project, image_name = self._production_image_target()
         created_image = self._production_image_api(image_project).get(
             image_name, project=image_project, fallback_to_shared=False,
@@ -460,10 +547,15 @@ class ImageTemplateManager(BaseComputeManager):
         """
         self._require_image_management()
         self.logger.info(f'canceling image template {self.image_name} changes')
-        if not self.delete_server(state_transition=False):
-            raise OperationTimeout(f'Could not delete server {self.server_name}. Retry canceling the changes.')
-
-        self._update_record_status(ImageStatus.CHECKED_IN)
+        self._write_image_operation('discard', 'cleaning_up')
+        try:
+            if not self.delete_server(state_transition=False):
+                raise OperationTimeout(f'Could not delete server {self.server_name}. Retry canceling the changes.')
+            self._update_record_status(ImageStatus.CHECKED_IN)
+        except Exception:
+            self._write_image_operation('discard', 'failed', message='Agoge could not discard your changes. Try again.')
+            raise
+        self._write_image_operation()
 
     def delete(self) -> None:
         """
@@ -471,19 +563,18 @@ class ImageTemplateManager(BaseComputeManager):
         """
         self._require_image_management()
         self.logger.info(f'starting deletion process for image template {self.image_name}')
-
-        # Delete the template server
-        self.delete_server()
-
-        # Delete all template snapshots
-        self.snapshot_manager.delete_snapshots()
-
-        # Everything is deleted. It is safe to delete the template image
-        self.delete_image()
-
-        # Clean up DB records
-        self.db.delete(collection_name=self.collection, doc_id=self.server_name)
-        self.db.delete(collection_name=DbCollections.SNAPSHOTS, doc_id=self.server_name)
+        self._write_image_operation('delete', 'deleting')
+        try:
+            if not self.delete_server():
+                raise OperationTimeout(f'Could not remove editing server {self.server_name}.')
+            self.snapshot_manager.delete_snapshots()
+            if not self.delete_image():
+                raise OperationTimeout(f'Could not delete image {self.image_name}.')
+            self.db.delete(collection_name=DbCollections.SNAPSHOTS, doc_id=self.server_name)
+            self.db.delete(collection_name=self.collection, doc_id=self.server_name)
+        except Exception:
+            self._write_image_operation('delete', 'failed', message='Agoge could not finish deleting this image. Try again.')
+            raise
 
     def delete_server(self, state_transition: bool = True) -> bool:
         """Delete image server and server DNS records"""
@@ -682,7 +773,8 @@ class ImageTemplateManager(BaseComputeManager):
             **(record.get('nested_build') or {}), 'phase': 'failed', 'message': message[:200], 'updated_at': now,
         }
         if ModelValidator(AgogeImageModel, log_location=self.log_name).load(record):
-            self.db.update(collection_name=self.collection, doc_id=self.server_name, data=record)
+            self.db.update(collection_name=self.collection, doc_id=self.server_name,
+                           data={key: value for key, value in record.items() if key != 'image_operation'})
 
     def _add_disks(self):
         try:
@@ -847,6 +939,8 @@ class ImageTemplateManager(BaseComputeManager):
             nested_phase (str): The `nested_build.phase` a nested host's check-out reached.
         """
         db_image = self.db.get(collection_name=self.collection, doc_id=self.server_name)
+        # Operation progress is updated independently by the cleanup delivery.
+        db_image.pop('image_operation', None)
 
         if status == ImageStatus.CHECKED_OUT:
             # Legacy templates may store their only source URL in `image`.

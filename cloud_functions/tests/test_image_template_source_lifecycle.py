@@ -109,6 +109,13 @@ def template():
     return manager, record
 
 
+def _assert_operation_failed(record, original, action):
+    assert {key: value for key, value in record.items() if key != 'image_operation'} == original
+    assert record['image_operation']['action'] == action
+    assert record['image_operation']['phase'] == 'failed'
+    assert record['image_operation']['message']
+
+
 @pytest.mark.parametrize('checkouts', [1, 2], ids=['first-checkout', 'repeated-checkout'])
 def test_checkout_preserves_public_source_until_first_check_in(template, checkouts):
     manager, record = template
@@ -148,6 +155,12 @@ def test_check_in_switches_to_the_created_custom_image(template):
     assert record['state'] == ServerStates.START.value
     assert record['in_use_by'] is None
     assert record['dns_record'] is None
+    assert record['image_operation'] is None
+    assert [
+        patch['image_operation']['phase']
+        for call in manager.db.update.call_args_list
+        if (patch := call.kwargs['data']).get('image_operation')
+    ] == ['stopping', 'snapshotting', 'replacing_image', 'imaging', 'verifying', 'cleaning_up']
 
     manager.compute_image.get.assert_called_once_with(
         manager.image_name, project=manager.env.project, fallback_to_shared=False,
@@ -191,7 +204,7 @@ def test_cancel_keeps_reservation_and_dns_when_server_deletion_fails(template):
     with pytest.raises(OperationTimeout, match='Retry canceling'):
         manager.cancel()
 
-    assert record == original
+    _assert_operation_failed(record, original, 'discard')
     manager.compute_instance.delete.assert_called_once_with(manager.server_name, wait=True)
     manager.dns_manager.delete_dns.assert_not_called()
     manager.state_manager.state_transition.assert_not_called()
@@ -267,7 +280,7 @@ def test_failed_check_in_keeps_server_reserved_and_source_unchanged(template, fa
     with pytest.raises((OperationTimeout, NotFound)):
         manager.check_in()
 
-    assert record == original
+    _assert_operation_failed(record, original, 'check_in')
     manager.compute_instance.delete.assert_not_called()
     manager.pubsub_manager.msg.assert_not_called()
     if failure == 'delete':
@@ -367,6 +380,51 @@ def test_shared_check_in_propagates_authorization_to_server_cleanup(template):
 
     assert manager.pubsub_manager.msg.call_args.kwargs['shared_edit_authorized'] == 'true'
     assert record['self_link'] == SHARED_SOURCE
+    assert record['status'] == ImageStatus.CHECKED_IN.value
+    assert record['image_operation']['phase'] == 'cleaning_up'
+    assert manager.pubsub_manager.msg.call_args.kwargs['image_cleanup_id'] == record['image_operation']['token']
+
+
+def test_check_in_cleanup_ignores_stale_and_duplicate_deliveries(template):
+    manager, record = template
+    manager.debug = False
+    reference = manager.db.db.collection.return_value.document.return_value
+    reference.get.return_value.to_dict.side_effect = lambda: deepcopy(record)
+    transaction = Mock()
+    transaction.update.side_effect = lambda _ref, data: record.update(data)
+    manager.db.transaction.side_effect = lambda callback: callback(transaction)
+    manager.check_in()
+    cleanup_id = record['image_operation']['token']
+
+    manager.finish_check_in_cleanup('stale-cleanup')
+    manager.compute_instance.delete.assert_not_called()
+
+    def delete(*args, **kwargs):
+        assert record['image_operation']['claimed'] is True
+        manager.finish_check_in_cleanup(cleanup_id)
+        return True
+
+    manager.compute_instance.delete.side_effect = delete
+    manager.finish_check_in_cleanup(cleanup_id)
+    manager.finish_check_in_cleanup(cleanup_id)
+
+    manager.compute_instance.delete.assert_called_once()
+    assert record['status'] == ImageStatus.CHECKED_IN.value
+    assert record['image_operation'] is None
+
+
+def test_delete_failure_keeps_image_record_and_reports_failure(template):
+    manager, record = template
+    manager.snapshot_manager.delete_snapshots.side_effect = OperationTimeout('internal cloud details')
+
+    with pytest.raises(OperationTimeout):
+        manager.delete()
+
+    manager.db.delete.assert_not_called()
+    manager.compute_image.delete.assert_not_called()
+    assert record['image_operation']['action'] == 'delete'
+    assert record['image_operation']['phase'] == 'failed'
+    assert 'internal cloud details' not in record['image_operation']['message']
 
 
 def test_shared_snapshot_create_accepts_internal_authorization(template):
@@ -423,7 +481,7 @@ def test_shared_image_verification_failure_keeps_reservation_and_original_source
     with pytest.raises(OperationTimeout, match='not ready in project agoge-shared-resources'):
         manager.check_in()
 
-    assert record == original
+    _assert_operation_failed(record, original, 'check_in')
     manager.compute_instance.delete.assert_not_called()
     manager.pubsub_manager.msg.assert_not_called()
 
@@ -465,7 +523,7 @@ def test_shared_check_in_requires_ready_snapshot_before_deleting_image(template,
     manager._shared_image_api.create.assert_not_called()
     manager.compute_image.delete.assert_not_called()
     manager.compute_instance.delete.assert_not_called()
-    assert record == original
+    _assert_operation_failed(record, original, 'check_in')
 
 
 def test_shared_snapshot_timeout_cannot_delete_production_image(template):
@@ -498,7 +556,7 @@ def test_shared_snapshot_timeout_cannot_delete_production_image(template):
     manager._shared_image_api.create.assert_not_called()
     manager.compute_image.delete.assert_not_called()
     manager.compute_instance.delete.assert_not_called()
-    assert record == original
+    _assert_operation_failed(record, original, 'check_in')
 
 
 def _image_api_with_mock_client(project):

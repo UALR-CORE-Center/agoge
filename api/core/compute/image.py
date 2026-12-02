@@ -23,6 +23,7 @@ from common.constants.database import (
 )
 from common.constants.pub_sub import PubSub
 from common.constants.states import ImageStatus, ServerStates
+from common.utilities.image_operations import current_image_cleanup
 from common.constants.google import ImageSource
 from common.constants.enumerators import ImageScopes, SnapshotTypes
 from common.utilities.gcp.compute.compute_image import ComputeImageAPI
@@ -233,6 +234,7 @@ class ComputeImage:
             'status': ImageStatus.CHECKED_IN.value,
             'state': ServerStates.START.value,
             'state_timestamp': None,
+            'image_operation': None,
             'in_use_by': None,
             'dns_record': None,
             'image_exists': True,
@@ -336,6 +338,9 @@ class ComputeImage:
                     require_confirmation=action in [str(PubSub.Actions.CHECK_OUT.value),
                                                    str(PubSub.Actions.CHECK_IN.value)],
                 )
+                if (action == str(PubSub.Actions.CHECK_OUT.value)
+                        and current_image_cleanup(image.get('image_operation') or {})):
+                    raise Conflict(f'Agoge is still removing the editing server for {name}. Try again after cleanup.')
                 msg_args[self.pubsub_keys.IMAGE_NAME] = name
                 msg_args['shared_edit_authorized'] = 'true' if shared else 'false'
                 msg_args[self.pubsub_keys.ACTION] = self._check_in_action(image, name) \

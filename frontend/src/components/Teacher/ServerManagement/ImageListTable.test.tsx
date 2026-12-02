@@ -1,81 +1,169 @@
 // @vitest-environment jsdom
-import "@testing-library/jest-dom/vitest";
-import {cleanup, fireEvent, render, screen, waitFor} from "@testing-library/react";
-import React from "react";
-import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
-import {imageService} from "../../../services/Server/image.service";
-import {ServerStates} from "../../../types/AgogeStates";
-import {PubSub} from "../../../types/PubSub";
-import ImageListTable from "./ImageListTable";
+import '@testing-library/jest-dom/vitest';
+import {cleanup, fireEvent, render, screen, waitFor, within} from '@testing-library/react';
+import React from 'react';
+import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {imageService} from '../../../services/Server/image.service';
+import {nestedService} from '../../../services/Server/nested.service';
+import {ImageStates, ServerStates} from '../../../types/AgogeStates';
+import {PubSub} from '../../../types/PubSub';
+import ImageListTable from './ImageListTable';
 
-vi.mock("react-router-dom", () => ({useNavigate: () => vi.fn()}));
-vi.mock("mui-modal-provider", () => ({useModal: () => ({showModal: vi.fn()})}));
-vi.mock("../../../context/AuthContext", () => ({
+vi.mock('react-router-dom', () => ({useNavigate: () => vi.fn()}));
+vi.mock('mui-modal-provider', () => ({useModal: () => ({showModal: vi.fn()})}));
+vi.mock('../../../context/AuthContext', () => ({
     useAuthContext: () => ({agogeUser: {user: {permissions: {admin: true}}}}),
 }));
-vi.mock("../../../hooks/usePolling", () => ({
+vi.mock('../../../hooks/usePolling', () => ({
     // Run the callback once, like the first poll tick.
-    usePolling: (callback: () => void, options: { enabled: boolean }) => {
+    usePolling: (callback: () => void, {enabled = true} = {}) => {
         const ref = React.useRef(callback);
         ref.current = callback;
         React.useEffect(() => {
-            if (options.enabled) ref.current();
-        }, [options.enabled]);
+            if (enabled) ref.current();
+        }, [enabled]);
     },
 }));
-vi.mock("../../../services/Server/image.service", () => ({
-    imageService: {list: vi.fn(), post_action: vi.fn(), delete_image: vi.fn()},
+vi.mock('../../../services/Server/image.service', () => ({
+    imageService: {list: vi.fn(), post_action: vi.fn(), delete_image: vi.fn(), copy: vi.fn()},
 }));
-vi.mock("../../../services/Server/nested.service", () => ({
+vi.mock('../../../services/Server/nested.service', () => ({
     nestedService: {get_build_status: vi.fn()},
 }));
-// The real grid virtualizes columns and rows, which jsdom cannot lay out; render only the actions cell.
-vi.mock("../../Common/DataGrid/StyledDataGrid", () => ({
-    default: ({data, columns}: { data: any[], columns: any[] }) => {
-        const actions = columns.find(column => column.field === "imageActions");
-        return <div>{data.map(row => <div key={row.name}>{actions.renderCell({row})}</div>)}</div>;
-    },
+// Render cells directly because jsdom has no layout for the grid's virtualization.
+vi.mock('../../Common/DataGrid/StyledDataGrid', () => ({
+    default: ({data, columns}: {data: any[]; columns: any[]}) => (
+        <div>{data.map(row => <section aria-label={row.name} key={row.name}>
+            {columns.map(column => <div key={column.field}>{column.renderCell({row})}</div>)}
+        </section>)}</div>
+    ),
 }));
-vi.mock("../../Buttons/ConnectButton/ServerConnectButton", () => ({ServerConnectButton: () => null}));
-vi.mock("../../Buttons/ControlButtons/SnapshotButton", () => ({SnapshotButton: () => null}));
-vi.mock("../../Buttons/ControlButtons/StartButton", () => ({StartButton: () => null}));
-vi.mock("../../Buttons/ControlButtons/StopButton", () => ({StopButton: () => null}));
-vi.mock("./Buttons/EditImageButton", () => ({EditImageButton: () => null}));
-vi.mock("./ImageDetailsDialog/ImageDetailsDialog", () => ({ImageDetailsDialog: () => null}));
-vi.mock("./SharedImageCopyDialog", () => ({SharedImageCopyDialog: () => null}));
-vi.mock("./SharedImageWarningDialog", () => ({SharedImageWarningDialog: () => null}));
+vi.mock('../../Buttons/ConnectButton/ServerConnectButton', () => ({ServerConnectButton: () => <button>Connect</button>}));
+vi.mock('../../Common/Dialogs/SnapshotDialog/SnapshotDialog', () => ({default: () => null}));
+vi.mock('./ImageDetailsDialog/ImageDetailsDialog', () => ({ImageDetailsDialog: () => null}));
+vi.mock('./SharedImageWarningDialog', () => ({SharedImageWarningDialog: () => null}));
 
-const checkedOutImage = (imageExists: boolean) => ({
-    name: "kali-template",
-    state: ServerStates.STOPPED,
+const image = (patch: object = {}) => ({
+    name: 'kali-template',
+    state: ServerStates.START,
+    status: ImageStates.CHECKED_IN,
     is_shared: false,
     can_edit_shared: false,
-    image_exists: imageExists,
+    image_exists: true,
+    ...patch,
 });
 
-describe("ImageListTable cancel changes", () => {
+const runningImage = image({
+    state: ServerStates.RUNNING,
+    status: ImageStates.CHECKED_OUT,
+    dns_record: 'working-server.example.com',
+    human_interaction: [{protocol: 'ssh'}],
+});
+
+describe('Server image workflow', () => {
     beforeEach(() => {
         vi.resetAllMocks();
         vi.mocked(imageService.post_action).mockResolvedValue(undefined as never);
     });
     afterEach(cleanup);
 
-    it.each([false, true])(
-        "cancels a checked-out local image with CANCEL and never deletes it when image_exists is %s",
-        async (imageExists) => {
-            vi.mocked(imageService.list).mockResolvedValue([checkedOutImage(imageExists)] as never);
-            render(<ImageListTable />);
+    it('tracks a checkout until the image list says the working server is ready', async () => {
+        let acceptCheckout!: () => void;
+        const checkout = new Promise<void>(resolve => {acceptCheckout = resolve;});
+        vi.mocked(imageService.post_action).mockReturnValue(checkout as never);
+        vi.mocked(imageService.list).mockResolvedValueOnce([image()] as never).mockResolvedValue([runningImage] as never);
+        render(<ImageListTable />);
 
-            fireEvent.click(await screen.findByRole("button", {name: "cancel template server changes button"}));
-            fireEvent.click(await screen.findByRole("button", {name: "Confirm"}));
+        fireEvent.click(await screen.findByRole('button', {name: 'Check out'}));
+        expect(screen.getByRole('progressbar', {name: 'Checkout requested for kali-template'})).toBeInTheDocument();
+        expect(screen.queryByRole('button', {name: 'Connect'})).not.toBeInTheDocument();
+        expect(imageService.post_action).toHaveBeenCalledWith(
+            [expect.objectContaining({name: 'kali-template'})], String(PubSub.Actions.CHECK_OUT), false,
+        );
 
-            await waitFor(() => expect(imageService.post_action).toHaveBeenCalledTimes(1));
-            expect(imageService.post_action).toHaveBeenCalledWith(
-                [expect.objectContaining({name: "kali-template", image_exists: imageExists})],
-                String(PubSub.Actions.CANCEL),
-                false,
-            );
-            expect(imageService.delete_image).not.toHaveBeenCalled();
-        },
-    );
+        acceptCheckout();
+        expect(await screen.findByRole('button', {name: 'Connect'})).toBeEnabled();
+        expect(screen.getByRole('button', {name: 'Check in'})).toBeEnabled();
+        expect(screen.getByText('Ready to connect')).toBeInTheDocument();
+    });
+
+    it('shows the check-in stage after the request is accepted', async () => {
+        vi.mocked(imageService.list).mockResolvedValueOnce([runningImage] as never).mockResolvedValue([image({
+            status: ImageStates.CHECKED_OUT,
+            state: ServerStates.STOPPED,
+            image_operation: {action: 'check_in', phase: 'snapshotting', updated_at: '2026-12-02T15:00:00Z'},
+        })] as never);
+        render(<ImageListTable />);
+        fireEvent.click(await screen.findByRole('button', {name: 'Check in'}));
+        fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', {name: 'Check in'}));
+
+        expect(await screen.findByRole('progressbar', {name: 'Taking a disk snapshot for kali-template'})).toBeInTheDocument();
+        expect(screen.queryByRole('button', {name: 'Connect'})).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', {name: 'Start server'})).not.toBeInTheDocument();
+    });
+
+    it('copies a shared image and checks out only the local copy', async () => {
+        const shared = image({is_shared: true, can_edit_shared: true});
+        const local = image({name: 'kali-template-local'});
+        vi.mocked(imageService.list).mockResolvedValueOnce([shared] as never).mockResolvedValue([shared, local] as never);
+        vi.mocked(imageService.copy).mockResolvedValue(local as never);
+        render(<ImageListTable />);
+
+        expect(await screen.findByText('Shared across sites')).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', {name: 'Copy and check out'}));
+        const copyDialog = screen.getByRole('dialog');
+        expect(within(copyDialog).queryByRole('button', {name: 'Check out shared image'})).not.toBeInTheDocument();
+        fireEvent.click(within(copyDialog).getByRole('button', {name: 'Copy for this site and check out'}));
+
+        await waitFor(() => expect(imageService.post_action).toHaveBeenCalledTimes(1));
+        expect(imageService.copy).toHaveBeenCalledWith('kali-template', 'kali-template-local');
+        expect(imageService.post_action).toHaveBeenCalledWith(
+            [expect.objectContaining({name: 'kali-template-local', is_shared: false})], String(PubSub.Actions.CHECK_OUT), false,
+        );
+    });
+
+    it('lets instructors connect to a running nested host while guests are building', async () => {
+        const nestedBuild = {phase: 'building', message: 'A guest requires manual installation.'};
+        vi.mocked(nestedService.get_build_status).mockResolvedValue(nestedBuild as never);
+        vi.mocked(imageService.list).mockResolvedValue([{...runningImage, nested: {}, nested_build: nestedBuild}] as never);
+        render(<ImageListTable />);
+        expect(await screen.findByRole('button', {name: 'Connect'})).toBeEnabled();
+        expect(screen.getByRole('button', {name: 'Check in'})).toBeDisabled();
+        expect(screen.getByText('Building guests')).toBeInTheDocument();
+    });
+
+    it.each(['check_in', 'discard'])('retries cleanup after a checked-in image reports a failed %s', async (action) => {
+        vi.mocked(imageService.list).mockResolvedValue([image({
+            image_operation: {action, phase: 'failed', updated_at: '2026-12-02T15:00:00Z'},
+        })] as never);
+        render(<ImageListTable />);
+
+        expect(await screen.findByRole('button', {name: 'Retry cleanup'})).toBeInTheDocument();
+        expect(screen.queryByRole('button', {name: 'Check out'})).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', {name: 'Retry cleanup'}));
+
+        await waitFor(() => expect(imageService.post_action).toHaveBeenCalledWith(
+            [expect.objectContaining({name: 'kali-template'})], String(PubSub.Actions.CANCEL), false,
+        ));
+        expect(imageService.delete_image).not.toHaveBeenCalled();
+    });
+
+    it.each([false, true])('discards changes without deleting an image when image_exists is %s', async (imageExists) => {
+        vi.mocked(imageService.list).mockResolvedValue([image({
+            state: ServerStates.STOPPED,
+            status: ImageStates.CHECKED_OUT,
+            image_exists: imageExists,
+        })] as never);
+        render(<ImageListTable />);
+
+        fireEvent.click(await screen.findByRole('button', {name: 'More actions for kali-template'}));
+        fireEvent.click(await screen.findByRole('menuitem', {name: 'Discard changes'}));
+        fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', {name: 'Discard changes'}));
+
+        await waitFor(() => expect(imageService.post_action).toHaveBeenCalledTimes(1));
+        expect(imageService.post_action).toHaveBeenCalledWith(
+            [expect.objectContaining({name: 'kali-template', image_exists: imageExists})], String(PubSub.Actions.CANCEL), false,
+        );
+        expect(imageService.delete_image).not.toHaveBeenCalled();
+    });
 });

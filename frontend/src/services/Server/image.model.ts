@@ -13,6 +13,13 @@ export interface ImageDisk {
     initializeParams: InitializeParams;
 }
 
+export interface ImageOperation {
+    action: 'check_out' | 'check_in' | 'discard' | 'delete';
+    phase: 'provisioning' | 'stopping' | 'snapshotting' | 'replacing_image' | 'imaging' | 'verifying' | 'cleaning_up' | 'deleting' | 'failed';
+    updated_at: string;
+    message?: string | null;
+}
+
 export interface AgogeImage {
     id: string;
     add_disk: string;
@@ -37,6 +44,7 @@ export interface AgogeImage {
     is_shared?: boolean;
     can_edit_shared?: boolean;
     source_project?: string | null;
+    image_operation?: ImageOperation | null;
     // Present only on nested lab host images.
     nested?: NestedHostSpec | null;
     nested_build?: NestedBuildStatus | null;

@@ -372,31 +372,23 @@ Reusable server images provide the operating system, applications, data, and con
 
 ### Images shared across sites
 
-The **Used by** column labels images **Shared across sites** or **This site only**. Shared images supply multiple Agoge sites and applications; only administrators can edit them directly.
+The **Scope** column shows **Shared across sites** or **This site only**. To update the software or files in a shared image, choose **Copy and check out** and name the copy. Agoge copies the saved image into the site before creating the working server. Use the new image name in labs that should pick up your changes. Other sites continue to use the shared image.
 
-- **Customize for this site:** Choose **Copy and edit**, enter a new image name, and select **Copy for this site and edit**. Agoge finishes copying the saved image before opening the new copy's settings. Select that new image name in your lab templates. To change software or files inside the copy, return to Manage Servers and follow the checkout steps below.
-- **Administrator shared edit:** Open the shared image's editing options and choose **Edit shared image**, or use its checkout action and choose **Check out shared image**. Read the warning and acknowledge that your changes can affect multiple sites. The editor displays a warning throughout editing; saving settings or checking in the shared server requires confirmation again.
-
-Checking in a shared server updates the source image used by other sites. Existing running lab servers are not rebuilt automatically; labs may receive the new image when their servers are built or rebuilt. Template settings (description, machine type, and connection details) are stored separately for each site. If server changes are intended only for your site, create a copy.
+To change only the description, machine type, or connection settings, open **More → Copy and edit settings** on the shared image.
 
 ### Modify an existing image
 
 1. Open **Teachers → Manage Servers**.
-2. For a checked-in image, choose **Check Out Template Server**. Wait for the modifiable server to be prepared.
-3. Click **Start Template Server** and wait for the state to become **Running**.
-4. Click **Connect** and use the configured connection method.
-5. Make and verify the required changes inside the server.
-6. Stop the server when it is idle.
-7. Choose **Check In Template Server** to create or update the reusable image. Check-in may take several minutes.
-8. Build a pilot Lab using the updated image.
+2. Choose **Check out** to create a working server from the saved image. If a checked-out server is stopped, choose **Start server**.
+3. Wait for **Ready to connect**, then choose **Connect**. Make and verify your changes on the working server.
+4. Choose **Check in** when you're ready to save the reusable image. The status bar follows the server stop, snapshot, image creation, verification, and working-server cleanup. These steps can take several minutes.
+5. When the row returns to **Checked in**, build a pilot lab using the updated image.
 
-Use **Cancel Template Server Changes** to discard a checkout. Do not cancel or check in until you have saved any files you intend to retain.
-
-The image's edit action manages metadata and **Human Interaction** settings, including protocol and credentials. If you edit an image while it is checked out, those changes are not reflected in the reusable image until check-in completes.
+The **More** menu includes **Edit settings**, **Manage snapshots**, and **Stop server** where available. Choose **Discard changes** to delete the working server and keep the previous saved image, if one exists.
 
 ### Create a new image
 
-Click **Create Image**, select an existing project or global base image, and provide the server name, disk size, description, labels, authorization settings, and display support as required. After creation completes, use the normal checkout, start, connect, verify, and check-in workflow.
+Choose **Create image**, select an existing project or global base image, and provide the server name, disk size, description, labels, authorization settings, and display support as required. Use the status and actions on the new row to connect, verify your changes, and check in the image.
 
 Checked-out or running template servers incur cloud cost. Stop them when not in use and check them in promptly after validation.
 

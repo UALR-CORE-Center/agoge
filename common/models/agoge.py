@@ -940,6 +940,14 @@ class NestedImageCreateRequest(BaseModel):
         return self
 
 
+class ImageOperationModel(BaseModel):
+    action: Literal['check_out', 'check_in', 'discard', 'delete']
+    phase: Literal['provisioning', 'stopping', 'snapshotting', 'replacing_image', 'imaging',
+                   'verifying', 'cleaning_up', 'deleting', 'failed']
+    updated_at: str
+    message: Optional[str] = None
+
+
 class AgogeImageModel(BaseModel):
     """
     Agoge generated compute images ready to be used by CatalogModel instances
@@ -965,6 +973,7 @@ class AgogeImageModel(BaseModel):
         description="State of image server"
     )
     state_timestamp: Optional[str] = Field(default=None, description="Timestamp of image state")
+    image_operation: Optional[ImageOperationModel] = None
     base_family: Optional[str] = None
     image_exists: Optional[bool] = False
     architecture: Optional[str] = None
@@ -979,7 +988,7 @@ class AgogeImageModel(BaseModel):
 
     def firestore_dump(self) -> dict:
         """model_dump() for writing the whole record: Firestore rejects nested.exposures' arrays of arrays."""
-        record = self.model_dump()
+        record = self.model_dump(exclude={'image_operation'})
         if record.get('nested'):
             record['nested']['exposures'] = [{'guest': guest, 'nic': nic}
                                              for guest, nic in record['nested']['exposures']]

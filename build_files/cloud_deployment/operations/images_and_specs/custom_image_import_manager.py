@@ -105,7 +105,7 @@ class CustomImageImportManager:
             operation = self.db.operation(
                 collection_name=DbCollections.IMAGE,
                 doc_id=image.name,
-                data=image.model_dump(),
+                data=image.firestore_dump(),
                 operation_type=DbOperationTypes.SET
             )
             self.db.batch_write([operation])

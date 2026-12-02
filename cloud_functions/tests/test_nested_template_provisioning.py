@@ -109,7 +109,8 @@ def _manager(record):
 
 
 def _stored(manager):
-    return manager.db.update.call_args.kwargs['data']
+    return next(call.kwargs['data'] for call in reversed(manager.db.update.call_args_list)
+                if set(call.kwargs['data']) != {'image_operation'})
 
 
 def test_first_build_boots_debian_family_on_build_machine_type_with_builder_metadata():
@@ -252,7 +253,8 @@ def test_a_finalized_image_whose_server_is_refused_stays_checkable_out():
     with pytest.raises(RuntimeError):
         manager.check_out()
 
-    manager.db.update.assert_not_called()
+    assert all(set(call.kwargs['data']) == {'image_operation'} for call in manager.db.update.call_args_list)
+    assert manager.db.update.call_args.kwargs['data']['image_operation']['phase'] == 'failed'
 
 
 def test_standard_image_check_out_is_unchanged():

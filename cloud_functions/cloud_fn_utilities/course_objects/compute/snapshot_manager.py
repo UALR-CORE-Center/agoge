@@ -236,19 +236,10 @@ class SnapshotManager(BaseComputeManager):
             if snapshots_model.snapshots is not None:
                 self.logger.info(f"{self.class_name}:{self.image_name} - Deleting any snapshots ...")
                 for snapshot in snapshots_model.snapshots:
-                    if self.debug:
-                        self.delete_snapshot(snapshot.name)
-                    else:
-                        message_attr = {
-                            PubSub.EventAttributes.HANDLER: PubSub.Handlers.CONTROL.value,
-                            PubSub.EventAttributes.ACTION: PubSub.Actions.DELETE.value,
-                            PubSub.EventAttributes.COURSE_OBJECT: PubSub.CourseObjects.SNAPSHOT.value,
-                            PubSub.EventAttributes.SERVER_TYPE: self.server_type.value,
-                            PubSub.EventAttributes.SERVER_NAME: self.server_name,
-                            PubSub.EventAttributes.SNAPSHOT_NAME: snapshot.name,
-                            'shared_edit_authorized': str(self.shared_edit_authorized).lower(),
-                        }
-                        self.pubsub_manager.msg(**message_attr)
+                    # Deleting the image record would revoke these workers' authorization,
+                    # so confirm each snapshot is gone while the record still exists.
+                    if not self.delete_snapshot(snapshot.name):
+                        raise OperationTimeout(f'Could not delete snapshot {snapshot.name}.')
 
     def snapshot_lab_workout(
         self,

@@ -1,6 +1,6 @@
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import {LoadingButton} from '@mui/lab';
-import {Alert, Button, Dialog, DialogActions, DialogContent, DialogTitle, Divider, Stack, TextField, Typography} from '@mui/material';
+import {Alert, Button, Dialog, DialogActions, DialogContent, DialogTitle, Divider, LinearProgress, Stack, TextField, Typography} from '@mui/material';
 import React, {useEffect, useState} from 'react';
 import {AgogeImage} from '../../../services/Server/image.model';
 import {imageService} from '../../../services/Server/image.service';
@@ -51,8 +51,8 @@ export const SharedImageCopyDialog: React.FC<Props> = ({image, existingNames = [
             <DialogTitle id="copy-shared-image-title" sx={{overflowWrap: 'anywhere'}}>{image?.name}: shared image</DialogTitle>
             <DialogContent>
                 <Stack spacing={2} sx={{pt: 1}}>
-                    <Alert severity="info">This server image is used by multiple sites. Only administrators can edit the shared image.</Alert>
-                    <Typography>Create a copy for this site under a new name. Your changes will affect only this site's copy.</Typography>
+                    <Alert severity="info">This server image is shared across sites.</Alert>
+                    <Typography>Create a copy under a new name. Labs at this site can select and use the customized image.</Typography>
                     <TextField
                         autoFocus
                         fullWidth
@@ -64,7 +64,10 @@ export const SharedImageCopyDialog: React.FC<Props> = ({image, existingNames = [
                         helperText={nameError || 'Use this name when selecting the customized image for a lab.'}
                         inputProps={{maxLength: 54}}
                     />
-                    {copying && <Alert severity="info">Copying the image for this site. This may take a few minutes.</Alert>}
+                    {copying && <Stack spacing={1} role="status">
+                        <Typography variant="body2">Copying the image for this site.</Typography>
+                        <LinearProgress aria-label="Copying the shared image" />
+                    </Stack>}
                     {error && <Alert severity="error">{error}</Alert>}
                     {image?.can_edit_shared && onEditShared && <>
                         <Divider />
