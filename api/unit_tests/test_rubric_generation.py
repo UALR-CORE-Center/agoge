@@ -31,16 +31,27 @@ CONTENT = {
         {"category": "Configuration", "index": "1", "description": "Incomplete configuration."},
     ],
 }
+PROVIDER_MODEL = "gpt-4o-example"
+PROVIDER_USAGE = SimpleNamespace(prompt_tokens=70, completion_tokens=30, total_tokens=100)
 
 
 def completion(arguments):
-    return SimpleNamespace(choices=[SimpleNamespace(
-        message=SimpleNamespace(function_call=SimpleNamespace(arguments=arguments))
-    )])
+    return SimpleNamespace(
+        model=PROVIDER_MODEL,
+        usage=PROVIDER_USAGE,
+        choices=[SimpleNamespace(message=SimpleNamespace(function_call=SimpleNamespace(arguments=arguments)))],
+    )
 
 
 @pytest.fixture
-def generator():
+def usage(monkeypatch):
+    factory = MagicMock()
+    monkeypatch.setattr(generation, "AiUsage", factory)
+    return factory.return_value
+
+
+@pytest.fixture
+def generator(usage):
     instance = generation.RubricGenerator.__new__(generation.RubricGenerator)
     instance.db = MagicMock()
     instance.logger = MagicMock()
@@ -113,7 +124,7 @@ def test_nonexistent_lab_never_initializes_ai(client, generator, unit_handler):
 
 
 def test_exhausted_credits_returns_actionable_error_without_writing(
-    client, generator, monkeypatch
+    client, generator, monkeypatch, usage
 ):
     body = {
         "type": "insufficient_quota",
@@ -134,6 +145,9 @@ def test_exhausted_credits_returns_actionable_error_without_writing(
     assert response.status_code == 503
     assert "credits" in response.json()["detail"].lower()
     generator.db.update.assert_not_called()
+    usage.record_provider_call.assert_called_once_with(
+        feature="rubric_generation", model="gpt-4o", outcome="failed", usage=None,
+    )
 
 
 @pytest.mark.parametrize("error_class,status,body,expected_status,message", [
@@ -175,7 +189,7 @@ def test_connection_failures_are_recoverable(client, generator, error_class):
     generator.db.update.assert_not_called()
 
 
-def test_success_saves_complete_rubric_under_url_id(client, generator):
+def test_success_saves_complete_rubric_under_url_id(client, generator, usage):
     # The route can derive the identifier from the URL when the body omits it.
     params = {key: value for key, value in PARAMS.items() if key != "id"}
 
@@ -195,18 +209,22 @@ def test_success_saves_complete_rubric_under_url_id(client, generator):
     # The provider schema must not require a field absent from its properties.
     schema = generator.client.chat.completions.create.call_args.kwargs["functions"][0]["parameters"]
     assert set(schema["required"]).issubset(schema["properties"])
+    usage.record_provider_call.assert_called_once_with(
+        feature="rubric_generation", model=PROVIDER_MODEL, outcome="succeeded", usage=PROVIDER_USAGE,
+    )
 
 
 @pytest.mark.parametrize("changes", [
     {"id": "another-id"}, {"levels": []}, {"levels": "Proficient"},
     {"categories": [""]}, {"total_points": 0}, {"total_points": True},
 ])
-def test_invalid_request_does_not_call_provider(client, generator, changes):
+def test_invalid_request_does_not_call_provider(client, generator, changes, usage):
     response = client.post(f"/rubrics/generate/{BUILD_ID}/", json={**PARAMS, **changes})
 
     assert response.status_code == 400
     generator.client.chat.completions.create.assert_not_called()
     generator.db.update.assert_not_called()
+    usage.record_provider_call.assert_not_called()
 
 
 @pytest.mark.parametrize("provider_response", [
@@ -219,7 +237,7 @@ def test_invalid_request_does_not_call_provider(client, generator, changes):
     completion(json.dumps({**CONTENT, "criteria": [CONTENT["criteria"][0]] * 2})),
 ])
 def test_invalid_generated_content_does_not_overwrite_a_rubric(
-    client, generator, provider_response
+    client, generator, provider_response, usage
 ):
     generator.client.chat.completions.create.return_value = provider_response
 
@@ -228,6 +246,36 @@ def test_invalid_generated_content_does_not_overwrite_a_rubric(
     assert response.status_code == 503
     assert "incomplete or invalid" in response.json()["detail"]
     generator.db.update.assert_not_called()
+    usage.record_provider_call.assert_called_once_with(
+        feature="rubric_generation",
+        model=getattr(provider_response, "model", "gpt-4o"),
+        outcome="failed",
+        usage=getattr(provider_response, "usage", None),
+    )
+
+
+def test_provider_refusal_is_counted_with_reported_tokens(client, generator, usage):
+    provider_response = completion("null")
+    provider_response.choices[0].message.refusal = "Provider declined."
+    generator.client.chat.completions.create.return_value = provider_response
+
+    response = client.post(f"/rubrics/generate/{BUILD_ID}/", json=PARAMS)
+
+    assert response.status_code == 503
+    generator.db.update.assert_not_called()
+    usage.record_provider_call.assert_called_once_with(
+        feature="rubric_generation", model=PROVIDER_MODEL, outcome="refused", usage=PROVIDER_USAGE,
+    )
+
+
+def test_usage_counts_provider_success_even_if_rubric_save_fails(generator, usage):
+    generator.db.update.side_effect = RuntimeError("Save failed.")
+    with pytest.raises(RuntimeError, match="Save failed"):
+        generator.generate_rubric(PARAMS)
+
+    usage.record_provider_call.assert_called_once_with(
+        feature="rubric_generation", model=PROVIDER_MODEL, outcome="succeeded", usage=PROVIDER_USAGE,
+    )
 
 
 def test_missing_rubric_is_expected_before_generation(client, generator, monkeypatch):

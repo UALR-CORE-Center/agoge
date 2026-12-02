@@ -3,10 +3,14 @@ import {cleanup, fireEvent, render, screen, within} from "@testing-library/react
 import "@testing-library/jest-dom/vitest";
 import {afterEach, beforeEach, expect, it, vi} from "vitest";
 import {adminService} from "../../../services/Admin/admin.service";
+import {aiUsageService} from "../../../services/Admin/ai-usage.service";
 import {ProjectSettings} from "./ProjectSettings";
 
 vi.mock("../../../services/Admin/admin.service", () => ({
     adminService: {get_project_settings: vi.fn(), update_project_settings: vi.fn()},
+}));
+vi.mock("../../../services/Admin/ai-usage.service", () => ({
+    aiUsageService: {getReport: vi.fn()},
 }));
 
 const saved = {
@@ -19,10 +23,21 @@ const saved = {
     ai_api_key_configured: false,
 };
 
+const emptyUsage = {
+    date_from: "2026-11-03",
+    date_to: "2026-12-02",
+    totals: {
+        requests: 0, succeeded: 0, refused: 0, failed: 0, input_tokens: 0,
+        output_tokens: 0, total_tokens: 0, requests_without_token_usage: 0,
+    },
+    breakdown: [],
+};
+
 beforeEach(() => {
     vi.resetAllMocks();
     vi.mocked(adminService.get_project_settings).mockResolvedValue(saved);
     vi.mocked(adminService.update_project_settings).mockResolvedValue(undefined);
+    vi.mocked(aiUsageService.getReport).mockResolvedValue(emptyUsage);
 });
 
 afterEach(cleanup);
@@ -99,4 +114,50 @@ it("saves project-level AI settings and only displays the API key status afterwa
 
     fireEvent.click(section.getByRole("button", {name: "Edit AI Integration settings"}));
     expect(section.getByLabelText("OpenAI API key")).toHaveValue("");
+});
+
+it("shows project usage totals and loads the selected report period", async () => {
+    const totals = {
+        requests: 5, succeeded: 3, refused: 1, failed: 1, input_tokens: 550,
+        output_tokens: 210, total_tokens: 760, requests_without_token_usage: 1,
+    };
+    vi.mocked(aiUsageService.getReport).mockResolvedValueOnce({
+        ...emptyUsage,
+        totals,
+        breakdown: [
+            {feature: "assessment_generation", model: "gpt-4.1-mini", ...totals,
+                requests: 4, failed: 0, requests_without_token_usage: 0},
+            {feature: "competency_chat", model: "gpt-4o-mini", ...emptyUsage.totals,
+                requests: 1, failed: 1, requests_without_token_usage: 1},
+        ],
+    });
+    render(<ProjectSettings />);
+    const usage = within(await screen.findByRole("region", {name: "AI usage"}));
+    const table = within(await usage.findByRole("table", {name: "AI usage by feature and model"}));
+
+    expect(aiUsageService.getReport).toHaveBeenCalledExactlyOnceWith(30);
+    expect(table.getByRole("rowheader", {name: "Assessment generation"})).toBeInTheDocument();
+    expect(table.getByRole("cell", {name: "gpt-4.1-mini"})).toBeInTheDocument();
+    expect(table.getByRole("cell", {name: "760"})).toBeInTheDocument();
+    expect(within(table.getByRole("row", {name: /Competency chat/})).getAllByRole("cell", {name: "—"})).toHaveLength(3);
+    expect(usage.getByText("3 succeeded · 1 refused · 1 failed")).toBeInTheDocument();
+    expect(usage.getByText("Token counts were unavailable for 1 request.")).toBeInTheDocument();
+
+    fireEvent.change(usage.getByRole("combobox", {name: "Report period"}), {target: {value: "7"}});
+    expect(await usage.findByText("No AI requests recorded in this period.")).toBeInTheDocument();
+    expect(aiUsageService.getReport).toHaveBeenLastCalledWith(7);
+    expect(adminService.update_project_settings).not.toHaveBeenCalled();
+});
+
+it("allows retrying a usage report without affecting settings", async () => {
+    vi.mocked(aiUsageService.getReport).mockRejectedValueOnce(new Error("Report unavailable"));
+    render(<ProjectSettings />);
+    const usage = within(await screen.findByRole("region", {name: "AI usage"}));
+    expect(await usage.findByRole("alert")).toHaveTextContent("AI usage could not be loaded.");
+    expect(screen.getByRole("button", {name: "Edit AI Integration settings"})).toBeEnabled();
+
+    fireEvent.click(usage.getByRole("button", {name: "Refresh usage"}));
+    expect(await usage.findByText("No AI requests recorded in this period.")).toBeInTheDocument();
+    expect(aiUsageService.getReport).toHaveBeenCalledTimes(2);
+    expect(adminService.update_project_settings).not.toHaveBeenCalled();
 });

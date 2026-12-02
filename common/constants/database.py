@@ -39,6 +39,7 @@ class DbOperators(Enum):
 
 class DbCollections(str, Enum):
     ADMIN_INFO = 'admin-info'
+    AI_USAGE = 'ai-usage'
     CLASSROOM = 'classroom'
     FIXED_ARENA = 'fixed-arena'
     FIXED_ARENA_CLASS = 'fixed-arena-class'

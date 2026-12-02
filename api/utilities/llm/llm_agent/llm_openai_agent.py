@@ -1,7 +1,9 @@
 from openai import OpenAI, AssistantEventHandler
 from fastapi import WebSocket
+from starlette.concurrency import run_in_threadpool
 
 from common.models.competency_assessment_agent import AgentAttributes, AgentConversationAttributes
+from core.ai_usage import AiUsage
 
 from .llm_agent import LLMAgent
 
@@ -35,6 +37,7 @@ class LLMOpenAIAgent(LLMAgent):
             """
             super().__init__()
             self.current_response = []
+            self.refused = False
 
         def on_text_created(self, text) -> None:
             """
@@ -55,6 +58,10 @@ class LLMOpenAIAgent(LLMAgent):
             """
             print(delta.value, end="", flush=True)
             self.current_response.append(delta.value)
+
+        def on_message_done(self, message) -> None:
+            if message.role == 'assistant' and any(block.type == 'refusal' for block in message.content):
+                self.refused = True
 
         def finalize_response(self):
             """
@@ -210,13 +217,28 @@ class LLMOpenAIAgent(LLMAgent):
 
             # Stream the assistant's response
             try:
-                with self.client.beta.threads.runs.stream(
-                        thread_id=self.thread.id,
-                        assistant_id=self.assistant.id,
-                        instructions=self.ASSISTANT_MESSAGE,
-                        event_handler=handler,
-                ) as stream:
-                    stream.until_done()
+                thread_id = self.thread.id
+                assistant_id = self.assistant.id
+                try:
+                    with self.client.beta.threads.runs.stream(
+                            thread_id=thread_id,
+                            assistant_id=assistant_id,
+                            instructions=self.ASSISTANT_MESSAGE,
+                            event_handler=handler,
+                    ) as stream:
+                        stream.until_done()
+                finally:
+                    run = handler.current_run
+                    outcome = 'failed'
+                    if run and run.status == 'completed':
+                        outcome = 'refused' if handler.refused else 'succeeded'
+                    await run_in_threadpool(
+                        AiUsage(self.db).record_provider_call,
+                        feature='competency_chat',
+                        model=run.model if run else getattr(self.assistant, 'model', self.MODEL_NAME),
+                        outcome=outcome,
+                        usage=run.usage if run else None,
+                    )
                 self.logger.debug("Assistant response received.")
             except Exception as e:
                 error_message = f"Failed to stream assistant's response: {e}"

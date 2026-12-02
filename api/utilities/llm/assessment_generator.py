@@ -61,6 +61,7 @@ class AssessmentGenerator:
             'operating_system': target.operating_system,
         })
         proposal = self.ai.generate_structured(
+            feature='assessment_generation',
             instructions=_SYSTEM_PROMPT,
             prompt=context,
             response_model=_GeneratedAssessment,

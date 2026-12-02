@@ -13,6 +13,7 @@ import {Fragment, useCallback, useEffect, useState} from "react";
 import type {FormEvent} from "react";
 import {adminService} from "../../../services/Admin/admin.service";
 import type {ProjectSettingsModel, ProjectSettingsUpdate} from "../../../services/Admin/projectSettings.model";
+import {AiUsagePanel} from "./AiUsagePanel";
 import {SettingsField} from "./SettingsField";
 import type {ProjectSettingField, ProjectSettingValue} from "./SettingsField";
 
@@ -310,6 +311,7 @@ export const ProjectSettings = () => {
                                     </Stack>
                                 </Stack>
                             )}
+                            {section.id === "ai-integration" && <AiUsagePanel />}
                         </Paper>
                     );
                 })}

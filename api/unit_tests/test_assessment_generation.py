@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+import httpx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
@@ -119,21 +120,27 @@ def test_generation_target_requires_owned_draft_and_verified_linux_image():
 
 def test_llm_draft_sends_minimal_context_and_revalidates_provider_result(monkeypatch):
     client = Mock()
-    parse = client.beta.chat.completions.parse
+    parse = client.beta.chat.completions.with_raw_response.parse
     parsed = {key: CHECK[key] for key in ('title', 'instructions', 'port', 'path', 'expected_status')}
     parsed['supported'] = True
     message = SimpleNamespace(refusal=None, parsed=assessment_generator._GeneratedAssessment(**parsed))
-    parse.return_value = SimpleNamespace(choices=[SimpleNamespace(message=message)])
+    parse.return_value.parse.return_value = SimpleNamespace(choices=[SimpleNamespace(message=message)])
+    tokens = {'prompt_tokens': 20, 'completion_tokens': 10, 'total_tokens': 30}
+    parse.return_value.http_response.json.return_value = {'usage': tokens}
     openai_factory = Mock(return_value=client)
     monkeypatch.setattr(ai_client.openai, 'OpenAI', openai_factory)
     configuration = AiConfiguration(model='configured-model', api_key='private-key')
-    service = assessment_generator.AssessmentGenerator(ai_client.AiClient(configuration))
+    usage = Mock()
+    service = assessment_generator.AssessmentGenerator(ai_client.AiClient(configuration, usage=usage))
     target = AssessmentTarget('web', 'image-web-template', 'private-boot-source', 'web-template', 'linux')
 
     result = service.generate('Verify GET /health returns 200.', target)
 
     assert result.server == 'web'
     assert result.expected_status == 200
+    usage.record_provider_call.assert_called_once_with(
+        feature='assessment_generation', model='configured-model', outcome='succeeded', usage=tokens,
+    )
     openai_factory.assert_called_once_with(api_key='private-key', max_retries=0, timeout=30.0)
     kwargs = parse.call_args.kwargs
     assert kwargs['model'] == 'configured-model'
@@ -148,6 +155,42 @@ def test_llm_draft_sends_minimal_context_and_revalidates_provider_result(monkeyp
         service.generate('Check the service.', target)
 
 
+@pytest.mark.parametrize('content,refusal,outcome', [
+    ('{}', None, 'failed'),
+    (None, 'Provider refused this request.', 'refused'),
+])
+def test_shared_client_meters_tokens_from_offline_provider_response(monkeypatch, content, refusal, outcome):
+    tokens = {'prompt_tokens': 8, 'completion_tokens': 2, 'total_tokens': 10}
+
+    def reply(request):
+        return httpx.Response(200, json={
+            'id': 'test-completion', 'object': 'chat.completion', 'created': 1, 'model': 'configured-model',
+            'usage': tokens,
+            'choices': [{'index': 0, 'finish_reason': 'stop', 'message': {
+                'role': 'assistant', 'content': content, 'refusal': refusal,
+            }}],
+        })
+
+    with httpx.Client(transport=httpx.MockTransport(reply)) as http_client:
+        provider = ai_client.openai.OpenAI(api_key='private-key', http_client=http_client)
+        monkeypatch.setattr(ai_client.openai, 'OpenAI', lambda **_: provider)
+        usage = Mock()
+        client = ai_client.AiClient(AiConfiguration('configured-model', 'private-key'), usage=usage)
+        kwargs = {
+            'feature': 'example_generation', 'instructions': 'Return one item.',
+            'prompt': 'Example text.', 'response_model': assessment_generator._GeneratedAssessment,
+            'max_output_tokens': 300,
+        }
+        if refusal:
+            assert client.generate_structured(**kwargs) is None
+        else:
+            with pytest.raises(ServiceUnavailable, match='invalid response'):
+                client.generate_structured(**kwargs)
+        usage.record_provider_call.assert_called_once_with(
+            feature='example_generation', model='configured-model', outcome=outcome, usage=tokens,
+        )
+
+
 def test_generation_endpoint_requires_opt_in_and_does_not_persist_generated_fields(monkeypatch):
     api = FastAPI()
     api.include_router(routes.lab_spec_router)
@@ -156,11 +199,13 @@ def test_generation_endpoint_requires_opt_in_and_does_not_persist_generated_fiel
     service = editor()
     settings = Mock()
     ai_factory = Mock()
+    usage_factory = Mock()
     generator = Mock()
     generator.generate.return_value = AssessmentHttpCheck(**CHECK)
     monkeypatch.setattr(routes, 'LabSpecsEdit', lambda env: service)
     monkeypatch.setattr(routes, 'AiProjectSettings', lambda env, db: settings)
     monkeypatch.setattr(routes, 'AiClient', ai_factory)
+    monkeypatch.setattr(routes, 'AiUsage', usage_factory)
     monkeypatch.setattr(routes, 'AssessmentGenerator', lambda config: generator)
     client = TestClient(api)
     request_body = {'objective': 'Verify GET /health returns 200.', 'server': 'web'}
@@ -173,7 +218,8 @@ def test_generation_endpoint_requires_opt_in_and_does_not_persist_generated_fiel
     assert response.headers['cache-control'] == 'no-store'
     assert response.json()['data'] == CHECK
     settings.runtime.assert_called_once()
-    ai_factory.assert_called_once_with(settings.runtime.return_value)
+    usage_factory.assert_called_once_with(service.db)
+    ai_factory.assert_called_once_with(settings.runtime.return_value, usage=usage_factory.return_value)
     generator.generate.assert_called_once()
     service.db.update.assert_not_called()
 

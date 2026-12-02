@@ -20,6 +20,7 @@ from common.models.agoge import CatalogModel, CatalogEditModel
 from common.utilities.gcp.cloud_logger import Logger, LoggerNames
 
 from core.ai_settings import AiProjectSettings
+from core.ai_usage import AiUsage
 from core.specifications.lab_specs import LabSpecs
 from core.specifications.lab_spec_edit import LabSpecsEdit
 from dependencies import (
@@ -230,7 +231,8 @@ def generate_assessment(
         specifications = LabSpecsEdit(env_dict)
         target = specifications.assessment_target(edit_id, current_user, data.server, data.image)
         configuration = AiProjectSettings(env_dict, specifications.db).runtime()
-        check = AssessmentGenerator(AiClient(configuration)).generate(data.objective, target)
+        ai = AiClient(configuration, usage=AiUsage(specifications.db))
+        check = AssessmentGenerator(ai).generate(data.objective, target)
         return AgogeResponse(data=check)
     except (BadRequest, Forbidden, NotFound, Conflict) as error:
         raise _publication_error(error) from None

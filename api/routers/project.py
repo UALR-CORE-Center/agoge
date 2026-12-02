@@ -12,6 +12,7 @@ from common.utilities.build_incidents import BuildIncidents
 from common.utilities.build_log import BuildLog
 from common.utilities.gcp.cloud_logger import Logger, LoggerNames
 
+from core.ai_usage import AiUsage
 from core.project import Project, ProjectSettings
 from core.cloud_quotas import read_cloud_quotas
 from dependencies import (
@@ -129,6 +130,23 @@ def list_cloud_quotas(
     project = Project(env)
     data = read_cloud_quotas(project.env.project, project.env.region)
     response.headers["Cache-Control"] = "no-store"
+    return AgogeResponse(data=data)
+
+
+@project_router.get('/ai-usage/')
+def get_ai_usage(
+    response: Response,
+    days: int = Query(default=30, ge=1, le=90),
+    _: AgogeUser = Depends(admin_required),
+    env: dict = Depends(get_cloud_env),
+) -> AgogeResponse[dict]:
+    response.headers.update(SETTINGS_HEADERS)
+    try:
+        project = Project(env)
+        data = AiUsage(project.db).summary(days)
+    except Exception as error:
+        logger.warning('Could not load AI usage.', error_type=type(error).__name__)
+        raise HTTPException(status_code=503, detail='AI usage is temporarily unavailable.', headers=SETTINGS_HEADERS) from None
     return AgogeResponse(data=data)
 
 

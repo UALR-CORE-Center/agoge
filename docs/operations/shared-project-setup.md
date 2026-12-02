@@ -153,6 +153,23 @@ updated frontend and API for generation. Deploy the updated cloud function
 to run checks on fresh instructor assessment test Workouts.
 [HTTP response check walkthrough](../guides/instructor-guide.md#draft-and-test-an-http-response-check)
 
+### Review AI usage
+
+Administrators can open **Admin → Project Settings → AI Integration → AI
+usage** to review the tenant's assessment draft generation, rubric generation,
+and competency chat activity. Set **Report period** to the last 7, 30, or 90
+days and choose **Refresh usage** for the latest totals. The default is 30
+days. Date ranges include the current UTC day.
+
+The report counts succeeded, refused, and failed requests, with a breakdown by
+feature and model. Input, output, and total tokens come from the provider.
+Requests without reported token counts still appear in the request totals and
+have a separate count. Agoge stores these usage totals without prompts,
+responses, user identities, or API keys.
+
+Tracking starts after deployment. The provider's billing totals can differ
+if the same API key is used by multiple tenants or outside Agoge.
+
 ## Permissions and deployment
 
 The account running setup needs metadata access (`secretmanager.versions.get`) on the selected parent secrets. **Copy** additionally requires `secretmanager.versions.access` in the parent and permission to create secrets/add versions in the tenant. **Parent reference** setup checks metadata without reading secret values.
