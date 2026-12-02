@@ -83,6 +83,22 @@ describe("unified lab specification form", () => {
         expect(mocks.download).toHaveBeenCalledWith("draft-id", expect.objectContaining({summary: expect.objectContaining({name: ""})}));
     }, 15000);
 
+    it("saves reviewed HTTP checks while retaining existing assessment questions and script", async () => {
+        const prior = {
+            questions: [{type: "input", question: "What did you observe?", answer: "The check passed."}],
+            assessment_script: {script: "evaluate.sh", server: "workstation", script_language: "bash", operating_system: "linux"},
+            checks: [{id: "health", kind: "http_response", title: "Health check", instructions: "Start the service.",
+                server: "workstation", port: 8080, path: "/health", expected_status: 200}],
+        };
+        mocks.get.mockResolvedValue({...standard(), assessment: prior});
+        mount();
+        fireEvent.change(await screen.findByRole("textbox", {name: "HTTP path"}), {target: {value: "/ready"}});
+        fireEvent.click(screen.getByRole("button", {name: "Save specification"}));
+        await waitFor(() => expect(mocks.publish).toHaveBeenCalledWith("draft-id", expect.objectContaining({
+            assessment: {...prior, checks: [{...prior.checks[0], path: "/ready"}]},
+        })));
+    }, 15000);
+
     it("keeps a Digital Twin Only draft separate from cloud topology and discards only on confirmation", async () => {
         mocks.get.mockResolvedValue({...standard(), lab_type: "digital_twin", networks: null, servers: null});
         const {onClose} = mount();

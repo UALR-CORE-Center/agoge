@@ -22,14 +22,16 @@ import {serverService} from "../../../../services/Server/server.service";
 import {LAB_TYPES} from "../../../../services/Specification/labType";
 import {downloadSpecificationFile, specificationFile} from "../../../../services/Specification/specification-file";
 import {SpecificationDocument} from "../../../../services/Specification/specification.model";
-import {ServerMachineTypes, SpecificationEdit, Summary} from "../../../../services/Specification/specificationEdit.model";
+import {Assessment, AssessmentHttpCheck, ServerMachineTypes, SpecificationEdit, Summary} from "../../../../services/Specification/specificationEdit.model";
 import {specificationEditService} from "../../../../services/Specification/specificationEdit.service";
+import {ImageStates} from "../../../../types/AgogeStates";
 import {UnitType} from "../../../../types/BuildConstants";
 import SimpleSnackbar from "../../../Common/SnackBar/SnackBar";
 import {blankCtfSpec, ctfSpecProblems} from "../../Ctf/CtfSpecEditor";
 import {WireGuardStudentImageSelector} from "../../WireGuard/WireGuardStudentImageSelector";
 import AssessmentForm from "./AssessmentForms/AssessmentForm";
 import {AssessmentFormKeys} from "./AssessmentForms/AssessmentFormTypes";
+import GeneratedAssessmentChecks, {isValidHttpCheck} from "./AssessmentForms/GeneratedAssessmentChecks";
 import StartupScriptDialog from "./AssessmentForms/StartupScriptDialog";
 import {useAssessmentForm} from "./AssessmentForms/useAssessmentForm";
 import CtfForm from "./CtfForm";
@@ -62,6 +64,7 @@ interface CloudFormSnapshot {
     servers: string;
     webApplications: string;
     assessment: string;
+    assessmentChecks: string;
     ctf: string;
 }
 
@@ -95,6 +98,7 @@ function SpecificationDraft({editId, onClose, onSaved}: Props) {
     const [startupScripts, setStartupScripts] = useState<{pending: boolean; data: string[]}>({pending: true, data: []});
     const [nestedCatalog, setNestedCatalog] = useState<NestedOsCatalogEntry[]>([]);
     const [ctfDraft, setCtfDraft] = useState<CtfSpec | null>(null);
+    const [assessmentChecks, setAssessmentChecks] = useState<AssessmentHttpCheck[]>([]);
     const [studentImage, setStudentImage] = useState("");
     const [imagesAvailable, setImagesAvailable] = useState(false);
     const [action, setAction] = useState<"save" | "download" | "cancel" | null>(null);
@@ -110,6 +114,18 @@ function SpecificationDraft({editId, onClose, onSaved}: Props) {
     const unitTypes = twinOnly || managedCloud ? [] : draft?.lab_type === "solo" ? [UnitType.SOLO, CTF_UNIT_TYPE] as EditorUnitType[]
         : draft?.lab_type ? [draft.unit_type] : undefined;
     const serverNames = serverForm.forms.map(form => form[ServerFormKeys.serverName].value as string).filter(Boolean);
+    const assessmentCheckServers = serverForm.forms.flatMap(form => {
+        const name = String(form[ServerFormKeys.serverName].value || "");
+        const image = String(form[ServerFormKeys.serverBaseImage].value || "");
+        const original = form[ServerFormKeys.serverName].extra;
+        const imageRecord = images.data.find(item => item.image === image);
+        const os = imageRecord?.os ?? (original?.image === image ? original?.details?.os : undefined);
+        if (!name || !image || form[ServerFormKeys.serverSettingCommunity].value || form[ServerFormKeys.serverSettingWireGuardGateway].value
+            || form[ServerFormKeys.serverSettingHide].value || original?.community_proxy || imageRecord?.nested
+            || (os && String(os).toLowerCase() !== "linux")
+            || (imageRecord && Number(imageRecord.status) !== ImageStates.CHECKED_IN)) return [];
+        return [{name, image, os, saved: original?.name === name && original?.image === image}];
+    });
     const networkOptions = (networkForms.forms ?? []).map(form => ({
         name: form[NetworkFormKeys.networkName].value,
         subnets: [{name: form[NetworkFormKeys.networkName].extra?.subnets?.[0]?.name ?? "default",
@@ -131,7 +147,10 @@ function SpecificationDraft({editId, onClose, onSaved}: Props) {
             networkForms.handleInitialization((spec.networks ?? []).map(network => EditorFormFactory.generateNetworkForm(network)));
             webApplicationForms.handleInitialization((spec.web_applications ?? []).map(app => EditorFormFactory.generateWebAppForm(app)));
             serverForm.handleInitialization(spec.servers ?? []);
-            assessmentForm.handleInitialization(spec.assessment ?? (spec.lms_quiz ? undefined : {questions: []}), spec.lms_quiz);
+            const legacyAssessment = spec.assessment;
+            const lmsOnly = spec.lms_quiz && !legacyAssessment?.questions?.length && !legacyAssessment?.assessment_script?.script;
+            assessmentForm.handleInitialization(lmsOnly ? undefined : legacyAssessment ?? {questions: []}, spec.lms_quiz);
+            setAssessmentChecks(legacyAssessment?.checks ?? []);
             setStudentImage(spec.student_image ?? "");
             setCtfDraft(spec.ctf ?? null);
             setSpecification({pending: false, data: spec});
@@ -183,6 +202,7 @@ function SpecificationDraft({editId, onClose, onSaved}: Props) {
         servers: formValues(serverForm.forms),
         webApplications: formValues(webApplicationForms.forms),
         assessment: formValues(assessmentForm.form),
+        assessmentChecks: JSON.stringify(assessmentChecks),
         ctf: JSON.stringify(isCtf ? ctfDraft : null),
     });
 
@@ -245,7 +265,9 @@ function SpecificationDraft({editId, onClose, onSaved}: Props) {
             };
         });
         if (changed(current, "servers")) document.servers = serverForm.render(images.data);
-        if (changed(current, "assessment")) {
+        const assessmentChanged = changed(current, "assessment");
+        let agogeAssessment = draft?.assessment;
+        if (assessmentChanged) {
             const assessment = assessmentForm.render();
             const script = assessment.assessment_script;
             if (script?.script) {
@@ -254,8 +276,20 @@ function SpecificationDraft({editId, onClose, onSaved}: Props) {
                 delete assessment.assessment_script;
             }
             const hasAssessment = !assessmentForm.isEmpty() || Boolean(script?.script);
-            document.assessment = hasAssessment && !assessmentForm.isLMS ? assessment : null;
-            document.lms_quiz = hasAssessment && assessmentForm.isLMS ? assessment : null;
+            if (assessmentForm.isLMS) {
+                document.lms_quiz = hasAssessment ? assessment : null;
+            } else {
+                agogeAssessment = hasAssessment ? {...draft?.assessment, ...(assessment as Assessment)} : undefined;
+                if (agogeAssessment && !script?.script) delete agogeAssessment.assessment_script;
+            }
+        }
+        if (changed(current, "assessmentChecks") || (assessmentChanged && !assessmentForm.isLMS)) {
+            const hasLegacyAssessment = agogeAssessment?.questions?.length || agogeAssessment?.assessment_script?.script;
+            document.assessment = hasLegacyAssessment || assessmentChecks.length ? {
+                ...agogeAssessment,
+                questions: agogeAssessment?.questions ?? [],
+                checks: assessmentChecks,
+            } : null;
         }
         if (changed(current, "ctf")) {
             document.ctf = isCtf && ctfDraft ? {...ctfDraft, name: ctfDraft.name.trim(), description: ctfDraft.description?.trim() || null,
@@ -283,6 +317,7 @@ function SpecificationDraft({editId, onClose, onSaved}: Props) {
         if (changed(current, "webApplications")
             && webApplicationForms.forms?.some((_, index) => webApplicationForms.doesFormHaveErrors(index))) return EditorForms.WebApplications;
         if (changed(current, "assessment") && assessmentForm.hasErrors()) return EditorForms.Assessment;
+        if (assessmentChecks.some(check => !isValidHttpCheck(check, serverNames))) return EditorForms.Assessment;
         return null;
     };
 
@@ -383,6 +418,8 @@ function SpecificationDraft({editId, onClose, onSaved}: Props) {
                         <EditorSection title={EditorForms.Assessment}>
                             <AssessmentForm {...childProps} assessmentFormHook={assessmentForm} startupScripts={startupScripts}
                                 onUploadStartScript={uploadStartupScript} serverNames={serverNames} />
+                            <GeneratedAssessmentChecks editId={editId} checks={assessmentChecks} servers={assessmentCheckServers}
+                                onChange={setAssessmentChecks} disabled={childProps.disableForm} />
                         </EditorSection>
                     </>}
                 </Stack>

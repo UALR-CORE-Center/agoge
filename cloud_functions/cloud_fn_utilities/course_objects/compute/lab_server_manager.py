@@ -26,6 +26,8 @@ from common.constants.pub_sub import PubSub
 from common.constants.states import ServerStates
 from common.document_database import DocumentDatabaseFactory
 from common.exceptions import Conflict, NotFound, BadRequest, BaseAgogeException
+from common.services.assessment_http_runner import ASSESSMENT_HTTP_TEST_MARKER, ASSESSMENT_HTTP_TEST_VERSION
+from common.services.assessment_http_startup import assessment_http_image_record, assessment_http_startup_script
 from common.services.guacamole_tls_startup import (
     GUACAMOLE_TLS_METADATA_KEYS, GUACAMOLE_TLS_SECRET_METADATA_KEY, is_guacamole_tls_reader,
 )
@@ -586,7 +588,43 @@ class LabServerManager(BaseComputeManager):
             self._add_ctf_watcher(metadata['items'])
             self._add_nested_direct_connect(metadata['items'])
         self._add_ctf_loaders(metadata['items'])
+        self._add_assessment_http_test_runner(metadata['items'])
         self.server_spec.metadata = metadata
+
+    def _add_assessment_http_test_runner(self, items):
+        unit = getattr(self.assessment, 'unit', None)
+        if (not isinstance(unit, dict) or unit.get('test') is not True or not unit.get('assessment_test_catalog_id')
+                or unit.get('unit_type') != BuildConstants.UnitType.SOLO.value
+                or self.parent_build_type != BuildConstants.BuildType.WORKOUT.value
+                or getattr(self.server_spec, 'hidden', False)
+                or getattr(self.server_spec, 'community_server', False)
+                or getattr(self, 'nested_host', False) or self._is_linux_nested_host()):
+            return
+        workout = getattr(self.assessment, 'workout', None)
+        instructors = unit.get('instructor_id') or []
+        if isinstance(instructors, str):
+            instructors = [instructors]
+        owner_emails = {email.casefold() for email in instructors if isinstance(email, str)}
+        student_email = workout.get('student_email') if isinstance(workout, dict) else None
+        if not isinstance(student_email, str) or student_email.casefold() not in owner_emails:
+            return
+        valid_names = {self.server_name, self.server_name.removeprefix(f'{self.parent_build_id}-')}
+        server = next((item for item in workout.get('servers') or [] if isinstance(item, dict) and
+                       item.get('name') in valid_names), {})
+        if not server or any(server.get(key) for key in ('hidden', 'community_server', 'community_proxy', 'wireguard_gateway')):
+            return
+        os_name = getattr(self.server_spec, 'os', None)
+        if not os_name:
+            image = assessment_http_image_record(self.db, self.server_spec.image)
+            os_name = image.get('os')
+        if str(os_name).casefold() != 'linux':
+            return
+        for key, value in (
+            ('enable-guest-attributes', 'TRUE'),
+            (ASSESSMENT_HTTP_TEST_MARKER, ASSESSMENT_HTTP_TEST_VERSION),
+            ('startup-script', assessment_http_startup_script()),
+        ):
+            self._merge_metadata_item(items, {'key': key, 'value': value})
 
     def _using_guacamole_tls_reader(self) -> bool:
         accounts = getattr(self.server_spec, 'service_accounts', None) or []

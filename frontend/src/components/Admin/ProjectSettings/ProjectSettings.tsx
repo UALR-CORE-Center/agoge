@@ -63,6 +63,33 @@ const sections: Section[] = [
         ],
     },
     {
+        id: "assessment-ai",
+        title: "Assessment AI",
+        fields: [
+            {
+                key: "assessment_llm_enabled",
+                label: "AI assessment feedback",
+                description: "Allow labs to use AI for assessment feedback in this project.",
+                type: "boolean",
+            },
+            {
+                key: "assessment_llm_model",
+                label: "OpenAI model ID",
+                description: "The OpenAI model used to generate assessment feedback.",
+                placeholder: "gpt-4o-mini",
+                type: "text",
+                required: true,
+            },
+            {
+                key: "assessment_llm_api_key",
+                label: "OpenAI API key",
+                description: "The API key Agoge uses for assessment feedback requests.",
+                configured: "assessment_llm_api_key_configured",
+                type: "password",
+            },
+        ],
+    },
+    {
         id: "cloud-connection",
         title: "Cloud Connection",
         fields: [

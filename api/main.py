@@ -23,6 +23,7 @@ from routers.rubric import rubric_router
 from routers.webgl import webgl_router
 
 # Routers
+from routers.assessment_http_test import assessment_http_test_router
 from routers.compute_image import compute_image_router
 from routers.compute_snapshot import compute_snapshot_router
 from routers.cloud_monitoring import cloud_monitoring_router
@@ -94,6 +95,7 @@ app.include_router(docs_router)
 app.include_router(digital_twin_router)
 app.include_router(guacamole_router)
 app.include_router(lab_spec_router)
+app.include_router(assessment_http_test_router)
 app.include_router(unit_router)
 app.include_router(workout_router)
 app.include_router(user_router)

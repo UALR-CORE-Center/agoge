@@ -211,6 +211,7 @@ const TeacherUnit: React.FC = () => {
                                 buildId={String(build_id)}
                                 workouts={workoutList}
                                 lms_available={unit.lms_integration !== null}
+                                assessmentTest={Boolean(unit.assessment_test_catalog_id)}
                                 refreshing={unitFull.pending && !isLoading}
                                 isExpired={isExpired}
                                 failedWorkoutIds={failedWorkoutIds}

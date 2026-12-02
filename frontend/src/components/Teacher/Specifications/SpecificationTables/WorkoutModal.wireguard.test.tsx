@@ -80,4 +80,16 @@ describe("WireGuard build flow", () => {
         expect(submit.mock.calls[0][0]).not.toHaveProperty("kit_id");
         expect(wireguardService.listRemotePeers).not.toHaveBeenCalled();
     });
+
+    it("starts a separate single-workout assessment test from a Solo specification", async () => {
+        const submit = vi.fn();
+        render(<WorkoutModal open user={null} onClose={vi.fn()} onSubmit={submit}
+            selectedRow={{id: "solo-lab", unit_type: "solo", summary: {name: "Health check"}, servers: [{name: "web"}]}} />);
+        fireEvent.click(screen.getByRole("checkbox", {name: "Build as assessment test"}));
+        expect(screen.queryByText("Expiration date")).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole("button", {name: "Build Test Lab"}));
+        expect(submit).toHaveBeenCalledWith(expect.objectContaining({
+            assessment_test: true, build_file: "solo-lab", build_count: 1, lms_integration: false,
+        }));
+    });
 });

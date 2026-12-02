@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import dataclass
 import re
 
 from common.constants.build_constants import BuildConstants
@@ -17,7 +18,9 @@ from common.models.model_validators.model_validator import ModelValidator
 from common.models.users import AgogeUser
 from common.utilities.gcp.cloud_env import CloudEnv
 from common.utilities.gcp.cloud_logger import Logger, LoggerNames
+from common.utilities.gcp.compute.image_ownership import image_source
 
+from utilities.infrastructure_as_code.object_validators.assessment import supports_http_assessment
 from utilities.infrastructure_as_code.object_validators.summary import SummaryValidator
 
 from .utilities.edit_manager import SpecEditManager
@@ -29,6 +32,15 @@ _EDITABLE_SECTIONS = {
     'summary', 'unit_type', 'lab_type', 'student_image', 'managed_cloud_connection', 'ctf',
     'networks', 'servers', 'web_applications', 'assessment', 'lms_quiz',
 }
+
+
+@dataclass(frozen=True)
+class AssessmentTarget:
+    server: str
+    image: str
+    image_source: str
+    image_name: str
+    operating_system: str
 
 
 class LabSpecsEdit:
@@ -71,6 +83,43 @@ class LabSpecsEdit:
         if not self._can_manage_draft(spec, requester):
             raise Forbidden("Only the specification owner or an administrator can open this draft.")
         return spec
+
+    def assessment_target(
+        self, edit_id: str, requester: AgogeUser, server: str, image: str | None = None,
+    ) -> AssessmentTarget:
+        draft = self._draft(edit_id, requester)
+        owner = draft.get('draft_owner_uid') or draft.get('catalog_owner_uid')
+        if not requester.is_admin and owner != requester.uid:
+            raise Forbidden('Reopen this lab as an owned draft before using assessment checks.')
+        if draft.get('build_type') not in (BuildConstants.BuildType.UNIT, BuildConstants.BuildType.ESCAPE_ROOM):
+            raise BadRequest('Choose a lab with a learner server for this assessment check.')
+
+        configured = [
+            entry for entry in draft.get('servers') or []
+            if isinstance(entry, dict) and entry.get('name') == server
+        ]
+        if len(configured) > 1 or (configured and not supports_http_assessment(configured[0])):
+            raise BadRequest('Choose a server assigned to the learner\'s Workout.')
+        # Generation may use a selected image for an unsaved form row.
+        # Callers that execute a check require the saved row by omitting image.
+        selected_image = image if image is not None else configured[0].get('image') if configured else None
+        if not isinstance(selected_image, str) or not re.fullmatch(r'[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?', selected_image):
+            raise BadRequest('Choose a registered server image for the selected lab server.')
+        image_name = selected_image.removeprefix('image-')
+        record = self.db.get(collection_name=DbCollections.IMAGE, doc_id=image_name)
+        if not record and image_name != selected_image:
+            record = self.db.get(collection_name=DbCollections.IMAGE, doc_id=selected_image)
+        if not record or record.get('status') not in (ImageStatus.CHECKED_IN.value, '0'):
+            raise BadRequest('Choose a checked-in server image for the selected lab server.')
+        if str(record.get('os', '')).casefold() != 'linux':
+            raise BadRequest('HTTP assessment checks currently require a Linux server.')
+        if record.get('nested'):
+            raise BadRequest('Choose a Linux server image without nested guests for an HTTP assessment check.')
+
+        return AssessmentTarget(
+            server=server, image=selected_image, image_source=image_source(record),
+            image_name=image_name, operating_system='linux',
+        )
 
     def create(
         self,

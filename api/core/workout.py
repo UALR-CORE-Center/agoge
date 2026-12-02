@@ -163,6 +163,8 @@ class Workout:
                         workouts.append(workout)
 
             if workouts:
+                if student:
+                    workouts = self._clean_object(workouts)
                 return self.workout_validator.load(workouts, halt_on_error=False)
             else:
                 raise NotFound(message="No builds found for given filter")
@@ -381,7 +383,7 @@ class Workout:
                     f'not contain a valid JSON object. Ignoring ...',
                     **log_args
                 )
-            return self.workout['assessment']
+            return self._student_assessment(self.workout['assessment'])
         else:
             self.logger.error(
                 f"{self.class_name}:{build_id} - Auto assessment error for workout. "
@@ -569,7 +571,7 @@ class Workout:
 
         Returns: Correct (bool), Update Obj(bool)
         """
-        for question in self.workout['assessment']['questions']:
+        for question in self.workout['assessment'].get('questions') or []:
             if question['id'] != question_key:
                 continue
 
@@ -670,6 +672,8 @@ class Workout:
             if servers := workouts.get('servers'):
                 workouts['servers'] = [server for server in servers if not server.get('hidden', False)]
             if assessment := workouts.get('assessment'):
+                assessment = self._student_assessment(assessment)
+                workouts['assessment'] = assessment
                 if questions := assessment.get('questions', []):
                     for question in questions:
                         question['answer'] = ''
@@ -678,6 +682,11 @@ class Workout:
                     for question in questions:
                         question['answers']['answer_text'] = ""
         return workouts
+
+    @staticmethod
+    def _student_assessment(assessment: dict) -> dict:
+        # Typed checks are instructor test definitions, not student questions.
+        return {key: value for key, value in assessment.items() if key != 'checks'}
 
     def _validate(
         self,

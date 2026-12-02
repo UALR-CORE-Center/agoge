@@ -127,6 +127,25 @@ Parent reference selection stores only secret names in the tenant environment do
 
 An absent or empty list means all secrets use local storage. Each selected secret must exist in the parent project with an enabled `latest` version. Missing, disabled, or inaccessible shared secrets fail explicitly; they never fall back to stale local credentials. Running processes may cache a key until their `CloudEnv` instance is recreated, so allow for that when rotating keys. Sharing or copying the same provider key also shares that provider account's usage and quota.
 
+## Configure Assessment AI
+
+On the tenant site, open **Admin → Project Settings → Assessment AI**. Turn on
+the optional AI switch and enter the **OpenAI model ID**. The project can use
+its existing `openai_api_key` secret, including the configured parent reference.
+
+For a separate key, create a secret named `agoge-assessment-openai-api-key` in
+the tenant project. Grant the API service account **Secret Accessor**
+(`roles/secretmanager.secretAccessor`) and **Secret Version Adder**
+(`roles/secretmanager.secretVersionAdder`) on that secret. Enter the key in
+**OpenAI API key** on the Assessment AI settings page and save. Agoge writes
+the key as a secret version and displays only its configuration status.
+See the [Secret Manager roles and permissions](https://cloud.google.com/iam/docs/roles-permissions/secretmanager).
+
+Deploy the updated frontend, API, and cloud function before using the
+feature. The cloud function installs the HTTP check runner when it provisions
+a fresh instructor assessment test Workout. See the
+[HTTP response check walkthrough](../guides/instructor-guide.md#draft-and-test-an-http-response-check).
+
 ## Permissions and deployment
 
 The account running setup needs metadata access (`secretmanager.versions.get`) on the selected parent secrets. **Copy** additionally requires `secretmanager.versions.access` in the parent and permission to create secrets/add versions in the tenant. **Parent reference** setup checks metadata without reading secret values.

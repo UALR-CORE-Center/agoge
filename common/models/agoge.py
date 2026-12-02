@@ -18,6 +18,7 @@ from common.constants.build_constants import BuildConstants
 from common.constants.buckets import Buckets
 from common.constants.enumerators import SnapshotTypes
 from common.constants.states import ImageStatus, ServerStates
+from common.models.assessment import AssessmentHttpCheck
 from common.models.wireguard import WireGuardEndpointModel
 from common.models.wireguard_provisioning import WireGuardLeaseModel
 from common.utilities.gcp.shared_secrets import shared_api_secret_names
@@ -416,10 +417,18 @@ class AssessmentScriptModel(BaseModel):
 class AssessmentModel(BaseModel):
     questions: Optional[List[AssessmentQuestionModel]] = Field(default=None)
     assessment_script: Optional[AssessmentScriptModel] = Field(default=None, description="The assessment script for all indicated questions.")
+    checks: Optional[List[AssessmentHttpCheck]] = Field(default=None, max_length=50)
     key: Optional[str] = Field(
         default=None,
         description='Key used for decrypting workout secrets in container applications'
     )
+
+    @field_validator('checks')
+    @classmethod
+    def unique_check_ids(cls, checks):
+        if checks and len({check.id for check in checks}) != len(checks):
+            raise ValueError('Assessment check IDs must be unique.')
+        return checks
 
 
 class LMSQuizAnswerModel(BaseModel):
@@ -596,6 +605,7 @@ class UnitModel(BaseModel):
     lms_integration: Optional[LMSIntegrationModel] = Field(default=None, description="Use connected LMS to provide grading support and distribution functionality")
     escape_room: Optional[EscapeRoomModel] = Field(default=None, description="Escape room units include additional specification of the escape room puzzles associated with each workout")
     test: Optional[bool] = Field(default=None, description="Whether the unit is a test. This helps in cleaning the datastore.")
+    assessment_test_catalog_id: Optional[str] = None
     join_code: Optional[str] = Field(default=None, description='Used to invite students to claim a unit workspace')
     ctf_event_id: Optional[str] = Field(default=None, description="Set on a unit a CTF event created; its join is roster-only")
     workout_duration_days: Optional[int] = Field(default=None, description='For asynchronous workout builds, specify to add an expiration timestamp for the workout.')

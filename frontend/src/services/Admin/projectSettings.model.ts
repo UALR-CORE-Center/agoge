@@ -11,10 +11,13 @@ export interface ProjectSettingsModel {
     mqtt_admin_username?: string | null;
     mqtt_admin_password_configured?: boolean;
     mqtt_credential_key_configured?: boolean;
+    assessment_llm_enabled?: boolean;
+    assessment_llm_model?: string;
+    assessment_llm_api_key_configured?: boolean;
 }
 
-export type ProjectSettingsSecretStatus = 'mqtt_admin_password_configured' | 'mqtt_credential_key_configured';
-export type ProjectSettingsSecret = 'mqtt_admin_password' | 'mqtt_credential_key';
+export type ProjectSettingsSecret = 'mqtt_admin_password' | 'mqtt_credential_key' | 'assessment_llm_api_key';
+export type ProjectSettingsSecretStatus = `${ProjectSettingsSecret}_configured`;
 
 export type ProjectSettingsUpdate = Omit<ProjectSettingsModel, ProjectSettingsSecretStatus> &
     Partial<Record<ProjectSettingsSecret, string>>;

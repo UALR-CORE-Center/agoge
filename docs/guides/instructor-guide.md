@@ -292,6 +292,46 @@ Use **Add Web Application** to define an application by Name, Host Name, and opt
 
 Assessments are optional. Add clear questions and, when needed, an assessment script and its install server. Verify exact-answer questions carefully because learners submit responses one question at a time.
 
+### Draft and test an HTTP response check
+
+Use **Assessment → HTTP response checks** to check an HTTP service on a
+Linux server in a Solo lab. **Generate draft** uses the optional site
+[Assessment AI settings](../operations/shared-project-setup.md#configure-assessment-ai).
+
+1. Save the Solo specification with a Linux workstation image that includes
+   Python 3 and systemd. In **Lab catalog**, choose **Build** on its row and
+   select **Build as assessment test**. Agoge creates a two-hour Lab with one
+   Workout for your instructor account. On the lab's instructor page, select
+   that Workout, choose **Build**, and wait for it to reach **Running**.
+2. Reopen the same specification's editor. Under **HTTP response checks**,
+   choose the **Target server**. To generate a draft, enter a
+   **Learning objective** such as “Verify the local web service returns HTTP 200
+   on /health.” Review the consent text, select the checkbox, and choose
+   **Generate draft**.
+   Agoge sends the objective, server name, image name, and operating system to
+   the configured OpenAI model.
+3. Review or enter the **Check title**, **Student instructions**, **HTTP port**,
+   **HTTP path**, and **Expected HTTP status**. Set the expected status to the
+   response that counts as success. The check sends a read-only HTTP GET from
+   the selected VM to its own local service, such as port `8080` and path
+   `/health`. Use ports `80`, `3000`, `5000`, `8000`, or `8080` and a
+   plain path beginning with `/`. Choose an expected status between 200 and
+   599. The check returns the HTTP status of the first response, including
+   redirects, and uses fixed HTTP requests only.
+4. Select **Test check**, choose a matching **Approved test workout** that is
+   running, and select **Run test**. Review the result and the observed status
+   when available. **Passed** means the service returned the expected status.
+   **Failed** means the server returned a different status or the local service
+   did not respond. **Unavailable** means Agoge could not run the check or get
+   a result from the runner on the selected Workout.
+5. Adjust the draft and test again as needed. Choose **Add reviewed check** and
+   **Save specification** to keep the reviewed definition.
+
+Build a fresh assessment test Workout after deployment because the test
+runner is installed when Agoge provisions that Workout. The test uses an
+instructor-owned environment and records no student grades. Existing questions
+and assessment scripts continue to use the normal assessment workflow.
+
 ### Validate and save
 
 Select **Save specification** to check the entire form and its referenced

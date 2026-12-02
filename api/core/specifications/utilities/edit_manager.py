@@ -427,6 +427,10 @@ class SpecEditManager(LabSpecBase):
                 self.spec['assessment']['questions'] = questions
             else:
                 self.spec['assessment'] = {'questions': questions}
+        if 'checks' in form:
+            if self.spec.get('assessment') is None:
+                self.spec['assessment'] = {}
+            self.spec['assessment']['checks'] = form['checks']
         if assessment_script := form.get('assessment_script'):
             script_name = assessment_script.get('script')
             if script_name:

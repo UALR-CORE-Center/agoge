@@ -17,6 +17,7 @@ export interface Unit {
     join_code: number;
     creation_timestamp: number;
     lms_integration?: Dictionary;
+    assessment_test_catalog_id?: string;
     rubric_support?: boolean;
     // True when the unit carries a `ctf` block; the block itself stays server-side.
     ctf_capable?: boolean;

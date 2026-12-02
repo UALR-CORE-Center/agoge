@@ -33,6 +33,7 @@ interface UnitTableProps {
     buildId: string;
     workouts: Workout[];
     lms_available?: boolean;
+    assessmentTest?: boolean;
     isExpired?: boolean;
     refreshing?: boolean;
     failedWorkoutIds: ReadonlySet<string>;
@@ -339,7 +340,7 @@ const UnitTable: React.FC<UnitTableProps> = (props) => {
         const areRowsSelected = selectedRows.length > 0;
         let isDisabled;
         if (action === "build") {
-            isDisabled = !props.lms_available || quotaPaused || props.sharedBuildFailed;
+            isDisabled = !(props.lms_available || props.assessmentTest) || quotaPaused || props.sharedBuildFailed;
         } else if (action === "start") {
             isDisabled = selectedRows.some(unavailableForStart);
         } else {

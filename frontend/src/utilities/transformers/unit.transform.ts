@@ -14,6 +14,7 @@ export const transformToUnit = (data: any): Unit => {
         instructor_id: data.instructor_id,
         join_code: data.join_code,
         lms_integration: data?.lms_integration,
+        assessment_test_catalog_id: data?.assessment_test_catalog_id,
         networks: data.networks,
         servers: data.servers,
         state: data.state,

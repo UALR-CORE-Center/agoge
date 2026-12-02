@@ -1,10 +1,14 @@
-from fastapi import APIRouter, Depends, UploadFile, HTTPException, Request, Response, File
+from fastapi import APIRouter, Depends, UploadFile, HTTPException, Request, Response, File, Path
 from urllib.parse import unquote
 from pydantic import BaseModel, ConfigDict, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from common.constants.build_constants import BuildConstants
-from common.exceptions import NotFound, BadRequest, AgogeValidationError, ContentTooLarge, Conflict, Forbidden
+from common.exceptions import (
+    NotFound, BadRequest, AgogeValidationError, ContentTooLarge, Conflict, Forbidden,
+    NotReady, RateLimitExceeded, ServiceUnavailable,
+)
+from common.models.assessment import AssessmentHttpCheck
 from common.models.users import AgogeUser
 from common.models.response import (
     AgogeResponse,
@@ -15,6 +19,7 @@ from common.models.response import (
 from common.models.agoge import CatalogModel, CatalogEditModel
 from common.utilities.gcp.cloud_logger import Logger, LoggerNames
 
+from core.assessment_llm_settings import AssessmentLlmProjectSettings
 from core.specifications.lab_specs import LabSpecs
 from core.specifications.lab_spec_edit import LabSpecsEdit
 from dependencies import (
@@ -22,6 +27,7 @@ from dependencies import (
     admin_required,
     get_cloud_env,
 )
+from utilities.llm.assessment_generator import AssessmentGenerationRequest, AssessmentGenerator
 
 lab_spec_router = APIRouter(prefix="/lab-specs")
 logger = Logger(LoggerNames.API)
@@ -206,6 +212,31 @@ def _publication_error(error):
         if isinstance(error, kind):
             return HTTPException(status_code=code, detail=error.message)
     return HTTPException(status_code=400, detail=error.message)
+
+
+@lab_spec_router.post('/edit/{edit_id}/assessment/generate/')
+def generate_assessment(
+    data: AssessmentGenerationRequest,
+    response: Response,
+    edit_id: str = Path(..., pattern=r'^[a-z]{10}$'),
+    env_dict: dict = Depends(get_cloud_env),
+    current_user: AgogeUser = Depends(teacher_required),
+) -> AgogeResponse[AssessmentHttpCheck]:
+    response.headers['Cache-Control'] = 'no-store'
+    try:
+        if not data.confirm_ai_generation:
+            raise BadRequest('Confirm that generating an assessment uses your project\'s OpenAI API credits.')
+        specifications = LabSpecsEdit(env_dict)
+        target = specifications.assessment_target(edit_id, current_user, data.server, data.image)
+        configuration = AssessmentLlmProjectSettings(env_dict, specifications.db).runtime()
+        check = AssessmentGenerator(configuration).generate(data.objective, target)
+        return AgogeResponse(data=check)
+    except (BadRequest, Forbidden, NotFound, Conflict) as error:
+        raise _publication_error(error) from None
+    except RateLimitExceeded as error:
+        raise HTTPException(status_code=429, detail=error.message) from None
+    except (NotReady, ServiceUnavailable) as error:
+        raise HTTPException(status_code=503, detail=error.message) from None
 
 
 @lab_spec_router.post('/edit/{edit_id}/validate/')

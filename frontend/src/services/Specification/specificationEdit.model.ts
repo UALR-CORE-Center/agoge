@@ -34,6 +34,18 @@ export interface Assessment {
     questions: AssessmentQuestion[];
     assessment_script?: AssessmentScript;
     key?: string;
+    checks?: AssessmentHttpCheck[];
+}
+
+export interface AssessmentHttpCheck {
+    id: string;
+    title: string;
+    instructions: string;
+    kind: 'http_response';
+    server: string;
+    port: number;
+    path: string;
+    expected_status: number;
 }
 
 interface FirewallRule {
