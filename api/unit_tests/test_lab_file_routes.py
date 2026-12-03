@@ -87,14 +87,17 @@ def test_shared_download_scope_does_not_accept_project_names(lab_files_api):
     service.download.assert_called_once_with(FILE_ID, VERSION_ID, user, 'shared')
 
 
-def test_copy_advances_the_same_request_id(lab_files_api):
+@pytest.mark.parametrize('source', ['site', 'shared'])
+def test_copy_advances_the_same_request_id(lab_files_api, source):
     client, user, service, _ = lab_files_api
     service.copy.return_value = {'status': 'copying'}
 
-    response = client.post(f'/lab-files/{FILE_ID}/copy/', json={'name': 'New controller', 'request_id': VERSION_ID})
+    response = client.post(f'/lab-files/{FILE_ID}/copy/', json={
+        'name': 'New controller', 'request_id': VERSION_ID, 'source': source,
+    })
 
     assert response.json()['data'] == {'status': 'copying'}
-    service.copy.assert_called_once_with(FILE_ID, 'New controller', user, VERSION_ID)
+    service.copy.assert_called_once_with(FILE_ID, 'New controller', user, VERSION_ID, source=source)
 
 
 def test_checkout_conflict_and_provider_error_surface_safely(lab_files_api):

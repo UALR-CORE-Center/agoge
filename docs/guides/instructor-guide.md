@@ -465,14 +465,14 @@ does not convert an ARM operating system into an x86 operating system.
 
 ## Manage lab files
 
-Open **Teachers → Manage Servers → Lab files** for Raspberry Pi disk images, configuration files, and other files you maintain for a physical lab. Agoge stores these files in your site's Cloud Storage bucket. Use your usual Raspberry Pi imaging or configuration tool to apply the downloaded file to the lab equipment.
+Open **Teachers → Manage Servers → Lab files** for Raspberry Pi disk images, configuration files, and other files you maintain for a physical lab. Agoge stores them in a shared project so instructors at connected sites can download published versions. Use your usual Raspberry Pi imaging or configuration tool to apply the downloaded file to the lab equipment.
 
 1. Select **Upload file**, choose the file type and the file to upload, and enter a name and description you and other instructors can recognize. For a Raspberry Pi image, include the board model and architecture so others can choose a compatible image.
-2. Use **Check out** on a site file when you plan to make changes. Work on the downloaded copy with your usual tools. The status shows when the checkout expires. Other instructors can still download the current published version during checkout.
-3. Choose **Check in**, select your updated file, and add a change note. The upload shows progress and Agoge verifies the file size and checksum before publishing. If a large upload is interrupted, use **Retry upload** to continue with the same file. Choose **Cancel checkout** when you want to release the checkout and keep the current version.
-4. Open **Version history** to download a previous version or make it the current version again. Use **Copy to this site** on a shared file to create your own copy for checkout and check-in. Changes to that copy stay with your site.
+2. Use **Check out** on a file managed by your site. Work on the downloaded copy with your usual tools. The status shows when the checkout expires. Other instructors can still download the current published version during checkout.
+3. Choose **Check in**, select your updated file, and add a change note. Agoge shows upload progress and verifies the file size and checksum before publishing the version to all connected sites. If a large upload is interrupted, use **Retry upload** to continue with the same file. Choose **Cancel checkout** to release the checkout and keep the current version.
+4. Open **Version history** to download a previous version. Instructors at the managing site can also make a previous version current. You can copy a file managed elsewhere into a separate catalog entry that your site manages. Both the original and the published copy are available across connected sites.
 
-If the storage setup message appears, ask your Agoge administrator to [configure the Lab files bucket](../operations/shared-project-setup.md#lab-files-storage).
+If the storage setup message appears, ask your Agoge administrator to connect your site to the shared catalog. [Lab files setup](../operations/shared-project-setup.md#lab-files-storage)
 
 ## Create, restore, and delete snapshots
 

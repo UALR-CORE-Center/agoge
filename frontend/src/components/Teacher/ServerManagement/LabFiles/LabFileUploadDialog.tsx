@@ -104,6 +104,9 @@ export const LabFileUploadDialog = ({item, onDraft, onPublished, onClose}: Props
                 <DialogTitle id={titleId}>{item ? `Check in ${item.name}` : 'Upload a lab file'}</DialogTitle>
                 <DialogContent>
                     <Stack spacing={2} sx={{mt: 0.5}}>
+                        <Typography variant="body2" color="text.secondary">
+                            The published file will be available to all connected sites. Your site manages its versions.
+                        </Typography>
                         {!draft && <>
                             <TextField label="Name" value={name} onChange={event => setName(event.target.value)}
                                 required disabled={busy} inputProps={{maxLength: 100}} autoFocus />

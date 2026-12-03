@@ -23,7 +23,7 @@ export const LabFileCopyDialog = ({item, userId, copyRequests, onCopied, onClose
         event.preventDefault();
         const copyName = name.trim();
         if (controller.current || !copyName) return;
-        const requestKey = `agoge-lab-file-copy:${JSON.stringify([window.location.pathname, userId, item.id, copyName])}`;
+        const requestKey = `agoge-lab-file-copy:${JSON.stringify([window.location.pathname, userId, item.source, item.id, copyName])}`;
         const abort = new AbortController();
         controller.current = abort;
         setBusy(true);
@@ -44,7 +44,7 @@ export const LabFileCopyDialog = ({item, userId, copyRequests, onCopied, onClose
                 // The in-memory request ID is enough for this page session.
             }
             while (!abort.signal.aborted) {
-                const result = await labFilesService.copy(item.id, copyName, requestId);
+                const result = await labFilesService.copy(item.id, copyName, requestId, item.source);
                 abort.signal.throwIfAborted();
                 if (result.status === 'ready') {
                     copyRequests.delete(requestKey);
@@ -72,11 +72,11 @@ export const LabFileCopyDialog = ({item, userId, copyRequests, onCopied, onClose
     return (
         <Dialog open fullWidth maxWidth="sm" onClose={busy ? undefined : onClose} aria-labelledby={titleId}>
             <form onSubmit={submit}>
-                <DialogTitle id={titleId}>Copy {item.name} to this site</DialogTitle>
+                <DialogTitle id={titleId}>Create an editable copy of {item.name}</DialogTitle>
                 <DialogContent>
                     <Stack spacing={2} sx={{mt: 0.5}}>
                         <Typography>
-                            This copies the current published version into a new file for this site. The copy will be checked out to you.
+                            The copy will be available to all connected sites. Your site will manage the copy, and it will be checked out to you.
                         </Typography>
                         <TextField label="Name" value={name} onChange={event => setName(event.target.value)}
                             autoFocus required disabled={busy} inputProps={{maxLength: 100}} />
@@ -91,7 +91,7 @@ export const LabFileCopyDialog = ({item, userId, copyRequests, onCopied, onClose
                     {busy ? <Button onClick={() => controller.current?.abort()}>Pause copy</Button>
                         : <Button onClick={onClose}>Close</Button>}
                     <Button type="submit" variant="contained" disabled={busy || !name.trim()}>
-                        {busy ? 'Copying…' : (error ? 'Retry copy' : 'Copy to this site')}
+                        {busy ? 'Copying…' : (error ? 'Retry copy' : 'Create editable copy')}
                     </Button>
                 </DialogActions>
             </form>

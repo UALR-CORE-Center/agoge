@@ -217,22 +217,28 @@ Deploy both the API and cloud functions when adopting this change. To return a s
 
 ## Lab files storage
 
-The **Lab files** tab in **Teachers → Manage Servers** uses a private Cloud Storage bucket in each site project. Set up the bucket before instructors start uploading Raspberry Pi disk images or configuration files.
+The **Lab files** tab in **Teachers → Manage Servers** uses one private bucket, `PARENT_PROJECT-shared-lab-files`, and one Firestore Native database, `agoge-lab-files`, in the shared project. Cloud Storage holds the file versions. Firestore tracks the catalog, current versions, and checkouts. Each site uses its configured `parent_project`, or its own project for a standalone installation.
 
-1. For an existing project, enable the IAM Service Account Credentials API if needed.
+1. Ensure the Cloud Firestore and Cloud Resource Manager APIs are enabled in the shared project. Enable the IAM Service Account Credentials API in each site project if needed.
 
    ```sh
+   gcloud services enable firestore.googleapis.com cloudresourcemanager.googleapis.com --project=PARENT_PROJECT
    gcloud services enable iamcredentials.googleapis.com --project=SITE_PROJECT
    ```
 
-2. Run `python setup.py`, select the site project, and choose **Server Images & Build Specs → Configure Lab Files Bucket**. Setup creates `SITE_PROJECT-lab-files` in the site's configured region with uniform bucket-level access and public access prevention. For an existing bucket of the same name, ensure that the site project owns it and has both protections enabled before rerunning setup.
-3. Choose **Application Installation and Updates → Update Main Application Only** and select both the frontend and API. Open the **Lab files** tab and upload, download, and check in a small test file to verify the site's setup before transferring disk images.
+2. Run `python setup.py`, select a site project, and choose **Server Images & Build Specs → Configure Lab Files Bucket**. The first run creates any missing shared resources in the selected site's configured region. An existing bucket must belong to the shared project and have uniform bucket-level access and public access prevention enabled.
+3. Repeat **Configure Lab Files Bucket** for each site that should use the catalog. Setup adds the site's API service account and application origin while retaining access for previously connected sites.
+4. Choose **Application Installation and Updates → Update Main Application Only** for each participating site and deploy the frontend and API. Upload and check in a small file on one site, then verify its published version and version history are available on a second site with the same shared project.
 
-Setup grants `roles/storage.bucketViewer`, `roles/storage.objectCreator`, and `roles/storage.objectViewer` on the site bucket to `agoge-service@SITE_PROJECT.iam.gserviceaccount.com`. These grants let the API verify the bucket's ownership and privacy settings and manage file uploads and downloads. It grants `roles/iam.serviceAccountTokenCreator` on that service account to itself so the API can sign short-lived download URLs. The setup operator needs permission to read, create and update the site bucket, manage its IAM policy, and manage the IAM policy on the service account. Rerun the setup menu operation if the application's configured origin changes. The browser sends file bytes directly to Cloud Storage in resumable uploads. Keep published objects and their exact generations available for version history. See [Cloud Storage signed URLs](https://cloud.google.com/storage/docs/access-control/signed-urls) and [bucket CORS settings](https://cloud.google.com/storage/docs/cross-origin).
+Setup grants `roles/storage.bucketViewer`, `roles/storage.objectCreator`, and `roles/storage.objectViewer` to `agoge-service@SITE_PROJECT.iam.gserviceaccount.com` on the shared bucket. It grants `roles/datastore.user` with an IAM condition scoped to the `agoge-lab-files` database. It also grants `roles/iam.serviceAccountTokenCreator` on the site service account to itself so the API can sign short-lived download URLs. The operator needs access to manage the shared project's bucket, catalog database and IAM bindings, and the site's service account IAM policy. [Firestore database permissions](https://cloud.google.com/firestore/native/docs/manage-databases#configure_per-database_access_permissions) · [Cloud Storage signed URLs](https://cloud.google.com/storage/docs/access-control/signed-urls)
 
-### Optional shared lab files catalog
+Instructors at connected sites can download published files. The site that uploads a file manages its checkouts, check-ins, and restores. Other sites can make a separate catalog copy in the same shared bucket, with their site managing that copy. Keep published objects and their exact generations available for version history.
 
-A parent project administrator can give specific sites read access to a catalog of distributable files. Create a dedicated bucket named `PARENT_PROJECT-shared-lab-files` owned by the site's configured `parent_project`, with uniform bucket-level access and public access prevention. Instructors can download shared versions or copy a shared file to their site for editing. The parent administrator publishes shared versions directly to Cloud Storage.
+If you uploaded files during the per-site bucket preview, download the published versions you want to bring forward from `SITE_PROJECT-lab-files` and upload them through **Lab files** after connecting the site. Each upload starts a new shared version history. The setup operation preserves earlier preview objects and records in their original project.
+
+### Optional administrator-published files
+
+A shared-project administrator can also publish files by placing a `catalog.json` manifest in the shared bucket. Instructors at connected sites can download or copy these entries. Agoge reads this manifest automatically when available.
 
 1. Upload each version at `files/<file-id>/versions/<version-id>`. Use a new version ID for each revision and keep every referenced object generation available.
 2. Upload `catalog.json` at the root of the bucket after the referenced objects are available. The manifest can be up to 1 MiB. The file and version IDs use 32 lowercase hexadecimal characters. Fill in `size`, `crc32c`, and `generation` from the uploaded object's metadata. The size is in bytes, the CRC32C is a base64 string, and the generation is a decimal string. `current_version_id` selects the published version instructors see first. Accepted file types are `raspberry_pi_image`, `configuration`, and `other`. A Raspberry Pi image requires `board_model` and `architecture`.
@@ -266,19 +272,4 @@ A parent project administrator can give specific sites read access to a catalog 
    }
    ```
 
-3. Grant Object Viewer on the dedicated bucket to the authorized site API account.
-
-   ```sh
-   gcloud storage buckets add-iam-policy-binding gs://PARENT_PROJECT-shared-lab-files \
-     --member=serviceAccount:agoge-service@SITE_PROJECT.iam.gserviceaccount.com \
-     --role=roles/storage.objectViewer
-   ```
-
-4. Set the shared project on the site's API. Its value must match the site's configured `parent_project`.
-
-   ```sh
-   gcloud run services update agoge-api --project=SITE_PROJECT --region=SITE_REGION \
-     --update-env-vars=AGOGE_LAB_FILES_SHARED_PROJECT=PARENT_PROJECT
-   ```
-
-To disconnect a site, remove `AGOGE_LAB_FILES_SHARED_PROJECT` from its API service and remove that site's Object Viewer binding on the shared bucket.
+To disconnect a site from Lab files, remove its API account from the shared bucket IAM policy and the `agoge-lab-files` conditional Firestore IAM binding.

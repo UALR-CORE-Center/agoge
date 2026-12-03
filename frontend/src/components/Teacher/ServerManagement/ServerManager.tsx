@@ -26,9 +26,9 @@ const ServerManager: React.FC = () => {
             {title: "Shared across sites", text: "Use Copy and check out to make an image for this site. Select the new image name in labs that should use your changes.", icon: <PublicIcon />},
         ] : [
             {title: "Download", text: "Get the published version of a Raspberry Pi image or another lab file.", icon: <FolderOutlined />},
-            {title: "Check out", text: "Reserve the file for editing and download the published version.", icon: <LockOpenOutlined />},
-            {title: "Check in", text: "Upload a replacement to publish a new version. Earlier versions remain in the file history.", icon: <SaveOutlined />},
-            {title: "Shared across sites", text: "Copy a shared file to this site to customize it here.", icon: <PublicIcon />},
+            {title: "Check out", text: "Reserve a file managed by your site for editing and download the published version.", icon: <LockOpenOutlined />},
+            {title: "Check in", text: "Upload a replacement to publish a new version for all connected sites. Earlier versions remain in the file history.", icon: <SaveOutlined />},
+            {title: "Create an editable copy", text: "Make an independent copy that your site manages in the shared catalog.", icon: <PublicIcon />},
         ];
         return () => {
             setShowButton(false);
@@ -42,7 +42,7 @@ const ServerManager: React.FC = () => {
                 <Typography variant="body2" color="text.secondary">
                     {resource === 'images'
                         ? 'Check out an image to update software or files on a working server. Check it in to publish the updated image for lab builds.'
-                        : 'Store Raspberry Pi images, configuration files, and other lab downloads. Check in a replacement to publish a new version.'}
+                        : 'Publish Raspberry Pi images, configuration files, and other lab downloads for all connected Agoge sites.'}
                 </Typography>
             </Stack>
             {firebaseUser.user ? <>

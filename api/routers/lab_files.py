@@ -23,6 +23,7 @@ from dependencies import get_cloud_env, teacher_required
 
 logger = Logger(LoggerNames.API, class_name='LabFilesRoutes')
 NO_STORE = {'Cache-Control': 'no-store'}
+Source = Literal['site', 'shared']
 ERROR_STATUS = {
     AgogeValidationError: 400,
     BadRequest: 400,
@@ -64,6 +65,7 @@ class NamedLabFile(FileRequest):
 
 class CopyLabFile(NamedLabFile):
     request_id: str = Field(pattern=r'^[a-f0-9]{32}$')
+    source: Source = 'shared'
 
 
 class CreateLabFile(NamedLabFile):
@@ -100,7 +102,6 @@ def get_lab_files(env: Annotated[dict, Depends(get_cloud_env)]) -> LabFiles:
 Teacher = Annotated[AgogeUser, Depends(teacher_required)]
 Files = Annotated[LabFiles, Depends(get_lab_files)]
 FileId = Annotated[str, Path(pattern=r'^[a-f0-9]{32}$')]
-Source = Literal['site', 'shared']
 lab_files_router = APIRouter(prefix='/lab-files', tags=['Lab Files'], route_class=LabFilesRoute)
 
 
@@ -155,5 +156,5 @@ def restore_lab_file_version(file_id: FileId, version_id: FileId, user: Teacher,
 
 
 @lab_files_router.post('/{file_id}/copy/')
-def copy_shared_lab_file(file_id: FileId, body: CopyLabFile, user: Teacher, files: Files) -> AgogeResponse:
-    return AgogeResponse(data=files.copy(file_id, body.name, user, body.request_id))
+def copy_lab_file(file_id: FileId, body: CopyLabFile, user: Teacher, files: Files) -> AgogeResponse:
+    return AgogeResponse(data=files.copy(file_id, body.name, user, body.request_id, source=body.source))

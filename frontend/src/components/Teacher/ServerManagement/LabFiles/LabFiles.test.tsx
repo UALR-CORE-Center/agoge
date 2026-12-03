@@ -19,7 +19,8 @@ const version = {
 const checkout = {by: 'Alex', expires_at: '2027-01-01T16:00:00Z', mine: true};
 const piImage: LabFile = {
     id: 'pi-image', name: 'Flight controller', description: 'Space lab', kind: 'raspberry_pi_image',
-    board_model: 'Raspberry Pi 5', architecture: 'arm64', source: 'site', checkout: null, current_version: version,
+    board_model: 'Raspberry Pi 5', architecture: 'arm64', source: 'site', can_edit: true, owner_project: 'agoge-test',
+    checkout: null, current_version: version,
 };
 
 describe('Lab files', () => {
@@ -70,7 +71,7 @@ describe('Lab files', () => {
         expect(within(dialog).getByRole('button', {name: 'Retry upload'})).toBeEnabled();
         fireEvent.submit(form);
 
-        expect(await screen.findByText('Flight controller was published.')).toBeInTheDocument();
+        expect(await screen.findByText('Flight controller was published for all connected sites.')).toBeInTheDocument();
         expect(labFilesService.create).toHaveBeenCalledTimes(1);
         expect(labFilesService.create).toHaveBeenCalledWith({
             name: 'Flight controller', description: '', kind: 'raspberry_pi_image',
@@ -80,29 +81,46 @@ describe('Lab files', () => {
         expect(labFilesService.uploadVersion).toHaveBeenLastCalledWith(newFile.id, file, '', expect.any(Object));
     });
 
-    it('uses one shared copy request after an interrupted response', async () => {
-        const shared: LabFile = {...piImage, source: 'shared'};
+    it.each(['site', 'shared'] as const)('uses one copy request after an interrupted response for the %s source', async source => {
+        const shared: LabFile = {...piImage, source, can_edit: false, owner_project: source === 'site' ? 'agoge-other' : null};
         const copy: LabFile = {...piImage, id: 'site-copy', name: 'Flight controller (site copy)', checkout};
         vi.mocked(labFilesService.list).mockResolvedValue([shared]);
         vi.mocked(labFilesService.copy).mockRejectedValueOnce(new Error('Connection lost'))
             .mockResolvedValueOnce({status: 'ready', item: copy});
         const firstPage = render(<LabFiles active userId="instructor" />);
 
-        const copyButton = await screen.findByRole('button', {name: 'Copy to this site'});
+        const copyButton = await screen.findByRole('button', {name: 'Create editable copy'});
         fireEvent.click(copyButton);
         let dialog = screen.getByRole('dialog');
-        fireEvent.click(within(dialog).getByRole('button', {name: 'Copy to this site'}));
+        fireEvent.click(within(dialog).getByRole('button', {name: 'Create editable copy'}));
         expect(await within(dialog).findByRole('alert')).toHaveTextContent('Connection lost');
         firstPage.unmount();
         render(<LabFiles active userId="instructor" />);
-        fireEvent.click(await screen.findByRole('button', {name: 'Copy to this site'}));
+        fireEvent.click(await screen.findByRole('button', {name: 'Create editable copy'}));
         dialog = screen.getByRole('dialog');
-        fireEvent.click(within(dialog).getByRole('button', {name: 'Copy to this site'}));
+        fireEvent.click(within(dialog).getByRole('button', {name: 'Create editable copy'}));
 
-        expect(await screen.findByText('Flight controller (site copy) was copied to this site.')).toBeInTheDocument();
+        expect(await screen.findByText('Flight controller (site copy) was copied to the shared catalog. Your site manages the copy.')).toBeInTheDocument();
         expect(screen.getByRole('button', {name: `Check in ${copy.name}`})).toBeEnabled();
         expect(labFilesService.copy).toHaveBeenCalledTimes(2);
+        expect(labFilesService.copy).toHaveBeenCalledWith(shared.id, copy.name, expect.any(String), source);
         expect(vi.mocked(labFilesService.copy).mock.calls[0]).toEqual(vi.mocked(labFilesService.copy).mock.calls[1]);
+    });
+
+    it('lets instructors download another site\'s versions while reserving edits for the managing site', async () => {
+        const current = {...version, id: 'v2', number: 2};
+        const otherSiteFile: LabFile = {...piImage, can_edit: false, owner_project: 'agoge-other', current_version: current};
+        vi.mocked(labFilesService.list).mockResolvedValue([otherSiteFile]);
+        vi.mocked(labFilesService.versions).mockResolvedValue([version, current]);
+        render(<LabFiles active userId="instructor" />);
+
+        expect(await screen.findByText('Managed by agoge-other')).toBeInTheDocument();
+        expect(screen.queryByRole('button', {name: 'Check out Flight controller'})).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', {name: 'Version history for Flight controller'}));
+        const dialog = screen.getByRole('dialog');
+        fireEvent.click(await within(dialog).findByRole('button', {name: 'Download version 1'}));
+        expect(within(dialog).queryByRole('button', {name: 'Make version 1 current'})).not.toBeInTheDocument();
+        await waitFor(() => expect(labFilesService.download).toHaveBeenCalledWith(piImage.id, version.id, 'site'));
     });
 
     it('can make an older published version current', async () => {
@@ -117,7 +135,7 @@ describe('Lab files', () => {
         fireEvent.click(await within(dialog).findByRole('button', {name: 'Make version 1 current'}));
         fireEvent.click(within(dialog).getByRole('button', {name: 'Restore version 1'}));
 
-        expect(await screen.findByText('Version 1 is now current for Flight controller.')).toBeInTheDocument();
+        expect(await screen.findByText('Version 1 of Flight controller is now current for all connected sites.')).toBeInTheDocument();
         expect(labFilesService.restore).toHaveBeenCalledWith(piImage.id, version.id);
     });
 });

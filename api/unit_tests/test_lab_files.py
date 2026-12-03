@@ -4,9 +4,16 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from google.api_core.exceptions import PermissionDenied
 
-from common.exceptions import BadRequest, Conflict, NotFound, NotReady, ServiceUnavailable
+from common.constants.database import (
+    LAB_FILES_DATABASE_NAME,
+    LAB_FILES_SETTINGS_COLLECTION,
+    LAB_FILES_STORAGE_DOCUMENT,
+)
+from common.exceptions import BadRequest, Conflict, Forbidden, NotFound, NotReady, ServiceUnavailable
 from common.models.users import AgogeUser
+from core import lab_files as lab_files_module
 from core.lab_files import CHECKOUT_DURATION, COPY_STEP_LEASE, LabFiles
 
 
@@ -74,18 +81,25 @@ COPY_NAME = 'My Pi image'
 
 
 @pytest.fixture
-def lab_files(monkeypatch):
-    monkeypatch.delenv('AGOGE_LAB_FILES_SHARED_PROJECT', raising=False)
+def lab_files():
     clock = SimpleNamespace(now=datetime(2026, 12, 3, tzinfo=timezone.utc))
     storage = Mock()
     storage.begin_upload.return_value = 'https://example.org/upload'
     storage.verify_upload.return_value = '1234567890'
     storage.download.return_value = 'https://example.org/download'
+    storage.shared_catalog.return_value = None
     service = LabFiles(
         {'project': 'site-project', 'parent_project': 'shared-parent'},
         db=Database(), storage=storage, clock=lambda: clock.now,
     )
     return service, storage, clock
+
+
+def another_site(site):
+    return LabFiles(
+        {'project': 'another-site', 'parent_project': site.parent_project},
+        db=site.db, storage=site.storage, clock=site.now,
+    )
 
 
 def start(site, file_id, user=OWNER):
@@ -94,6 +108,34 @@ def start(site, file_id, user=OWNER):
 
 def publish(site, file_id, user=OWNER):
     return site.finish_upload(file_id, start(site, file_id, user), user)
+
+
+def test_uses_named_parent_database_and_trusted_storage_owner(monkeypatch):
+    database = Database()
+    database.db.collection(LAB_FILES_SETTINGS_COLLECTION).document(LAB_FILES_STORAGE_DOCUMENT).create({
+        'project_number': '987654321098',
+    })
+    factory = Mock(return_value=database)
+    storage = Mock()
+    monkeypatch.setattr(lab_files_module.DocumentDatabaseFactory, 'create_db_object', factory)
+    monkeypatch.setattr(lab_files_module, 'LabFileStorage', storage)
+
+    LabFiles({'project': 'site-project', 'project_number': '123456789012', 'parent_project': 'shared-parent'})
+
+    assert factory.call_args.kwargs['project_id'] == 'shared-parent'
+    assert factory.call_args.kwargs['database_name'] == LAB_FILES_DATABASE_NAME
+    storage.assert_called_once_with('shared-parent', project_number='987654321098')
+
+
+def test_missing_or_unauthorized_parent_setup_is_reported(monkeypatch):
+    env = {'project': 'site-project', 'parent_project': 'shared-parent'}
+    with pytest.raises(ServiceUnavailable, match='configure the shared Lab files library'):
+        LabFiles(env, db=Database())
+
+    factory = Mock(side_effect=PermissionDenied('permission denied'))
+    monkeypatch.setattr(lab_files_module.DocumentDatabaseFactory, 'create_db_object', factory)
+    with pytest.raises(ServiceUnavailable, match='configure the shared Lab files library'):
+        LabFiles(env)
 
 
 def test_first_check_in_is_retryable_and_keeps_draft_private(lab_files):
@@ -122,6 +164,43 @@ def test_first_check_in_is_retryable_and_keeps_draft_private(lab_files):
     assert checked_in['current_version']['number'] == 1
     assert 'generation' not in checked_in['current_version']
     assert site.list_files(OTHER) == [checked_in]
+
+
+def test_other_sites_can_access_published_files_only(lab_files):
+    site, storage, _ = lab_files
+    reader = another_site(site)
+    # Firebase UIDs are project-scoped. Even the same UID with admin privileges
+    # on another project cannot view drafts or modify this project's files.
+    administrator = OWNER.model_copy(update={'permissions': {'admin': True}})
+    file_id = site.create(OWNER, FILE_FIELDS)['id']
+    upload_id = start(site, file_id)
+    assert reader.list_files(administrator) == []
+    with pytest.raises(NotFound):
+        reader.versions(file_id, administrator)
+    with pytest.raises(NotFound):
+        reader.download(file_id, upload_id, administrator)
+    with pytest.raises(NotFound):
+        reader.finish_upload(file_id, upload_id, administrator)
+
+    version = site.finish_upload(file_id, upload_id, OWNER)['current_version']
+    mine = site.checkout(file_id, OWNER)
+    shared = reader.list_files(administrator)[0]
+    assert mine['can_edit'] and mine['checkout']['mine']
+    assert not shared['can_edit']
+    assert shared['owner_project'] == 'site-project'
+    assert shared['checkout'] is None
+    assert reader.versions(file_id, administrator) == [version]
+    assert reader.download(file_id, upload_id, administrator) == {'url': storage.download.return_value}
+
+    for operation in (
+        lambda: reader.checkout(file_id, administrator),
+        lambda: reader.cancel(file_id, administrator),
+        lambda: start(reader, file_id, administrator),
+        lambda: reader.finish_upload(file_id, upload_id, administrator),
+        lambda: reader.restore(file_id, upload_id, administrator),
+    ):
+        with pytest.raises(Forbidden, match='Only the managing site'):
+            operation()
 
 
 def test_cancelled_first_upload_keeps_recoverable_draft(lab_files):
@@ -186,7 +265,7 @@ def test_expiry_and_restore_preserve_monotonic_version_numbers(lab_files):
     assert site.versions(file_id, OWNER) == [third, second, first]
 
 
-def configure_shared(site, storage):
+def configure_shared(storage):
     version = {
         **UPLOAD_FIELDS, 'id': SHARED_VERSION, 'number': 4, 'generation': '1234567890',
         'object_name': f'files/{SHARED_ID}/versions/{SHARED_VERSION}',
@@ -201,16 +280,16 @@ def configure_shared(site, storage):
         'current_version_id': SHARED_VERSION,
         'versions': [version],
     }
-    site.shared_project = 'shared-parent'
     storage.shared_catalog.return_value = {'files': [entry]}
     return entry
 
 
 def test_shared_history_uses_curated_bucket_and_hides_storage_details(lab_files):
     site, storage, _ = lab_files
-    entry = configure_shared(site, storage)
+    entry = configure_shared(storage)
     shared = site.list_files(OWNER)[0]
     assert shared['source'] == 'shared'
+    assert shared['owner_project'] is None and not shared['can_edit']
     assert site.versions(SHARED_ID, OWNER, 'shared') == [shared['current_version']]
     assert 'generation' not in shared['current_version']
     assert 'object_name' not in shared['current_version']
@@ -220,7 +299,7 @@ def test_shared_history_uses_curated_bucket_and_hides_storage_details(lab_files)
     site.download(SHARED_ID, SHARED_VERSION, OWNER, 'shared')
     storage.download.assert_called_once_with(
         SHARED_ID, SHARED_VERSION, generation='1234567890',
-        filename=UPLOAD_FIELDS['filename'], source_project='shared-parent',
+        filename=UPLOAD_FIELDS['filename'],
     )
     entry['versions'][0]['object_name'] = 'private/elsewhere'
     with pytest.raises(ServiceUnavailable):
@@ -230,7 +309,7 @@ def test_shared_history_uses_curated_bucket_and_hides_storage_details(lab_files)
 
 def test_copy_resumes_pinned_generation_and_is_idempotent(lab_files):
     site, storage, _ = lab_files
-    entry = configure_shared(site, storage)
+    entry = configure_shared(storage)
     storage.advance_copy.side_effect = [
         {'generation': None, 'token': 'private-rewrite-token'},
         {'generation': '9876543210', 'token': None},
@@ -246,12 +325,12 @@ def test_copy_resumes_pinned_generation_and_is_idempotent(lab_files):
     assert result['status'] == 'ready'
     assert item['name'] == COPY_NAME
     assert item['source'] == 'site'
+    assert item['owner_project'] == 'site-project' and item['can_edit']
     assert item['checkout']['mine']
     assert item['current_version']['number'] == 1
     assert [file['source'] for file in site.list_files(OWNER)] == ['site', 'shared']
     assert storage.advance_copy.call_count == 2
     assert storage.advance_copy.call_args.kwargs == {
-        'source_project': 'shared-parent',
         'source_generation': '1234567890',
         'size_bytes': UPLOAD_FIELDS['size'],
         'crc32c': UPLOAD_FIELDS['crc32c'],
@@ -263,9 +342,30 @@ def test_copy_resumes_pinned_generation_and_is_idempotent(lab_files):
         site.copy(SHARED_ID, 'Different name', OWNER, COPY_REQUEST)
 
 
+def test_other_sites_copy_from_shared_managed_versions_and_get_distinct_requests(lab_files):
+    site, storage, _ = lab_files
+    receiver = another_site(site)
+    file_id = site.create(OWNER, FILE_FIELDS)['id']
+    first = publish(site, file_id)['current_version']
+    storage.advance_copy.return_value = {'generation': '9876543210', 'token': None}
+
+    received = receiver.copy(file_id, COPY_NAME, OWNER, COPY_REQUEST, source='site')
+    copied = site.copy(file_id, COPY_NAME, OWNER, COPY_REQUEST, source='site')
+
+    assert received == receiver.copy(file_id, COPY_NAME, OWNER, COPY_REQUEST, source='site')
+    assert received['item']['owner_project'] == 'another-site'
+    assert copied['item']['owner_project'] == 'site-project'
+    assert received['item']['id'] != copied['item']['id']
+    assert received['item']['checkout']['mine']
+    assert site.versions(file_id, OWNER) == [first]
+    assert site.versions(received['item']['id'], OWNER) == [received['item']['current_version']]
+    assert storage.advance_copy.call_count == 2
+    assert storage.advance_copy.call_args.args == (file_id, first['id'])
+
+
 def test_copy_step_lease_recovers_after_worker_disappears(lab_files):
     site, storage, clock = lab_files
-    configure_shared(site, storage)
+    configure_shared(storage)
 
     def first_step(*args, **kwargs):
         assert site.copy(SHARED_ID, COPY_NAME, OWNER, COPY_REQUEST) == {'status': 'copying'}
@@ -285,16 +385,14 @@ def test_copy_step_lease_recovers_after_worker_disappears(lab_files):
     assert storage.advance_copy.call_count == 2
 
 
-def test_unavailable_shared_catalog_does_not_hide_local_files(lab_files):
+def test_unavailable_curated_manifest_does_not_hide_managed_files(lab_files):
     site, storage, _ = lab_files
-    local = site.create(OWNER, FILE_FIELDS)
-    configure_shared(site, storage)
+    managed = site.create(OWNER, FILE_FIELDS)
     storage.shared_catalog.side_effect = ServiceUnavailable()
-    assert site.list_files(OWNER) == [local]
-    site.shared_project = 'some-other-project'
+    assert site.list_files(OWNER) == [managed]
     with pytest.raises(ServiceUnavailable):
         site.copy(SHARED_ID, COPY_NAME, OWNER, COPY_REQUEST)
-    assert storage.shared_catalog.call_count == 1
+    assert storage.shared_catalog.call_count == 2
 
 
 @pytest.mark.parametrize('changes', [

@@ -1,7 +1,6 @@
-"""Site lab file metadata, checkout leases and immutable versions."""
+"""Shared lab file metadata, checkout leases and immutable versions."""
 
 import logging
-import os
 import re
 from base64 import b64decode, b64encode
 from binascii import Error as Base64Error
@@ -9,7 +8,15 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from uuid import uuid4
 
-from common.constants.database import DATABASE_NAME, DatabaseTypes, DbCollections
+from google.api_core.exceptions import NotFound as FirestoreNotFound, PermissionDenied as FirestorePermissionDenied
+
+from common.constants.database import (
+    LAB_FILES_DATABASE_NAME,
+    LAB_FILES_SETTINGS_COLLECTION,
+    LAB_FILES_STORAGE_DOCUMENT,
+    DatabaseTypes,
+    DbCollections,
+)
 from common.document_database.factory import DocumentDatabaseFactory
 from common.exceptions import BadRequest, Conflict, Forbidden, NotFound, NotReady, ServiceUnavailable
 from common.models.users import AgogeUser
@@ -29,6 +36,7 @@ ID_PATTERN = re.compile(r'[a-f0-9]{32}')
 GENERATION_PATTERN = re.compile(r'[1-9][0-9]{0,19}')
 FILENAME_CONTROL_PATTERN = re.compile(r'[\x00-\x1f\x7f]')
 LOGGER = logging.getLogger(__name__)
+SHARED_LIBRARY_SETUP_MESSAGE = 'Ask an Agoge administrator to configure the shared Lab files library for this site.'
 
 
 def _now() -> datetime:
@@ -109,57 +117,76 @@ def _version_view(version: dict) -> dict:
     return {field: version[field] for field in VERSION_FIELDS}
 
 
-def _file_view(file: dict, user: AgogeUser, now: datetime, *, source: str = 'site') -> dict:
-    checkout = _active_checkout(file, now)
-    version = file.get('current_version')
-    return {
-        'id': file['id'],
-        **{field: file[field] for field in FILE_FIELDS},
-        'source': source,
-        'checkout': {
-            'by': checkout['owner_name'],
-            'expires_at': checkout['expires_at'].isoformat(),
-            'mine': checkout['owner_uid'] == user.uid,
-        } if checkout else None,
-        'current_version': _version_view(version) if version else None,
-    }
-
-
-def _visible(file: dict, user: AgogeUser) -> bool:
-    return bool(file.get('current_version') or file['creator_uid'] == user.uid or user.is_admin)
-
-
 class LabFiles:
     def __init__(self, env_dict: dict, db=None, storage=None, clock=None):
         self.project = env_dict['project']
         self.parent_project = env_dict.get('parent_project') or self.project
-        self.shared_project = os.getenv('AGOGE_LAB_FILES_SHARED_PROJECT', '').strip()
-        self.db = db if db is not None else DocumentDatabaseFactory.create_db_object(
-            db_type=DatabaseTypes.firestore,
-            project_id=self.project,
-            database_name=DATABASE_NAME,
-            log_name=LoggerNames.API,
-        )
+        try:
+            self.db = db if db is not None else DocumentDatabaseFactory.create_db_object(
+                db_type=DatabaseTypes.firestore,
+                project_id=self.parent_project,
+                database_name=LAB_FILES_DATABASE_NAME,
+                log_name=LoggerNames.API,
+            )
+        except (FirestoreNotFound, FirestorePermissionDenied, RuntimeError) as error:
+            raise ServiceUnavailable(SHARED_LIBRARY_SETUP_MESSAGE) from error
+        if self.db.db is None:
+            raise ServiceUnavailable(SHARED_LIBRARY_SETUP_MESSAGE)
         self.files = self.db.db.collection(DbCollections.LAB_FILES.value)
         self.copies = self.db.db.collection(DbCollections.LAB_FILE_COPIES.value)
         self.storage = storage if storage is not None else LabFileStorage(
-            self.project, project_number=env_dict.get('project_number'),
+            self.parent_project, project_number=self._storage_project_number(),
         )
         self.now = clock if clock is not None else _now
+
+    def _storage_project_number(self) -> str:
+        doc = self.db.db.collection(LAB_FILES_SETTINGS_COLLECTION).document(LAB_FILES_STORAGE_DOCUMENT)
+        try:
+            configuration = doc.get().to_dict() or {}
+        except (FirestoreNotFound, FirestorePermissionDenied) as error:
+            raise ServiceUnavailable(SHARED_LIBRARY_SETUP_MESSAGE) from error
+        project_number = str(configuration.get('project_number'))
+        if not GENERATION_PATTERN.fullmatch(project_number):
+            raise ServiceUnavailable(SHARED_LIBRARY_SETUP_MESSAGE)
+        return project_number
+
+    def _file_view(self, file: dict, user: AgogeUser, now: datetime, *, source: str = 'site') -> dict:
+        owner_project = file.get('owner_project')
+        can_edit = source == 'site' and owner_project == self.project
+        checkout = _active_checkout(file, now) if can_edit else None
+        version = file.get('current_version')
+        return {
+            'id': file['id'],
+            **{field: file[field] for field in FILE_FIELDS},
+            'source': source,
+            'owner_project': owner_project,
+            'can_edit': can_edit,
+            'checkout': {
+                'by': checkout['owner_name'],
+                'expires_at': checkout['expires_at'].isoformat(),
+                'mine': checkout['owner_uid'] == user.uid,
+            } if checkout else None,
+            'current_version': _version_view(version) if version else None,
+        }
+
+    def _visible(self, file: dict, user: AgogeUser) -> bool:
+        return bool(file.get('current_version') or (
+            file.get('owner_project') == self.project and (file['creator_uid'] == user.uid or user.is_admin)
+        ))
 
     def list_files(self, user: AgogeUser) -> list[dict]:
         now = self.now()
         files = []
         for snapshot in self.files.stream():
             file = snapshot.to_dict()
-            if _visible(file, user):
-                files.append(_file_view(file, user, now))
+            if self._visible(file, user):
+                files.append(self._file_view(file, user, now))
         try:
             shared_files = self._shared_files()
         except ServiceUnavailable:
             LOGGER.warning('The shared lab file library could not be loaded.')
         else:
-            files.extend(_file_view(file, user, now, source='shared') for file in shared_files.values())
+            files.extend(self._file_view(file, user, now, source='shared') for file in shared_files.values())
         return sorted(files, key=lambda item: (item['source'] != 'site', item['name'].casefold(), item['id']))
 
     def create(self, user: AgogeUser, values: dict) -> dict:
@@ -168,6 +195,7 @@ class LabFiles:
         file = {
             'id': file_id,
             **_file_fields(values),
+            'owner_project': self.project,
             'creator_uid': user.uid,
             'checkout': _new_checkout(user, now),
             'pending_upload': None,
@@ -175,14 +203,14 @@ class LabFiles:
             'last_version_number': 0,
         }
         self.files.document(file_id).create(file)
-        return _file_view(file, user, now)
+        return self._file_view(file, user, now)
 
     def checkout(self, file_id: str, user: AgogeUser) -> dict:
         ref = self._file_ref(file_id)
 
         def claim(transaction):
             now = self.now()
-            file = self._read_file(ref, user, transaction)
+            file = self._read_file(ref, user, transaction, for_edit=True)
             checkout = _active_checkout(file, now)
             if checkout:
                 if checkout['owner_uid'] != user.uid:
@@ -192,7 +220,7 @@ class LabFiles:
             else:
                 updates = {'checkout': _new_checkout(user, now), 'pending_upload': None}
             transaction.update(ref, updates)
-            return _file_view({**file, **updates}, user, now)
+            return self._file_view({**file, **updates}, user, now)
 
         return self.db.transaction(claim)
 
@@ -201,13 +229,13 @@ class LabFiles:
 
         def release(transaction):
             now = self.now()
-            file = self._read_file(ref, user, transaction)
+            file = self._read_file(ref, user, transaction, for_edit=True)
             checkout = _active_checkout(file, now)
             if checkout and checkout['owner_uid'] != user.uid:
                 raise Conflict('Only the instructor who checked out the lab file can cancel the checkout.')
             updates = {'checkout': None, 'pending_upload': None}
             transaction.update(ref, updates)
-            return _file_view({**file, **updates}, user, now)
+            return self._file_view({**file, **updates}, user, now)
 
         return self.db.transaction(release)
 
@@ -218,7 +246,7 @@ class LabFiles:
 
         def reserve(transaction):
             now = self.now()
-            file = self._read_file(ref, user, transaction)
+            file = self._read_file(ref, user, transaction, for_edit=True)
             checkout = self._require_checkout(file, user, now)
             transaction.update(ref, {
                 'checkout': {**checkout, 'expires_at': now + CHECKOUT_DURATION},
@@ -243,9 +271,9 @@ class LabFiles:
         # Read the file and version together so a repeated request can recognize
         # a completed check-in even if its upload reservation has been cleared.
         def upload_state(transaction):
-            file = self._read_file(ref, user, transaction)
+            file = self._read_file(ref, user, transaction, for_edit=True)
             if self._published_upload(version_ref, user, transaction):
-                return _file_view(file, user, self.now()), None
+                return self._file_view(file, user, self.now()), None
             return None, self._require_upload(file, upload_id, user, self.now())
 
         result, upload = self.db.transaction(upload_state)
@@ -260,9 +288,9 @@ class LabFiles:
 
         def publish(transaction):
             now = self.now()
-            file = self._read_file(ref, user, transaction)
+            file = self._read_file(ref, user, transaction, for_edit=True)
             if self._published_upload(version_ref, user, transaction):
-                return _file_view(file, user, now)
+                return self._file_view(file, user, now)
             upload = self._require_upload(file, upload_id, user, now)
             version = {
                 **{field: upload[field] for field in UPLOAD_FIELDS},
@@ -280,12 +308,12 @@ class LabFiles:
             }
             transaction.create(version_ref, version)
             transaction.update(ref, updates)
-            return _file_view({**file, **updates}, user, now)
+            return self._file_view({**file, **updates}, user, now)
 
         return self.db.transaction(publish)
 
     def versions(self, file_id: str, user: AgogeUser, source: str = 'site') -> list[dict]:
-        if self._is_shared(source):
+        if self._is_curated(source):
             versions = self._shared_file(file_id)['versions'].values()
         else:
             ref = self._file_ref(file_id)
@@ -296,11 +324,9 @@ class LabFiles:
         )]
 
     def download(self, file_id: str, version_id: str, user: AgogeUser, source: str = 'site') -> dict:
-        source_project = None
-        if self._is_shared(source):
+        if self._is_curated(source):
             file = self._shared_file(file_id)
             version = file['versions'].get(_identifier(version_id))
-            source_project = self.shared_project
         else:
             ref = self._file_ref(file_id)
             self._read_file(ref, user)
@@ -312,7 +338,6 @@ class LabFiles:
             version_id,
             generation=version['generation'],
             filename=version['filename'],
-            source_project=source_project,
         )}
 
     def restore(self, file_id: str, version_id: str, user: AgogeUser) -> dict:
@@ -321,7 +346,7 @@ class LabFiles:
 
         def restore_version(transaction):
             now = self.now()
-            file = self._read_file(ref, user, transaction)
+            file = self._read_file(ref, user, transaction, for_edit=True)
             if _active_checkout(file, now):
                 raise Conflict('Check in or cancel the active checkout before restoring a version.')
             version = version_ref.get(transaction=transaction).to_dict()
@@ -333,26 +358,37 @@ class LabFiles:
                 'pending_upload': None,
             }
             transaction.update(ref, updates)
-            return _file_view({**file, **updates}, user, now)
+            return self._file_view({**file, **updates}, user, now)
 
         return self.db.transaction(restore_version)
 
-    def copy(self, file_id: str, name: str, user: AgogeUser, request_id: str) -> dict:
+    def copy(self, file_id: str, name: str, user: AgogeUser, request_id: str, source: str = 'shared') -> dict:
         _identifier(file_id)
         _identifier(request_id)
+        curated = self._is_curated(source)
         name = _text(name, 'Name', 100, required=True)
-        operation_id = sha256(f'{user.uid}:{request_id}'.encode()).hexdigest()
+        operation_id = sha256(f'{self.project}:{user.uid}:{request_id}'.encode()).hexdigest()
         ref = self.copies.document(operation_id)
         initial = None
         if not ref.get().exists:
-            source = self._shared_file(file_id)
-            source_version_id = source['current_version']['id']
+            if curated:
+                file = self._shared_file(file_id)
+                version = file['versions'][file['current_version']['id']]
+            else:
+                source_ref = self._file_ref(file_id)
+                file = self._read_file(source_ref, user)
+                if not file['current_version']:
+                    raise Conflict('Publish this lab file before copying it.')
+                version = self._version_ref(source_ref, file['current_version']['id']).get().to_dict()
+                if not version:
+                    raise NotFound('Lab file version was not found.')
             initial = {
                 'owner_uid': user.uid,
-                'source_project': self.shared_project,
+                'owner_project': self.project,
+                'source': source,
                 'source_file_id': file_id,
-                'source_version': source['versions'][source_version_id],
-                'fields': _file_fields({**source, 'name': name}),
+                'source_version': version,
+                'fields': _file_fields({**file, 'name': name}),
                 'file_id': uuid4().hex,
                 'version_id': uuid4().hex,
                 'rewrite_token': None,
@@ -367,13 +403,12 @@ class LabFiles:
             if operation is None:
                 # An operation is only removed by administrative maintenance.
                 raise Conflict('Start a new request to copy this lab file.')
-            if (operation['owner_uid'] != user.uid or operation['source_file_id'] != file_id
+            if (operation['owner_project'] != self.project or operation['owner_uid'] != user.uid
+                    or operation['source_file_id'] != file_id or operation['source'] != source
                     or operation['fields']['name'] != name):
                 raise Conflict('This copy request already belongs to a different source or name.')
             if operation['ready']:
                 return None, self._copy_status(operation, user, transaction)
-            if operation['source_project'] != self.shared_project or self.shared_project != self.parent_project:
-                raise ServiceUnavailable('The source lab file library is no longer configured.')
             now = self.now()
             if (lease := operation.get('step_lease')) and lease['expires_at'] > now:
                 return None, {'status': 'copying'}
@@ -392,7 +427,6 @@ class LabFiles:
             progress = self.storage.advance_copy(
                 file_id,
                 source_version['id'],
-                source_project=operation['source_project'],
                 source_generation=source_version['generation'],
                 file_id=operation['file_id'],
                 version_id=operation['version_id'],
@@ -430,7 +464,7 @@ class LabFiles:
         if not operation['ready']:
             return {'status': 'copying'}
         file = self._read_file(self._file_ref(operation['file_id']), user, transaction)
-        return {'status': 'ready', 'item': _file_view(file, user, self.now())}
+        return {'status': 'ready', 'item': self._file_view(file, user, self.now())}
 
     def _publish_copy(self, operation: dict, generation: str, user: AgogeUser, transaction) -> dict:
         now = self.now()
@@ -445,6 +479,7 @@ class LabFiles:
         file = {
             'id': operation['file_id'],
             **operation['fields'],
+            'owner_project': operation['owner_project'],
             'creator_uid': user.uid,
             'checkout': _new_checkout(user, now),
             'current_version': _version_view(version),
@@ -454,7 +489,7 @@ class LabFiles:
         ref = self._file_ref(operation['file_id'])
         transaction.create(ref, file)
         transaction.create(self._version_ref(ref, version['id']), version)
-        return _file_view(file, user, now)
+        return self._file_view(file, user, now)
 
     def _file_ref(self, file_id: str):
         return self.files.document(_identifier(file_id))
@@ -463,11 +498,12 @@ class LabFiles:
     def _version_ref(file_ref, version_id: str):
         return file_ref.collection('versions').document(_identifier(version_id))
 
-    @staticmethod
-    def _read_file(ref, user: AgogeUser, transaction=None) -> dict:
+    def _read_file(self, ref, user: AgogeUser, transaction=None, *, for_edit: bool = False) -> dict:
         file = ref.get(transaction=transaction).to_dict()
-        if not file or not _visible(file, user):
+        if not file or not self._visible(file, user):
             raise NotFound('Lab file was not found.')
+        if for_edit and file.get('owner_project') != self.project:
+            raise Forbidden('Only the managing site can edit this lab file. You can create a copy for your site.')
         return file
 
     @staticmethod
@@ -494,7 +530,7 @@ class LabFiles:
         return True
 
     @staticmethod
-    def _is_shared(source: str) -> bool:
+    def _is_curated(source: str) -> bool:
         if source not in ('site', 'shared'):
             raise BadRequest('Unknown lab file source.')
         return source == 'shared'
@@ -507,11 +543,7 @@ class LabFiles:
         return file
 
     def _shared_files(self) -> dict[str, dict]:
-        if not self.shared_project:
-            return {}
-        if self.shared_project != self.parent_project:
-            raise ServiceUnavailable('The shared lab file library must use the configured parent project.')
-        manifest = self.storage.shared_catalog(self.shared_project)
+        manifest = self.storage.shared_catalog()
         if manifest is None:
             return {}
         try:

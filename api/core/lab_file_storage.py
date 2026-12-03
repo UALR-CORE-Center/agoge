@@ -1,4 +1,4 @@
-"""Private Cloud Storage transfers for immutable lab file versions."""
+"""Private Cloud Storage transfers for the shared lab file library."""
 
 from __future__ import annotations
 
@@ -37,18 +37,20 @@ _PROVIDER_ERRORS = (GoogleAPIError, GoogleAuthError, RequestException, InvalidRe
 
 
 class LabFileStorage:
-    def __init__(self, project: str, storage_client: storage.Client | None = None, *,
+    def __init__(self, parent_project: str, storage_client: storage.Client | None = None, *,
                  project_number: str | int | None = None) -> None:
-        self._project = project
+        if not isinstance(parent_project, str) or not _PROJECT_ID.fullmatch(parent_project):
+            raise ServiceUnavailable('The shared lab file storage project is not configured correctly.')
+        self._parent_project = parent_project
         self._project_number = str(project_number)
         self._storage = storage_client
-        self._bucket_name = self._bucket_for(project)
-        self._local_bucket: storage.Bucket | None = None
+        self._bucket_name = f'{parent_project}-shared-lab-files'
+        self._bucket: storage.Bucket | None = None
 
     @property
     def storage(self) -> storage.Client:
         if self._storage is None:
-            self._storage = storage.Client(project=self._project)
+            self._storage = storage.Client(project=self._parent_project)
         return self._storage
 
     def begin_upload(self, file_id: str, version_id: str, *, size_bytes: int,
@@ -60,7 +62,7 @@ class LabFileStorage:
         if origin is not None:
             self._validate_origin(origin)
 
-        self._site_bucket()
+        self._verified_bucket()
         path = f'/{self._bucket_name}/{name}'
         headers = {
             'Content-Type': 'application/octet-stream',
@@ -91,7 +93,7 @@ class LabFileStorage:
         name = self._object_name(file_id, version_id)
         self._validate_upload(size_bytes, crc32c)
         try:
-            blob = self._site_bucket().get_blob(name, timeout=_REQUEST_TIMEOUT, retry=None)
+            blob = self._verified_bucket().get_blob(name, timeout=_REQUEST_TIMEOUT, retry=None)
         except _PROVIDER_ERRORS as exc:
             raise ServiceUnavailable('Lab file storage could not verify the upload. Try again.') from exc
         if blob is None:
@@ -100,14 +102,11 @@ class LabFileStorage:
             raise BadRequest('The uploaded file does not match the declared size and checksum.')
         return self._stored_generation(blob)
 
-    def download(self, file_id: str, version_id: str, *, generation: str, filename: str,
-                 source_project: str | None = None) -> str:
+    def download(self, file_id: str, version_id: str, *, generation: str, filename: str) -> str:
         name = self._object_name(file_id, version_id)
         generation_number = self._generation_number(generation)
         try:
-            bucket = (self.storage.bucket(self._bucket_for(source_project, shared=True))
-                      if source_project is not None else self._site_bucket())
-            blob = bucket.get_blob(
+            blob = self._verified_bucket().get_blob(
                 name, generation=generation_number, timeout=_REQUEST_TIMEOUT, retry=None,
             )
             if blob is None:
@@ -122,8 +121,7 @@ class LabFileStorage:
             raise ServiceUnavailable('Lab file storage could not prepare the download. Try again.') from exc
 
     def advance_copy(self, source_file_id: str, source_version_id: str, *, source_generation: str, file_id: str,
-                     version_id: str, size_bytes: int, crc32c: str, source_project: str | None = None,
-                     token: str | None = None) -> dict[str, str | None]:
+                     version_id: str, size_bytes: int, crc32c: str, token: str | None = None) -> dict[str, str | None]:
         """Run one copy step, or recover a copy that finished before its state was saved."""
         source_name = self._object_name(source_file_id, source_version_id)
         destination_name = self._object_name(file_id, version_id)
@@ -131,13 +129,11 @@ class LabFileStorage:
         self._validate_upload(size_bytes, crc32c)
         deadline = monotonic() + _COPY_STEP_TIMEOUT
         try:
-            current_bucket = self._site_bucket(timeout=self._copy_timeout(deadline))
-            destination = current_bucket.get_blob(destination_name, timeout=self._copy_timeout(deadline), retry=None)
+            bucket = self._verified_bucket(timeout=self._copy_timeout(deadline))
+            destination = bucket.get_blob(destination_name, timeout=self._copy_timeout(deadline), retry=None)
             if destination is not None:
                 return self._verified_copy(destination, size_bytes, crc32c)
 
-            bucket = (self.storage.bucket(self._bucket_for(source_project, shared=True))
-                      if source_project is not None else current_bucket)
             if token is None:
                 source = bucket.get_blob(
                     source_name, generation=generation, timeout=self._copy_timeout(deadline), retry=None,
@@ -149,14 +145,14 @@ class LabFileStorage:
             else:
                 source = bucket.blob(source_name, generation=generation)
 
-            destination = current_bucket.blob(destination_name)
+            destination = bucket.blob(destination_name)
             try:
                 next_token, _, _ = destination.rewrite(
                     source, token=token, if_generation_match=0, if_source_generation_match=generation,
                     timeout=self._copy_timeout(deadline), retry=None,
                 )
             except StoragePreconditionFailed as exc:
-                destination = current_bucket.get_blob(destination_name, timeout=self._copy_timeout(deadline), retry=None)
+                destination = bucket.get_blob(destination_name, timeout=self._copy_timeout(deadline), retry=None)
                 if destination is None:
                     raise Conflict('The selected lab file version changed while it was being copied.') from exc
                 return self._verified_copy(destination, size_bytes, crc32c)
@@ -172,10 +168,9 @@ class LabFileStorage:
                 return {'generation': None, 'token': None}
             raise ServiceUnavailable('Lab file storage could not copy the selected version. Try again.') from exc
 
-    def shared_catalog(self, source_project: str) -> dict | None:
-        bucket_name = self._bucket_for(source_project, shared=True)
+    def shared_catalog(self) -> dict | None:
         try:
-            blob = self.storage.bucket(bucket_name).get_blob('catalog.json', timeout=_REQUEST_TIMEOUT, retry=None)
+            blob = self._verified_bucket().get_blob('catalog.json', timeout=_REQUEST_TIMEOUT, retry=None)
             if blob is None:
                 return None
             if blob.size is None or blob.size > _MANIFEST_LIMIT:
@@ -191,27 +186,21 @@ class LabFileStorage:
         except (*_PROVIDER_ERRORS, ValueError, RecursionError) as exc:
             raise ServiceUnavailable('Lab file storage could not read the shared lab file catalog.') from exc
 
-    def _site_bucket(self, *, timeout: float = _REQUEST_TIMEOUT) -> storage.Bucket:
-        if self._local_bucket is not None:
-            return self._local_bucket
+    def _verified_bucket(self, *, timeout: float = _REQUEST_TIMEOUT) -> storage.Bucket:
+        if self._bucket is not None:
+            return self._bucket
         if not _GENERATION.fullmatch(self._project_number):
-            raise ServiceUnavailable('The site project number is missing or invalid for Lab files.')
+            raise ServiceUnavailable('The shared project number is missing or invalid for Lab files.')
         try:
             bucket = self.storage.get_bucket(self._bucket_name, timeout=timeout, retry=None)
         except _PROVIDER_ERRORS as exc:
-            raise ServiceUnavailable('Ask a site administrator to configure the Lab Files Bucket.') from exc
+            raise ServiceUnavailable('Ask an administrator to configure shared Lab files storage.') from exc
         policy = bucket.iam_configuration
         if (str(bucket.project_number) != self._project_number or not policy.uniform_bucket_level_access_enabled
                 or policy.public_access_prevention != 'enforced'):
-            raise ServiceUnavailable('Lab file storage does not match the site’s private bucket configuration.')
-        self._local_bucket = bucket
+            raise ServiceUnavailable('Lab file storage does not match the shared project’s private bucket configuration.')
+        self._bucket = bucket
         return bucket
-
-    @staticmethod
-    def _bucket_for(project: str, *, shared: bool = False) -> str:
-        if not isinstance(project, str) or not _PROJECT_ID.fullmatch(project):
-            raise ServiceUnavailable('The lab file storage project is not configured correctly.')
-        return f'{project}-shared-lab-files' if shared else f'{project}-lab-files'
 
     @staticmethod
     def _object_name(file_id: str, version_id: str) -> str:

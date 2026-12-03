@@ -29,6 +29,8 @@ export interface LabFileVersion {
 export interface LabFile extends LabFileCreate {
     id: string;
     source: LabFileSource;
+    can_edit: boolean;
+    owner_project: string | null;
     checkout: {by: string; expires_at: string; mine: boolean} | null;
     current_version: LabFileVersion | null;
 }
@@ -124,7 +126,7 @@ export const labFilesService = {
     download: (id: string, versionId: string, source: LabFileSource = "site") =>
         apiService.get<{url: string}>(`${versionPath(id, versionId)}download/`, {source}),
     restore: (id: string, versionId: string) => apiService.post<LabFile>(`${versionPath(id, versionId)}restore/`, {}),
-    copy: (id: string, name: string, requestId: string) =>
-        apiService.post<LabFileCopyResult>(`${filePath(id)}copy/`, {name, request_id: requestId}),
+    copy: (id: string, name: string, requestId: string, source: LabFileSource) =>
+        apiService.post<LabFileCopyResult>(`${filePath(id)}copy/`, {name, request_id: requestId, source}),
     uploadVersion,
 };

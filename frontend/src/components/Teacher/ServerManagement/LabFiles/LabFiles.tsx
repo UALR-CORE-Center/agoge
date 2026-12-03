@@ -81,7 +81,7 @@ const LabFiles = ({active, userId}: {active: boolean; userId: string}) => {
     const query = filter.trim().toLowerCase();
     const visibleFiles = files.filter(item => [
         item.name, item.description, item.board_model, item.architecture, item.current_version?.filename,
-        labFileKindLabels[item.kind],
+        labFileKindLabels[item.kind], item.owner_project,
     ].some(value => value?.toLowerCase().includes(query)))
         .sort((first, second) => first.name.localeCompare(second.name));
     const busy = Boolean(working) || loading;
@@ -127,7 +127,7 @@ const LabFiles = ({active, userId}: {active: boolean; userId: string}) => {
                                         </Typography>
                                         {item.description && <Typography variant="body2" sx={{mt: 0.5}}>{item.description}</Typography>}
                                         <Chip size="small" variant="outlined" sx={{mt: 0.75}}
-                                            label={item.source === 'shared' ? 'Shared across sites' : 'This site only'} />
+                                            label={item.can_edit ? 'Managed by this site' : `Managed by ${item.owner_project ?? 'a shared-project administrator'}`} />
                                     </TableCell>
                                     <TableCell sx={{minWidth: 125, maxWidth: 215, overflowWrap: 'anywhere'}}>
                                         {item.current_version ? <>
@@ -148,16 +148,16 @@ const LabFiles = ({active, userId}: {active: boolean; userId: string}) => {
                                     </TableCell>
                                     <TableCell sx={{minWidth: 230, maxWidth: 320}}>
                                         <Stack direction="row" gap={0.5} flexWrap="wrap">
-                                            {item.source === 'shared' && item.current_version && (
+                                            {!item.can_edit && item.current_version && (
                                                 <Button size="small" variant="outlined" disabled={busy}
-                                                    onClick={() => openDialog({type: 'copy', item})}>Copy to this site</Button>
+                                                    onClick={() => openDialog({type: 'copy', item})}>Create editable copy</Button>
                                             )}
-                                            {item.source === 'site' && !item.checkout && (
+                                            {item.can_edit && !item.checkout && (
                                                 <Button size="small" variant="outlined" disabled={busy}
                                                     aria-label={`Check out ${item.name}`}
                                                     onClick={() => void act(item, 'checkout')}>Check out</Button>
                                             )}
-                                            {item.source === 'site' && item.checkout?.mine && <>
+                                            {item.can_edit && item.checkout?.mine && <>
                                                 <Button size="small" variant="outlined" disabled={busy}
                                                     aria-label={`Check in ${item.name}`}
                                                     onClick={() => openDialog({type: 'upload', item})}>Check in</Button>
@@ -181,15 +181,15 @@ const LabFiles = ({active, userId}: {active: boolean; userId: string}) => {
                 </TableContainer>
             )}
             {dialog?.type === 'upload' && <LabFileUploadDialog item={dialog.item} onDraft={updateFile}
-                onPublished={item => finish(item, `${item.name} was published.`)} onClose={() => setDialog(undefined)} />}
+                onPublished={item => finish(item, `${item.name} was published for all connected sites.`)} onClose={() => setDialog(undefined)} />}
             {dialog?.type === 'copy' && <LabFileCopyDialog item={dialog.item} userId={userId} copyRequests={copyRequests.current}
                 onClose={() => setDialog(undefined)}
                 onCopied={item => {
                     setFilter('');
-                    finish(item, `${item.name} was copied to this site.`);
+                    finish(item, `${item.name} was copied to the shared catalog. Your site manages the copy.`);
                 }} />}
             {dialog?.type === 'history' && <LabFileHistoryDialog item={dialog.item} onClose={() => setDialog(undefined)}
-                onRestored={item => finish(item, `Version ${item.current_version?.number} is now current for ${item.name}.`)} />}
+                onRestored={item => finish(item, `Version ${item.current_version?.number} of ${item.name} is now current for all connected sites.`)} />}
         </Stack>
     );
 };

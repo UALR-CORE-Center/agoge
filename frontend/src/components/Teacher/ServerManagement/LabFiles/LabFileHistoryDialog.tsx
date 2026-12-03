@@ -68,7 +68,7 @@ export const LabFileHistoryDialog = ({item, onRestored, onClose}: Props) => {
                     {loading && <LinearProgress aria-label="Loading versions" />}
                     {error && <Alert severity="error">{error}</Alert>}
                     {!loading && !versions.length && !error && <Typography>No published versions yet.</Typography>}
-                    {item.source === 'site' && !!item.checkout && versions.length > 1 && (
+                    {item.can_edit && !!item.checkout && versions.length > 1 && (
                         <Typography variant="body2" color="text.secondary">
                             Release the checkout before making another version current.
                         </Typography>
@@ -91,7 +91,7 @@ export const LabFileHistoryDialog = ({item, onRestored, onClose}: Props) => {
                                     <Stack direction="row" spacing={1} sx={{mt: 0.5}}>
                                         <Button size="small" disabled={pending} onClick={() => void download(version)}
                                             aria-label={`Download version ${version.number}`}>Download</Button>
-                                        {item.source === 'site' && !current && <Button size="small" disabled={pending || !!item.checkout}
+                                        {item.can_edit && !current && <Button size="small" disabled={pending || !!item.checkout}
                                             onClick={() => setSelected(version)} aria-label={`Make version ${version.number} current`}>
                                             Make current
                                         </Button>}
@@ -101,7 +101,7 @@ export const LabFileHistoryDialog = ({item, onRestored, onClose}: Props) => {
                         })}
                     </Stack>}
                     {selected && <Alert severity="info">
-                        Version {selected.number} will become the current download. All published versions will remain in the history.
+                        Version {selected.number} will become the current download for all connected sites. All published versions will remain in the history.
                     </Alert>}
                 </Stack>
             </DialogContent>
