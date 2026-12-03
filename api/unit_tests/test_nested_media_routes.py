@@ -12,6 +12,7 @@ import dependencies
 from common.constants.database import DbCollections
 from common.constants.nested import (NESTED_MEDIA_KEEP_CUSTOM_TIME, NESTED_MEDIA_MAX_BYTES, NESTED_MEDIA_SIGNED_HEADERS,
                                      NESTED_UPLOAD_URL_TTL_SECONDS)
+from common.utilities.gcp import storage_signing
 from core.compute.nested import media as media_module
 from core.compute.nested.media import media_format
 from routers import compute_image as compute_image_module
@@ -363,7 +364,7 @@ def test_delete_unknown_media_is_404(world):
 def test_metadata_credentials_sign_through_iam_with_their_own_token(monkeypatch):
     credentials = MagicMock(spec=['refresh', 'service_account_email', 'token'],
                             service_account_email='agoge-service@p.iam.gserviceaccount.com', token='tok')
-    monkeypatch.setattr(media_module.google.auth, 'default', lambda scopes: (credentials, 'p'))
+    monkeypatch.setattr(storage_signing.google.auth, 'default', lambda scopes: (credentials, 'p'))
 
     kwargs = media_module.NestedMedia._signing_kwargs()
 
@@ -372,7 +373,7 @@ def test_metadata_credentials_sign_through_iam_with_their_own_token(monkeypatch)
 
 
 def test_credentials_that_can_sign_are_used_directly(monkeypatch):
-    credentials = MagicMock(spec=media_module.Signing)
-    monkeypatch.setattr(media_module.google.auth, 'default', lambda scopes: (credentials, 'p'))
+    credentials = MagicMock(spec=storage_signing.Signing)
+    monkeypatch.setattr(storage_signing.google.auth, 'default', lambda scopes: (credentials, 'p'))
 
     assert media_module.NestedMedia._signing_kwargs() == {'credentials': credentials}

@@ -193,6 +193,7 @@ def test_all_apis_are_enabled_in_one_deduplicated_call(monkeypatch):
     services = shlex.split(run.call_args.args[0])[3:-1]
     assert len(services) == len(set(services))
     assert set(services) == {item.value.split()[-1] for item in ShellCommands.EnableAPIs}
+    assert 'iamcredentials.googleapis.com' in services
 
 
 @pytest.mark.parametrize('api_ok', [True, False])

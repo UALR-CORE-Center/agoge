@@ -2,10 +2,7 @@
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional, Tuple, get_args
 
-import google.auth
 from google.api_core.exceptions import GoogleAPIError, NotFound as GcsNotFound
-from google.auth.credentials import Signing
-from google.auth.transport.requests import Request as AuthRequest
 from google.cloud import storage
 
 from common.constants.database import DATABASE_NAME, DatabaseTypes, DbCollections
@@ -19,6 +16,7 @@ from common.models.model_validators.model_validator import ModelValidator
 from common.models.users import AgogeUser
 from common.utilities.gcp.cloud_env import CloudEnv
 from common.utilities.gcp.cloud_logger import Logger, LoggerNames
+from common.utilities.gcp.storage_signing import storage_signing_kwargs
 from common.utilities.id_generator import IdGenerator
 
 # Longest first, so "disk.img.xz" is img.xz rather than an unknown "xz".
@@ -169,12 +167,4 @@ class NestedMedia:
             raise BadRequest(f'os_id {os_id} is not an enabled catalog entry.')
         return entry
 
-    @staticmethod
-    def _signing_kwargs() -> dict:
-        # Cloud Run's metadata credentials hold no private key, so the URL is signed through IAM signBlob with the
-        # service account's own token; that call is what needs serviceAccountTokenCreator on itself.
-        credentials, _ = google.auth.default(scopes=['https://www.googleapis.com/auth/cloud-platform'])
-        if isinstance(credentials, Signing):
-            return {'credentials': credentials}
-        credentials.refresh(AuthRequest())
-        return {'service_account_email': credentials.service_account_email, 'access_token': credentials.token}
+    _signing_kwargs = staticmethod(storage_signing_kwargs)

@@ -23,7 +23,8 @@ Choose expiration dates and capacities conservatively. Allow time for late work,
 | Create a specification | **Teachers → Lab Catalog → Create specification → Lab type → Continue** |
 | View, edit, or download a specification | **Teachers → Lab Catalog → select the specification name** |
 | Validate or replace a JSON file | **Teachers → Lab Catalog → specification row menu** |
-| Manage reusable server images | **Teachers → Manage Servers** |
+| Manage Compute Engine images | **Teachers → Manage Servers → Server images** |
+| Manage Raspberry Pi images and lab configuration files | **Teachers → Manage Servers → Lab files** |
 | Configure your LMS connection | Account menu → **Settings** |
 
 ## Build a Lab from the catalog
@@ -461,6 +462,17 @@ To recover after pulling these fixes:
 If the disk is ARM64 and the VM is E2, recovery requires a fresh AMD64 image
 and disk. Increasing disk size, changing SSH keys, or toggling Secure Boot
 does not convert an ARM operating system into an x86 operating system.
+
+## Manage lab files
+
+Open **Teachers → Manage Servers → Lab files** for Raspberry Pi disk images, configuration files, and other files you maintain for a physical lab. Agoge stores these files in your site's Cloud Storage bucket. Use your usual Raspberry Pi imaging or configuration tool to apply the downloaded file to the lab equipment.
+
+1. Select **Upload file**, choose the file type and the file to upload, and enter a name and description you and other instructors can recognize. For a Raspberry Pi image, include the board model and architecture so others can choose a compatible image.
+2. Use **Check out** on a site file when you plan to make changes. Work on the downloaded copy with your usual tools. The status shows when the checkout expires. Other instructors can still download the current published version during checkout.
+3. Choose **Check in**, select your updated file, and add a change note. The upload shows progress and Agoge verifies the file size and checksum before publishing. If a large upload is interrupted, use **Retry upload** to continue with the same file. Choose **Cancel checkout** when you want to release the checkout and keep the current version.
+4. Open **Version history** to download a previous version or make it the current version again. Use **Copy to this site** on a shared file to create your own copy for checkout and check-in. Changes to that copy stay with your site.
+
+If the storage setup message appears, ask your Agoge administrator to [configure the Lab files bucket](../operations/shared-project-setup.md#lab-files-storage).
 
 ## Create, restore, and delete snapshots
 

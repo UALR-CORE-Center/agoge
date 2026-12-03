@@ -32,6 +32,7 @@ from routers.ctf_board import ctf_board_router
 from routers.digital_twin import digital_twin_router
 from routers.docs import docs_router
 from routers.guacamole import guacamole_router
+from routers.lab_files import lab_files_router
 from routers.lab_specs import lab_spec_router
 from routers.llm_agent import llm_agent_router
 from routers.project import project_router
@@ -94,6 +95,7 @@ app.include_router(ctf_board_router)
 app.include_router(docs_router)
 app.include_router(digital_twin_router)
 app.include_router(guacamole_router)
+app.include_router(lab_files_router)
 app.include_router(lab_spec_router)
 app.include_router(assessment_http_test_router)
 app.include_router(unit_router)

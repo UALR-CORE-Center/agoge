@@ -45,6 +45,7 @@ class SetupOptions(bytes, Enum):
     WIREGUARD_LAB_TEMPLATE = (24, "Upload WireGuard Community Lab Template")
     NESTED_MEDIA_BUCKET = (25, "Configure Nested Image Media Bucket")
     NESTED_OS_CATALOG = (26, "Synchronize Nested Guest OS Catalog")
+    LAB_FILES_BUCKET = (27, "Configure Lab Files Bucket")
 
     # Environment & Quotas
     ENV = (10, "Synchronize Environment Variables")
@@ -115,6 +116,7 @@ category_menu = {
             (SetupOptions.WIREGUARD_LAB_TEMPLATE, SetupOptions.WIREGUARD_LAB_TEMPLATE.description),
             (SetupOptions.NESTED_MEDIA_BUCKET, SetupOptions.NESTED_MEDIA_BUCKET.description),
             (SetupOptions.NESTED_OS_CATALOG, SetupOptions.NESTED_OS_CATALOG.description),
+            (SetupOptions.LAB_FILES_BUCKET, SetupOptions.LAB_FILES_BUCKET.description),
             (SetupOptions.BACK, SetupOptions.BACK.description),
         ],
     },

@@ -84,3 +84,5 @@ class DbCollections(str, Enum):
     CTF_LOG = 'agoge-ctf-log'
     NESTED_OS_CATALOG = 'nested-os-catalog'
     NESTED_MEDIA = 'nested-media'
+    LAB_FILES = 'lab-files'
+    LAB_FILE_COPIES = 'lab-file-copies'

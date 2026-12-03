@@ -214,3 +214,71 @@ The deployment account needs `secretmanager.secrets.getIamPolicy` and `secretman
 These checks run for full installs, updates, API-only deployments, and cloud-function-only deployments. Permission or version failures stop that deployment before the build starts. Frontend-only deployments and projects using only local keys do not require parent-secret IAM access. API provider keys are never written to frontend build files.
 
 Deploy both the API and cloud functions when adopting this change. To return a shared key to local storage, choose **L** or **C**. Old local versions are not deleted by selecting **P**, and switching back to local does not automatically revoke previously granted IAM access; a parent-project administrator can revoke the no-longer-needed secret binding after all consumers have moved.
+
+## Lab files storage
+
+The **Lab files** tab in **Teachers → Manage Servers** uses a private Cloud Storage bucket in each site project. Set up the bucket before instructors start uploading Raspberry Pi disk images or configuration files.
+
+1. For an existing project, enable the IAM Service Account Credentials API if needed.
+
+   ```sh
+   gcloud services enable iamcredentials.googleapis.com --project=SITE_PROJECT
+   ```
+
+2. Run `python setup.py`, select the site project, and choose **Server Images & Build Specs → Configure Lab Files Bucket**. Setup creates `SITE_PROJECT-lab-files` in the site's configured region with uniform bucket-level access and public access prevention. For an existing bucket of the same name, ensure that the site project owns it and has both protections enabled before rerunning setup.
+3. Choose **Application Installation and Updates → Update Main Application Only** and select both the frontend and API. Open the **Lab files** tab and upload, download, and check in a small test file to verify the site's setup before transferring disk images.
+
+Setup grants `roles/storage.bucketViewer`, `roles/storage.objectCreator`, and `roles/storage.objectViewer` on the site bucket to `agoge-service@SITE_PROJECT.iam.gserviceaccount.com`. These grants let the API verify the bucket's ownership and privacy settings and manage file uploads and downloads. It grants `roles/iam.serviceAccountTokenCreator` on that service account to itself so the API can sign short-lived download URLs. The setup operator needs permission to read, create and update the site bucket, manage its IAM policy, and manage the IAM policy on the service account. Rerun the setup menu operation if the application's configured origin changes. The browser sends file bytes directly to Cloud Storage in resumable uploads. Keep published objects and their exact generations available for version history. See [Cloud Storage signed URLs](https://cloud.google.com/storage/docs/access-control/signed-urls) and [bucket CORS settings](https://cloud.google.com/storage/docs/cross-origin).
+
+### Optional shared lab files catalog
+
+A parent project administrator can give specific sites read access to a catalog of distributable files. Create a dedicated bucket named `PARENT_PROJECT-shared-lab-files` owned by the site's configured `parent_project`, with uniform bucket-level access and public access prevention. Instructors can download shared versions or copy a shared file to their site for editing. The parent administrator publishes shared versions directly to Cloud Storage.
+
+1. Upload each version at `files/<file-id>/versions/<version-id>`. Use a new version ID for each revision and keep every referenced object generation available.
+2. Upload `catalog.json` at the root of the bucket after the referenced objects are available. The manifest can be up to 1 MiB. The file and version IDs use 32 lowercase hexadecimal characters. Fill in `size`, `crc32c`, and `generation` from the uploaded object's metadata. The size is in bytes, the CRC32C is a base64 string, and the generation is a decimal string. `current_version_id` selects the published version instructors see first. Accepted file types are `raspberry_pi_image`, `configuration`, and `other`. A Raspberry Pi image requires `board_model` and `architecture`.
+
+   ```json
+   {
+     "files": [
+       {
+         "id": "e4bb3806d3644c01a39bd9b7de94eb89",
+         "name": "Raspberry Pi trainer",
+         "description": "SD card image for the telemetry trainer",
+         "kind": "raspberry_pi_image",
+         "board_model": "Raspberry Pi 5",
+         "architecture": "arm64",
+         "current_version_id": "ba9aebfc04a94933aa2357d1d8a35501",
+         "versions": [
+           {
+             "id": "ba9aebfc04a94933aa2357d1d8a35501",
+             "number": 1,
+             "filename": "telemetry-pi5.img.xz",
+             "size": 1004965888,
+             "crc32c": "VuA4tg==",
+             "change_note": "First release",
+             "created_at": "2026-12-03T18:00:00Z",
+             "object_name": "files/e4bb3806d3644c01a39bd9b7de94eb89/versions/ba9aebfc04a94933aa2357d1d8a35501",
+             "generation": "1796320800000000"
+           }
+         ]
+       }
+     ]
+   }
+   ```
+
+3. Grant Object Viewer on the dedicated bucket to the authorized site API account.
+
+   ```sh
+   gcloud storage buckets add-iam-policy-binding gs://PARENT_PROJECT-shared-lab-files \
+     --member=serviceAccount:agoge-service@SITE_PROJECT.iam.gserviceaccount.com \
+     --role=roles/storage.objectViewer
+   ```
+
+4. Set the shared project on the site's API. Its value must match the site's configured `parent_project`.
+
+   ```sh
+   gcloud run services update agoge-api --project=SITE_PROJECT --region=SITE_REGION \
+     --update-env-vars=AGOGE_LAB_FILES_SHARED_PROJECT=PARENT_PROJECT
+   ```
+
+To disconnect a site, remove `AGOGE_LAB_FILES_SHARED_PROJECT` from its API service and remove that site's Object Viewer binding on the shared bucket.
