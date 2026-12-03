@@ -32,6 +32,7 @@ from common.utilities.id_generator import IdGenerator
 from common.utilities.timestamps import Timestamps
 
 from core.unit import Unit
+from core.workout_topology import build_workout_topology, hidden_server_names, visible_shared_servers
 from utilities.lms.lms_canvas import LMSCanvas
 
 
@@ -80,21 +81,55 @@ class Workout:
         if workout := self.db.get(collection_name=self.collection, doc_id=build_id):
             if as_dict:
                 return workout
-            else:
-                cleaned = self._clean_object(workout)
-                try:
-                    return self.workout_validator.load(cleaned)
-                except ValidationError:
-                    raise BadRequest
+            return self._student_workout(workout)
         raise NotFound
+
+    def _student_workout(self, document: dict) -> WorkoutModel:
+        try:
+            return self.workout_validator.load(self._clean_object(document))
+        except ValidationError:
+            raise BadRequest
 
     def get_all_data(
         self,
         build_id: str
     ) -> dict:
-        workout = self.get(build_id)
-        servers = self._get_servers(build_id)
-        return {'workout': workout, 'servers': servers}
+        document = self.get(build_id, as_dict=True)
+        exclusions = hidden_server_names(document.get('servers') or [], build_id)
+        workout = self._student_workout(document)
+        if workout.id != build_id:
+            raise NotFound
+        unit = self.db.get(collection_name=DbCollections.UNIT, doc_id=workout.parent_id) or {}
+        if unit.get('id') != workout.parent_id:
+            unit = {}
+        exclusions.update(hidden_server_names(unit.get('servers') or [], workout.parent_id))
+        records = [server for server in self._get_server_records(build_id) if server.get('parent_id') == build_id]
+        exclusions.update(hidden_server_names(records, build_id))
+        excluded_names = exclusions | {f'{build_id}-{name}' for name in exclusions}
+        if workout.servers:
+            workout.servers = [server for server in workout.servers if server.name not in excluded_names]
+        if workout.proxy_connections:
+            workout.proxy_connections = [
+                connection for connection in workout.proxy_connections if connection.server not in excluded_names
+            ]
+
+        servers = [
+            ServerResponse(**server) for server in records
+            if not server.get('hidden', False) and server.get('human_interaction')
+            and server.get('name') not in excluded_names
+        ]
+        shared_records = [
+            record for name in visible_shared_servers(unit)
+            if (record := self.db.get(
+                collection_name=DbCollections.SERVER, doc_id=f'{workout.parent_id}-{name}',
+            ))
+        ]
+        remote_lease = (
+            self.db.get(collection_name=DbCollections.WIREGUARD_LEASE, doc_id=workout.parent_id) or {}
+            if unit.get('wireguard_lease') else {}
+        )
+        topology = build_workout_topology(workout, records, unit, shared_records, remote_lease, exclusions)
+        return {'workout': workout, 'servers': servers, 'topology': topology}
 
     def list(
         self,
@@ -128,6 +163,8 @@ class Workout:
                         workouts.append(workout)
 
             if workouts:
+                if student:
+                    workouts = self._clean_object(workouts)
                 return self.workout_validator.load(workouts, halt_on_error=False)
             else:
                 raise NotFound(message="No builds found for given filter")
@@ -346,7 +383,7 @@ class Workout:
                     f'not contain a valid JSON object. Ignoring ...',
                     **log_args
                 )
-            return self.workout['assessment']
+            return self._student_assessment(self.workout['assessment'])
         else:
             self.logger.error(
                 f"{self.class_name}:{build_id} - Auto assessment error for workout. "
@@ -510,23 +547,14 @@ class Workout:
         else:
             return None, None
 
-    def _get_servers(
+    def _get_server_records(
         self,
-        build_id: str,
-    ) -> List[ServerResponse]:
-        servers = self.db.query(
+        parent_id: str,
+    ) -> List[dict]:
+        return self.db.query(
             collection_name=DbCollections.SERVER,
-            filters=[('parent_id', DbOperators.EQUAL, build_id)]
-        )
-        if not servers:
-            return []
-
-        servers_resp = []
-        for server in servers:
-            # Only passes through servers that are hidden and have a human_interaction
-            if not server.get('hidden', False) and server.get('human_interaction'):
-                servers_resp.append(ServerResponse(**server))
-        return servers_resp
+            filters=[('parent_id', DbOperators.EQUAL, parent_id)]
+        ) or []
 
     def _evaluate_question(
         self,
@@ -543,7 +571,7 @@ class Workout:
 
         Returns: Correct (bool), Update Obj(bool)
         """
-        for question in self.workout['assessment']['questions']:
+        for question in self.workout['assessment'].get('questions') or []:
             if question['id'] != question_key:
                 continue
 
@@ -644,6 +672,8 @@ class Workout:
             if servers := workouts.get('servers'):
                 workouts['servers'] = [server for server in servers if not server.get('hidden', False)]
             if assessment := workouts.get('assessment'):
+                assessment = self._student_assessment(assessment)
+                workouts['assessment'] = assessment
                 if questions := assessment.get('questions', []):
                     for question in questions:
                         question['answer'] = ''
@@ -652,6 +682,11 @@ class Workout:
                     for question in questions:
                         question['answers']['answer_text'] = ""
         return workouts
+
+    @staticmethod
+    def _student_assessment(assessment: dict) -> dict:
+        # Typed checks are instructor test definitions, not student questions.
+        return {key: value for key, value in assessment.items() if key != 'checks'}
 
     def _validate(
         self,

@@ -44,8 +44,7 @@ interface Props extends CommonEditorChildrenProps {
 
     onUploadStartScript: () => void;
 
-    localServers: string[]
-    remoteServers: string[]
+    serverNames: string[];
 
 }
 
@@ -59,10 +58,9 @@ const AssessmentForm: React.FC<Props> = (
     {
         assessmentFormHook,
         startupScripts,
-        remoteServers,
         specification,
         disableForm,
-        localServers,
+        serverNames,
         onUploadStartScript
     }: Props
 ) => {
@@ -137,18 +135,8 @@ const AssessmentForm: React.FC<Props> = (
                             required
                             placeholder={"Install Server"}
                             helpText={"Server where the Assessment Script will be hosted"}
-                            options={remoteServers}
+                            options={serverNames}
                             disabled={disableForm}
-                            noOptionsTextFn={(input: string) => {
-                                const matches = localServers.filter(v => v.toLowerCase().startsWith(input.toLowerCase()));
-                                if (!!input && matches.length) {
-                                    if (matches.length === 1) {
-                                        return `Server '${matches[0]}' exists locally, but must be saved to use it.`;
-                                    } else {
-                                        return `One or more local servers exist locally but must be saved before they can be used.`;
-                                    }
-                                }
-                            }}
                             onInputChange={(field, value) => assessmentFormHook.updateAssessmentField(field as AssessmentFormKeys, value)}
                             formKey={AssessmentFormKeys.assessmentInstallServer}
                             fieldFn={(k: AssessmentFormKeys) => assessmentFormHook.getFormField(k)!}/>

@@ -1,11 +1,14 @@
 # Managed WireGuard remote labs
 
+See the [Connected Lab architecture](connected-lab-architecture.md) for
+Cloud Connection and Digital Twin configurations.
+
 Instructors can build a managed Community Lab in either of two ways:
 
 | Path | When to use it |
 | --- | --- |
-| **Lab Catalog → Build WireGuard Lab** | Build directly, choosing a student image in the dialog; no catalog upload is required. |
-| Select an uploaded **WireGuard template** → **Build Lab** | Reuse a named catalog template with its student image already selected by the setup operator. Existing records may still be named **WireGuard Factory Lab**. |
+| **Lab Catalog → Build lab → WireGuard Remote Lab** | Build directly, choosing a student image in the dialog; no catalog upload is required. |
+| Uploaded **WireGuard template** → **Build** on its row | Reuse a named catalog template with its student image already selected by the setup operator. Existing records may still be named **WireGuard Factory Lab**. |
 
 Both paths create one shared Ubuntu WireGuard gateway, one shared Guacamole
 proxy, one enrolled remote peer for a private remote LAN, and a workstation for
@@ -193,7 +196,7 @@ Python change.
 6. Accept the default catalog ID **`wireguard-factory-lab`**, or enter a new ID
    when you need a separate starter template. Wait for setup to confirm the
    selected project and saved catalog ID.
-7. Open that site's frontend and refresh **Teachers → New Lab**. The starter
+7. Open that site's frontend and refresh **Teachers → Lab Catalog**. The starter
    appears under its uploaded template name. Existing records named **WireGuard
    Factory Lab** and the `wireguard-factory-lab` catalog ID remain valid; no
    rename or re-upload is required. For `project_path=test-dev`, the site
@@ -319,10 +322,10 @@ and [image list command](https://docs.cloud.google.com/sdk/gcloud/reference/comp
 1. Sign in to the selected site's frontend using the instructor email supplied
    during upload. Confirm that the administrator has enrolled the remote peer and that
    its authorized-instructor list includes this account.
-2. Open **Teachers → New Lab**. The page heading is **Lab Catalog**. Refresh the
-   page if the newly uploaded template is not yet visible.
-3. Select the checkbox for the uploaded WireGuard template, then click **Build
-   Lab**. Older records may be named **WireGuard Factory Lab**. The template uses
+2. Open **Teachers → Lab Catalog**. Refresh the page if the newly uploaded
+   template is not yet visible.
+3. Click **Build** on the uploaded WireGuard template’s row. Older records
+   may be named **WireGuard Factory Lab**. The template uses
    the student image chosen during upload.
 4. In the dialog, select an available **Remote peer**. Each remote peer belongs to one
    lab at a time; an assigned, disabled, or unauthorized remote peer is unavailable.
@@ -350,7 +353,7 @@ environment.
 
 ## Build directly without uploading a template
 
-1. Open **Teachers → New Lab → Build WireGuard Lab**.
+1. Open **Teachers → Lab Catalog → Build lab**, then select **WireGuard Remote Lab**.
 2. Select an available **Remote peer** and a **Student workstation image**.
    Choose a checked-in AMD64 student image with a password-based SSH/RDP/VNC
    display connection. If the registered Kali image is available it is selected

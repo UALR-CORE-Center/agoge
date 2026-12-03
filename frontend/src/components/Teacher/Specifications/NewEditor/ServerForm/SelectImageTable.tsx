@@ -65,9 +65,7 @@ export const SelectImageTable: React.FC<Props> = (props) => {
         }
     }
 
-    const getImage = () => {
-        return images.find(img => img.image == props.formField.value);
-    }
+    const getImage = () => images.find(img => img.image === props.formField.value);
 
     const isCheckedOut = (): boolean => {
         const image = getImage();
@@ -109,15 +107,8 @@ export const SelectImageTable: React.FC<Props> = (props) => {
     const initialValue = () => {
         if (props.formField && !isInitialized) {
             const imageId = props.formField.value;
-            const defaultRow = getImage();
-
-            if (apiRef.current && defaultRow != undefined) {
-
-                console.log(`SelectImageTable initial value: ${imageId}`);
-
+            if (apiRef.current && flattened.some(image => image.id === imageId)) {
                 apiRef.current.setRowSelectionModel([imageId]);
-
-                handleRowSelection([imageId]);
                 setIsInitialized(true);
             }
         }
@@ -126,7 +117,7 @@ export const SelectImageTable: React.FC<Props> = (props) => {
     useEffect((): void => {
         if (!props.loading) {
             const cleaned = images
-                .filter((image) => image.image_exists)
+                .filter(image => image.image_exists && Number(image.status) === Number(ImageStates.CHECKED_IN))
                 .map(getFlattenedData);
             setFlattened(cleaned);
         }
@@ -228,7 +219,7 @@ export const SelectImageTable: React.FC<Props> = (props) => {
                         {props.loading ? <CircularProgress size={18} sx={{mr: 1}} /> : <Memory sx={{mr: 1}}/>}
                         <Typography mr={1}>Server Image<RequiredMark/></Typography>
                         (<Typography color={props.formField.value.trim() != "" ? "info" : "error"} sx={{overflowWrap: 'anywhere'}}>
-                            {getImage()?.image || "No image selected"}
+                            {getImage()?.image || props.formField.value || "No image selected"}
                         </Typography>)
                     </>
                 </AccordionSummary>

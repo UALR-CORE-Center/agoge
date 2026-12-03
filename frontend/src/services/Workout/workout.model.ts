@@ -1,4 +1,41 @@
+import type {Server} from "../Specification/specification.model";
 import {Dictionary, ListOfDictionaries} from "../../types/Common";
+
+export interface WorkoutTopologyConnection {
+    protocol: 'ssh' | 'rdp' | 'vnc';
+    index: number;
+    label?: string | null;
+}
+
+export interface WorkoutTopologyNode {
+    id: string;
+    label: string;
+    kind: 'server' | 'gateway' | 'subnet';
+    group: 'cloud' | 'physical';
+    scope: 'workout' | 'shared';
+    addresses: string[];
+    cidr?: string | null;
+    server_name?: string | null;
+    state?: string | null;
+    connections?: WorkoutTopologyConnection[];
+}
+
+export interface WorkoutTopologyEdge {
+    source: string;
+    target: string;
+    kind: 'network' | 'wireguard';
+}
+
+export interface WorkoutTopology {
+    nodes: WorkoutTopologyNode[];
+    edges: WorkoutTopologyEdge[];
+}
+
+export type WorkoutServer = Pick<Server, 'name' | 'hidden' | 'nics' | 'human_interaction' | 'community_server'> & {
+    hostname?: string | null;
+    dns_hostname?: string | null;
+    community_proxy?: boolean;
+};
 
 export interface Workout {
     id: string;
@@ -13,7 +50,7 @@ export interface Workout {
     parent_id: string;
     prev_state: number;
     proxy_connections?: ListOfDictionaries;
-    servers?: ListOfDictionaries;
+    servers?: WorkoutServer[];
     state: string;
     student_email: string;
     student_name?: string;
@@ -36,7 +73,8 @@ export interface WorkoutId extends Partial<Workout> {
 
 export interface WorkoutFull extends Partial<Workout>{
     workout: Workout;
-    servers?: ListOfDictionaries;
+    servers?: WorkoutServer[];
+    topology?: WorkoutTopology | null;
 }
 
 export interface WorkoutAssessment extends Partial<Workout>{

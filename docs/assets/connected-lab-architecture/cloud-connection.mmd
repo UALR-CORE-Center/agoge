@@ -1,0 +1,7 @@
+flowchart LR
+    Instructor["Instructor"] -->|"Selects environment"| Lab["Agoge lab"]
+    Learner["Learner browser"] -->|"Browser access"| Workstation["Cloud workstation"]
+    Lab -.->|"Assigns connection"| Gateway["Cloud WireGuard gateway"]
+    Workstation <--> Gateway
+    Gateway <-->|"Private tunnel"| Peer["Lab WireGuard peer"]
+    Peer <--> Equipment["Equipment or simulator"]

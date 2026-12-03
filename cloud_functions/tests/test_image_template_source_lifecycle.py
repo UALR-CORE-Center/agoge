@@ -1,21 +1,23 @@
 """Keep template boot sources valid until a custom image has been checked in."""
 
 from copy import deepcopy
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from google.cloud.compute_v1 import AccessConfig, Image, Instance, NetworkInterface
+from google.cloud.compute_v1 import AccessConfig, Disk, Image, Instance, NetworkInterface, Snapshot
 
 from cloud_fn_utilities.course_objects.compute.image_template_manager import ImageTemplateManager
 from cloud_fn_utilities.course_objects.compute.snapshot_manager import SnapshotManager
 from common.constants.database import DbCollections
-from common.constants.google import ImageSource, ResourceType
+from common.constants.google import ImageSource, OperationType, ResourceType
 from common.constants.nested import ENABLE_VMX_LICENSE
 from common.constants.pub_sub import PubSub
 from common.constants.states import ImageStatus, ServerStates
 from common.exceptions import BadRequest, NotFound, OperationTimeout
 from common.utilities.gcp.cloud_logger import LoggerNames
+from common.utilities.gcp.compute.compute_disk import ComputeDiskAPI
 from common.utilities.gcp.compute.compute_image import ComputeImageAPI
 
 
@@ -109,6 +111,13 @@ def template():
     return manager, record
 
 
+def _assert_operation_failed(record, original, action):
+    assert {key: value for key, value in record.items() if key != 'image_operation'} == original
+    assert record['image_operation']['action'] == action
+    assert record['image_operation']['phase'] == 'failed'
+    assert record['image_operation']['message']
+
+
 @pytest.mark.parametrize('checkouts', [1, 2], ids=['first-checkout', 'repeated-checkout'])
 def test_checkout_preserves_public_source_until_first_check_in(template, checkouts):
     manager, record = template
@@ -148,6 +157,12 @@ def test_check_in_switches_to_the_created_custom_image(template):
     assert record['state'] == ServerStates.START.value
     assert record['in_use_by'] is None
     assert record['dns_record'] is None
+    assert record['image_operation'] is None
+    assert [
+        patch['image_operation']['phase']
+        for call in manager.db.update.call_args_list
+        if (patch := call.kwargs['data']).get('image_operation')
+    ] == ['stopping', 'snapshotting', 'replacing_image', 'imaging', 'verifying', 'cleaning_up']
 
     manager.compute_image.get.assert_called_once_with(
         manager.image_name, project=manager.env.project, fallback_to_shared=False,
@@ -191,7 +206,7 @@ def test_cancel_keeps_reservation_and_dns_when_server_deletion_fails(template):
     with pytest.raises(OperationTimeout, match='Retry canceling'):
         manager.cancel()
 
-    assert record == original
+    _assert_operation_failed(record, original, 'discard')
     manager.compute_instance.delete.assert_called_once_with(manager.server_name, wait=True)
     manager.dns_manager.delete_dns.assert_not_called()
     manager.state_manager.state_transition.assert_not_called()
@@ -267,7 +282,7 @@ def test_failed_check_in_keeps_server_reserved_and_source_unchanged(template, fa
     with pytest.raises((OperationTimeout, NotFound)):
         manager.check_in()
 
-    assert record == original
+    _assert_operation_failed(record, original, 'check_in')
     manager.compute_instance.delete.assert_not_called()
     manager.pubsub_manager.msg.assert_not_called()
     if failure == 'delete':
@@ -367,6 +382,51 @@ def test_shared_check_in_propagates_authorization_to_server_cleanup(template):
 
     assert manager.pubsub_manager.msg.call_args.kwargs['shared_edit_authorized'] == 'true'
     assert record['self_link'] == SHARED_SOURCE
+    assert record['status'] == ImageStatus.CHECKED_IN.value
+    assert record['image_operation']['phase'] == 'cleaning_up'
+    assert manager.pubsub_manager.msg.call_args.kwargs['image_cleanup_id'] == record['image_operation']['token']
+
+
+def test_check_in_cleanup_ignores_stale_and_duplicate_deliveries(template):
+    manager, record = template
+    manager.debug = False
+    reference = manager.db.db.collection.return_value.document.return_value
+    reference.get.return_value.to_dict.side_effect = lambda: deepcopy(record)
+    transaction = Mock()
+    transaction.update.side_effect = lambda _ref, data: record.update(data)
+    manager.db.transaction.side_effect = lambda callback: callback(transaction)
+    manager.check_in()
+    cleanup_id = record['image_operation']['token']
+
+    manager.finish_check_in_cleanup('stale-cleanup')
+    manager.compute_instance.delete.assert_not_called()
+
+    def delete(*args, **kwargs):
+        assert record['image_operation']['claimed'] is True
+        manager.finish_check_in_cleanup(cleanup_id)
+        return True
+
+    manager.compute_instance.delete.side_effect = delete
+    manager.finish_check_in_cleanup(cleanup_id)
+    manager.finish_check_in_cleanup(cleanup_id)
+
+    manager.compute_instance.delete.assert_called_once()
+    assert record['status'] == ImageStatus.CHECKED_IN.value
+    assert record['image_operation'] is None
+
+
+def test_delete_failure_keeps_image_record_and_reports_failure(template):
+    manager, record = template
+    manager.snapshot_manager.delete_snapshots.side_effect = OperationTimeout('internal cloud details')
+
+    with pytest.raises(OperationTimeout):
+        manager.delete()
+
+    manager.db.delete.assert_not_called()
+    manager.compute_image.delete.assert_not_called()
+    assert record['image_operation']['action'] == 'delete'
+    assert record['image_operation']['phase'] == 'failed'
+    assert 'internal cloud details' not in record['image_operation']['message']
 
 
 def test_shared_snapshot_create_accepts_internal_authorization(template):
@@ -423,7 +483,7 @@ def test_shared_image_verification_failure_keeps_reservation_and_original_source
     with pytest.raises(OperationTimeout, match='not ready in project agoge-shared-resources'):
         manager.check_in()
 
-    assert record == original
+    _assert_operation_failed(record, original, 'check_in')
     manager.compute_instance.delete.assert_not_called()
     manager.pubsub_manager.msg.assert_not_called()
 
@@ -465,10 +525,17 @@ def test_shared_check_in_requires_ready_snapshot_before_deleting_image(template,
     manager._shared_image_api.create.assert_not_called()
     manager.compute_image.delete.assert_not_called()
     manager.compute_instance.delete.assert_not_called()
-    assert record == original
+    _assert_operation_failed(record, original, 'check_in')
 
 
-def test_shared_snapshot_timeout_cannot_delete_production_image(template):
+@pytest.mark.parametrize('status,project,disk_name,disk_id,offset', [
+    ('CREATING', 'test-dev-787001', 'wireguard-server-disk', '123', 1),
+    ('READY', 'some-other-project', 'wireguard-server-disk', '123', 1),
+    ('READY', 'test-dev-787001', 'some-other-disk', '123', 1),
+    ('READY', 'test-dev-787001', 'wireguard-server-disk', '456', 1),
+    ('READY', 'test-dev-787001', 'wireguard-server-disk', '123', -1),
+])
+def test_shared_snapshot_timeout_cannot_delete_production_image(template, status, project, disk_name, disk_id, offset):
     manager, record = template
     record.update(self_link=SHARED_SOURCE, image_exists=True)
     manager.shared_edit_authorized = True
@@ -484,9 +551,17 @@ def test_shared_snapshot_timeout_cannot_delete_production_image(template):
     snapshot_manager.compute_instance = Mock()
     snapshot_manager.compute_instance.get_boot_disk_name.return_value = ('wireguard-server', 'wireguard-server-disk')
     snapshot_manager.compute_disk = Mock()
+    snapshot_manager.compute_disk.get.return_value = Disk(id=123)
     snapshot_manager.compute_disk.create_snapshot.return_value = False
     snapshot_manager.get_next_snapshot_name = Mock(return_value=('wireguard-server-auto-0', False))
     snapshot_manager._update_snapshots_record = Mock()
+    snapshot_manager.compute_snapshot = Mock()
+    snapshot_manager.compute_snapshot.get.return_value = Snapshot(
+        status=status, self_link=f'projects/{project}/global/snapshots/wireguard-server-auto-0',
+        source_disk=f'projects/{manager.env.project}/zones/{manager.env.zone}/disks/{disk_name}',
+        source_disk_id=disk_id,
+        creation_timestamp=(datetime.now(timezone.utc) + timedelta(seconds=offset)).isoformat(),
+    )
     manager.snapshot_manager = snapshot_manager
     manager._shared_image_api = Mock(project='agoge-shared-resources')
 
@@ -498,7 +573,62 @@ def test_shared_snapshot_timeout_cannot_delete_production_image(template):
     manager._shared_image_api.create.assert_not_called()
     manager.compute_image.delete.assert_not_called()
     manager.compute_instance.delete.assert_not_called()
-    assert record == original
+    _assert_operation_failed(record, original, 'check_in')
+    assert 'timed out waiting for the disk snapshot' in record['image_operation']['message']
+
+
+def test_check_in_continues_if_exact_boot_snapshot_becomes_ready_after_wait(template):
+    manager, record = template
+    snapshot_manager = object.__new__(SnapshotManager)
+    snapshot_manager.server_name = manager.server_name
+    snapshot_manager.env = manager.env
+    snapshot_manager.db = manager.db
+    snapshot_manager.server_type = PubSub.CourseObjects.TEMPLATE_SERVER
+    snapshot_manager.logger = Mock()
+    snapshot_manager.class_name = 'SnapshotManager'
+    snapshot_manager.compute_instance = Mock()
+    snapshot_manager.compute_instance.get_boot_disk_name.return_value = ('wireguard-server', 'wireguard-server-disk')
+    snapshot_manager.compute_disk = Mock()
+    snapshot_manager.compute_disk.get.return_value = Disk(id=123)
+    snapshot_manager.compute_disk.create_snapshot.return_value = False
+    snapshot_manager.get_next_snapshot_name = Mock(return_value=('wireguard-server-auto-0', False))
+    snapshot_manager._update_snapshots_record = Mock()
+    snapshot_manager.compute_snapshot = manager.compute_snapshot
+    snapshot_manager.compute_snapshot.get.side_effect = lambda **_: Snapshot(
+        status='READY', self_link='projects/test-dev-787001/global/snapshots/wireguard-server-auto-0',
+        source_disk='https://www.googleapis.com/compute/v1/projects/test-dev-787001/zones/us-central1-a/disks/wireguard-server-disk',
+        source_disk_id='123',
+        creation_timestamp=datetime.now(timezone.utc).isoformat(),
+    )
+    manager.snapshot_manager = snapshot_manager
+
+    manager.check_in()
+
+    assert record['status'] == ImageStatus.CHECKED_IN.value
+    snapshot_manager.compute_disk.create_snapshot.assert_called_once_with(
+        disk_name='wireguard-server-disk', snapshot_name='wireguard-server-auto-0', wait_seconds=180,
+    )
+    snapshot_manager._update_snapshots_record.assert_called_once_with('wireguard-server-auto-0', None)
+    manager.compute_image.create.assert_called_once()
+
+
+def test_disk_snapshot_wait_budget_is_passed_to_compute_polling():
+    api = object.__new__(ComputeDiskAPI)
+    api.project = 'test-dev-787001'
+    api.zone = 'us-central1-a'
+    api.class_name = 'ComputeDiskAPI'
+    api.resource_type = ResourceType.DISK
+    api.logger = Mock()
+    api.disk_client = Mock()
+    api.disk_client.create_snapshot.return_value.name = 'take-snapshot'
+    api.wait_for_operation = Mock(return_value=False)
+
+    assert not api.create_snapshot(disk_name='boot', snapshot_name='snapshot', wait_seconds=180)
+
+    api.wait_for_operation.assert_called_once_with(
+        'take-snapshot', OperationType.ZONE, project=api.project, location=None, action='create snapshot',
+        wait_seconds=180,
+    )
 
 
 def _image_api_with_mock_client(project):

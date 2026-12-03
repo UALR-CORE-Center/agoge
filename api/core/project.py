@@ -11,6 +11,31 @@ from common.models.users import AgogeUser
 from common.utilities.gcp.cloud_env import CloudEnv
 from common.utilities.gcp.cloud_logger import LoggerNames, Logger
 
+from .ai_settings import DEFAULT_AI_MODEL, EDITABLE_AI_FIELDS, AiProjectSettings
+from .mqtt_project_settings import EDITABLE_MQTT_FIELDS, MqttProjectSettings
+
+
+PROJECT_SETTING_ERRORS = {
+    'classroom_user': 'Classroom account must be a valid email address.',
+    'max_workspaces': 'Maximum workspaces must be a whole number from 1 through 1000.',
+    'spec_bucket': 'Build specification bucket must be a bucket name.',
+    'student_workout_firewall': 'Student IP restrictions must be enabled or disabled.',
+    'wireguard_dns_prefix': 'WireGuard DNS prefix must be a valid DNS label of at most 57 characters.',
+    'wireguard_dns_suffix': 'WireGuard DNS suffix must be a valid domain within the shared DNS zone.',
+    'wireguard_port': 'WireGuard UDP port must be a whole number from 1 through 65535.',
+}
+
+
+class ProjectSettings(CloudEnvModel):
+    mqtt_url: str | None = None
+    mqtt_wss_url: str | None = None
+    mqtt_admin_username: str | None = None
+    mqtt_admin_password_configured: bool = False
+    mqtt_credential_key_configured: bool = False
+    ai_enabled: bool = False
+    ai_model: str = DEFAULT_AI_MODEL
+    ai_api_key_configured: bool = False
+
 
 class Project:
     def __init__(
@@ -23,64 +48,85 @@ class Project:
         self.db = DocumentDatabaseFactory.create_db_object(
             db_type=DatabaseTypes.firestore,
             database_name=DATABASE_NAME,
-            log_name=self.log_name
+            log_name=self.log_name,
+            project_id=self.env.project,
         )
 
     def get(
         self,
         as_dict: bool = False
-    ) -> Union[CloudEnvModel, dict]:
-        env = self.env.get_env()
+    ) -> Union[ProjectSettings, dict]:
+        env = self.db.get(DbCollections.ADMIN_INFO, ADMIN_INFO_DOCUMENT) or self.env.get_env()
         if as_dict:
             return env
-        return CloudEnvModel(**env)
+        mqtt = MqttProjectSettings(self.env.project, self.db)
+        ai = AiProjectSettings(self.env.get_env(), self.db, self.env.secret_client)
+        return ProjectSettings(**{**env, **mqtt.public_settings(mqtt.read()), **ai.public_settings(env)})
 
     def update(
         self,
         requester: AgogeUser,
         data: dict
     ) -> None:
-        env_dict = self.get(as_dict=True)
+        if not isinstance(data, dict):
+            raise BadRequest('Project settings must be submitted as an object.')
+        if 'project' in data:
+            # WireGuard DNS names and MQTT topics use the immutable GCP project ID.
+            raise BadRequest('The GCP project ID is immutable')
+        if data.keys() - (PROJECT_SETTING_ERRORS.keys() | EDITABLE_MQTT_FIELDS | EDITABLE_AI_FIELDS):
+            raise BadRequest('A submitted field cannot be edited from Project settings.')
 
-        for key, value in data.items():
-            if key == 'project':
-                # WireGuard DNS names use the globally unique GCP project ID as
-                # their tenant namespace. Allowing it to be patched would break
-                # that uniqueness invariant and would not rename the real GCP
-                # project in any case.
-                raise BadRequest('The GCP project ID is immutable')
-            if key in env_dict or key in [
-                'classroom_user',
-                'student_workout_firewall',
-                'wireguard_dns_prefix',
-                'wireguard_dns_suffix',
-                'wireguard_port',
-            ]:
-                if key == 'classroom_user':
-                    if not self._validate_email(value):
-                        raise AgogeValidationError(f'classroom_user must be a valid email address')
-                env_dict[key] = value
-            else:
-                raise BadRequest(f'Invalid or unrecognized key, `{key}`')
+        env = self.get(as_dict=True)
+        project_data = {key: value for key, value in data.items() if key in PROJECT_SETTING_ERRORS}
+        updates = self._validated_project_updates(env, project_data)
+        ai_data = {key: value for key, value in data.items() if key in EDITABLE_AI_FIELDS}
+        if ai_data:
+            ai = AiProjectSettings(self.env.get_env(), self.db, self.env.secret_client)
+            updates.update(ai.prepare_update(env, ai_data))
+        mqtt_data = {key: value for key, value in data.items() if key in EDITABLE_MQTT_FIELDS}
+        mqtt_updates = {}
+        if mqtt_data:
+            mqtt = MqttProjectSettings(self.env.project, self.db, self.env.secret_client)
+            saved = mqtt.read()
+            suffix = env.get('parent_dns_suffix') or env.get('dns_suffix') or ''
+            mqtt_updates = mqtt.prepare_update(saved, mqtt_data, suffix)
 
+        if mqtt_updates:
+            def save(transaction):
+                mqtt.commit(saved, mqtt_updates, transaction)
+                if updates:
+                    document = self.db.db.collection(DbCollections.ADMIN_INFO.value).document(ADMIN_INFO_DOCUMENT)
+                    transaction.set(document, updates, merge=True)
+
+            self.db.transaction(save)
+        elif updates:
+            self.db.update(DbCollections.ADMIN_INFO, doc_id=ADMIN_INFO_DOCUMENT, data=updates)
+
+        if updates:
+            self.env.get_env().update(updates)
+        if updates or mqtt_updates:
+            self.logger.info('Updated project settings', requester=requester.uid)
+
+    def _validated_project_updates(self, env, data):
+        if not data:
+            return {}
+        if 'classroom_user' in data and data['classroom_user'] is not None and not self._validate_email(data['classroom_user']):
+            raise AgogeValidationError(PROJECT_SETTING_ERRORS['classroom_user'])
+        if 'max_workspaces' in data and (
+            isinstance(data['max_workspaces'], bool) or data['max_workspaces'] is None
+        ):
+            raise AgogeValidationError(PROJECT_SETTING_ERRORS['max_workspaces'])
         try:
-            validated = CloudEnvModel(**env_dict)
-            # Persist the normalized values that runtime services consume. This
-            # prevents mixed-case/trailing-dot variants and numeric strings from
-            # bypassing the canonical project configuration.
-            for key in ('wireguard_dns_prefix', 'wireguard_dns_suffix', 'wireguard_port'):
-                if key in data:
-                    env_dict[key] = getattr(validated, key)
-            self.db.update(DbCollections.ADMIN_INFO, doc_id=ADMIN_INFO_DOCUMENT, data=env_dict)
-        except ValidationError as e:
-            self.logger.error(
-                f"Failed updating project settings with validation errors: {e}",
-                requester=requester.uid,
-                formData=data
-            )
-            raise AgogeValidationError(message=str(e))
+            validated = CloudEnvModel(**{**env, **data})
+        except ValidationError as error:
+            location = error.errors(include_input=False, include_context=False)[0]['loc']
+            field = location[0] if location else 'wireguard_dns_suffix'
+            raise AgogeValidationError(PROJECT_SETTING_ERRORS.get(field, 'Project settings are invalid.')) from None
+        if 'max_workspaces' in data and validated.max_workspaces < 1:
+            raise AgogeValidationError(PROJECT_SETTING_ERRORS['max_workspaces'])
+        return {key: getattr(validated, key) for key in data}
 
     @staticmethod
     def _validate_email(value: str) -> bool:
         pattern = r"^[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+$"
-        return re.match(pattern, value) is not None
+        return isinstance(value, str) and re.fullmatch(pattern, value) is not None

@@ -4,10 +4,11 @@ import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { URL_ADMIN_BASE, URL_STUDENT_WORKOUT, URL_TEACHER_CTF_BASE, URL_TEACHER_UNIT } from '../../../router/urls';
+import { URL_ADMIN_BASE, URL_STUDENT_WORKOUT, URL_TEACHER_CONNECTED_LABS, URL_TEACHER_CTF_BASE, URL_TEACHER_UNIT } from '../../../router/urls';
 import AgogeAppBar from './AgogeAppBar';
 
 let ctfEnabled = false;
+let digitalTwinEnabled = false;
 let permissions: Record<string, boolean> | null = { instructor: true };
 
 vi.mock('../../../context/AuthContext', () => ({
@@ -29,6 +30,9 @@ vi.mock('../InfoDrawer/InfoDrawerContext', () => ({
 vi.mock('../../../hooks/useCtfEnabled', () => ({
     useCtfEnabled: () => ({ ctfEnabled, loading: false }),
 }));
+vi.mock('../../../hooks/useDigitalTwinEnabled', () => ({
+    useDigitalTwinEnabled: () => digitalTwinEnabled,
+}));
 
 const openTeachersMenu = () => {
     render(<MemoryRouter><AgogeAppBar onSidebarToggle={vi.fn()} /></MemoryRouter>);
@@ -38,7 +42,20 @@ const openTeachersMenu = () => {
 afterEach(() => {
     cleanup();
     ctfEnabled = false;
+    digitalTwinEnabled = false;
     permissions = { instructor: true };
+});
+
+it('links Teachers to the lab catalog and existing labs within the current site', () => {
+    render(
+        <MemoryRouter basename="/ualr" initialEntries={['/ualr/teacher/home']}>
+            <AgogeAppBar onSidebarToggle={vi.fn()} />
+        </MemoryRouter>
+    );
+    fireEvent.click(screen.getByRole('button', {name: 'Teachers'}));
+
+    expect(screen.getByRole('menuitem', {name: 'Lab Catalog'}).getAttribute('href')).toBe('/ualr/teacher/catalog');
+    expect(screen.getByRole('menuitem', {name: 'Existing Labs'}).getAttribute('href')).toBe('/ualr/teacher/home');
 });
 
 describe('AgogeAppBar CTF menu item', () => {
@@ -87,5 +104,29 @@ describe('AgogeAppBar CORE branding', () => {
         const brand = screen.getByRole('link', { name: 'Agoge · CORE Center' });
         expect(brand.textContent).toBe('Agoge');
         expect(brand.querySelector('img')?.getAttribute('src')).toBe('/images/core-emblem.png');
+    });
+});
+
+describe('AgogeAppBar Connected Labs access', () => {
+    it('links the instructor to the digital twin sessions page', () => {
+        digitalTwinEnabled = true;
+        openTeachersMenu();
+
+        expect(screen.getByRole('menuitem', {name: 'Connected Labs'}).getAttribute('href')).toBe(URL_TEACHER_CONNECTED_LABS);
+    });
+
+    it('hides the menu item if the site has no digital twin broker configuration', () => {
+        openTeachersMenu();
+
+        expect(screen.queryByRole('menuitem', {name: 'Connected Labs'})).toBeNull();
+    });
+
+    it('does not offer the Connected Labs page in student navigation', () => {
+        digitalTwinEnabled = true;
+        permissions = {student: true};
+        render(<MemoryRouter><AgogeAppBar onSidebarToggle={vi.fn()} /></MemoryRouter>);
+
+        expect(screen.queryByRole('button', {name: 'Teachers'})).toBeNull();
+        expect(screen.queryByText('Connected Labs')).toBeNull();
     });
 });

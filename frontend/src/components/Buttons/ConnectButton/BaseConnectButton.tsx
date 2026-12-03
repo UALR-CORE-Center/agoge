@@ -1,6 +1,7 @@
 import {
     Box,
     Button,
+    type ButtonProps,
     Modal,
     Paper,
     Typography,
@@ -16,6 +17,8 @@ export interface ConnectButtonProps {
     serverIdx?: string;
     // The workout's proxy_connections; each carries the Guacamole `idx` of one proxied connection
     proxyConnections?: ListOfDictionaries;
+    buttonLabel?: string;
+    buttonVariant?: ButtonProps['variant'];
 }
 
 interface BaseConnectButtonProps extends ConnectButtonProps{
@@ -24,7 +27,9 @@ interface BaseConnectButtonProps extends ConnectButtonProps{
 }
 
 
-export const BaseConnectButton: React.FC<BaseConnectButtonProps> = ({ item, isDisabled, renderDetails }) => {
+export const BaseConnectButton: React.FC<BaseConnectButtonProps> = ({
+    item, isDisabled, renderDetails, buttonLabel = 'Connect', buttonVariant = 'contained',
+}) => {
     const [open, setOpen] = useState(false);
 
     const handleOpen = () => setOpen(true);
@@ -38,12 +43,12 @@ export const BaseConnectButton: React.FC<BaseConnectButtonProps> = ({ item, isDi
     return (
         <>
             <Button
-                variant="contained"
+                variant={buttonVariant}
                 color="primary"
                 onClick={handleOpen}
                 disabled={isDisabled()}
             >
-                Connect
+                {buttonLabel}
             </Button>
             <Modal
                 open={open}

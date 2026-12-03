@@ -1,6 +1,6 @@
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import {LoadingButton} from '@mui/lab';
-import {Alert, Button, Dialog, DialogActions, DialogContent, DialogTitle, Divider, Stack, TextField, Typography} from '@mui/material';
+import {Alert, Button, Dialog, DialogActions, DialogContent, DialogTitle, Divider, LinearProgress, Stack, TextField, Typography} from '@mui/material';
 import React, {useEffect, useState} from 'react';
 import {AgogeImage} from '../../../services/Server/image.model';
 import {imageService} from '../../../services/Server/image.service';
@@ -39,20 +39,25 @@ export const SharedImageCopyDialog: React.FC<Props> = ({image, existingNames = [
                 throw new Error('The local image is not ready. Refresh the image list before trying again.');
             }
             await onCopied(localImage);
-        } catch (err: any) {
-            setError(err.message || 'Could not copy the shared image. Please try again.');
+        } catch (error) {
+            setError(error instanceof Error && error.message ? error.message : 'Could not copy the image. Please try again.');
         } finally {
             setCopying(false);
         }
     };
 
     return (
-        <Dialog open={!!image} onClose={copying ? undefined : onClose} maxWidth="sm" fullWidth aria-labelledby="copy-shared-image-title">
-            <DialogTitle id="copy-shared-image-title" sx={{overflowWrap: 'anywhere'}}>{image?.name}: shared image</DialogTitle>
+        <Dialog open={!!image} onClose={copying ? undefined : onClose} maxWidth="sm" fullWidth aria-labelledby="copy-image-title">
+            <DialogTitle id="copy-image-title" sx={{overflowWrap: 'anywhere'}}>Copy {image?.name}</DialogTitle>
             <DialogContent>
                 <Stack spacing={2} sx={{pt: 1}}>
-                    <Alert severity="info">This server image is used by multiple sites. Only administrators can edit the shared image.</Alert>
-                    <Typography>Create a copy for this site under a new name. Your changes will affect only this site's copy.</Typography>
+                    {image?.is_shared && <Alert severity="info">This server image is shared across sites.</Alert>}
+                    <Typography>Agoge copies the last checked-in image under a new name for this site.</Typography>
+                    {action === 'checkOut' ? <Typography variant="body2" color="text.secondary">
+                        Agoge then starts a separate working server from the copy. Changes you make there belong to the copy.
+                    </Typography> : <Typography variant="body2" color="text.secondary">
+                        Labs at this site can select the new name to use the copy.
+                    </Typography>}
                     <TextField
                         autoFocus
                         fullWidth
@@ -64,7 +69,10 @@ export const SharedImageCopyDialog: React.FC<Props> = ({image, existingNames = [
                         helperText={nameError || 'Use this name when selecting the customized image for a lab.'}
                         inputProps={{maxLength: 54}}
                     />
-                    {copying && <Alert severity="info">Copying the image for this site. This may take a few minutes.</Alert>}
+                    {copying && <Stack spacing={1} role="status">
+                        <Typography variant="body2">Copying the image for this site.</Typography>
+                        <LinearProgress aria-label="Copying the server image" />
+                    </Stack>}
                     {error && <Alert severity="error">{error}</Alert>}
                     {image?.can_edit_shared && onEditShared && <>
                         <Divider />
@@ -79,7 +87,7 @@ export const SharedImageCopyDialog: React.FC<Props> = ({image, existingNames = [
             <DialogActions sx={{flexWrap: 'wrap', gap: 1, '& > :not(style) ~ :not(style)': {ml: 0}}}>
                 <Button onClick={onClose} disabled={copying}>Cancel</Button>
                 <LoadingButton onClick={handleCopy} loading={copying} disabled={!!nameError} startIcon={<ContentCopyIcon />} loadingPosition="start" variant="contained">
-                    {action === 'checkOut' ? 'Copy for this site and check out' : 'Copy for this site and edit'}
+                    {action === 'checkOut' ? (image?.is_shared ? 'Copy for this site and check out' : 'Copy and check out') : 'Copy for this site and edit'}
                 </LoadingButton>
             </DialogActions>
         </Dialog>

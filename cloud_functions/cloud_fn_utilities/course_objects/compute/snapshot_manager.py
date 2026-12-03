@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from typing import Union, Tuple, List
 
 from cloud_fn_utilities.course_objects.compute.base_compute_manager import BaseComputeManager
@@ -12,6 +13,7 @@ from common.models.agoge import SnapshotsModel, SnapshotModel, WorkoutModel
 from common.utilities.gcp.cloud_env import CloudEnv
 from common.utilities.gcp.cloud_logger import LoggerNames, Logger
 from common.utilities.gcp.compute.base_compute_api import BaseComputeAPI
+from common.utilities.gcp.compute.compute_disk import ComputeDiskAPI
 from common.utilities.gcp.compute.compute_machine_type import disk_type_for
 from common.utilities.gcp.compute.image_ownership import is_shared_image
 from common.utilities.gcp.compute.resources.attached_disk_resource import AttachedDiskResource
@@ -19,11 +21,16 @@ from common.utilities.id_generator import IdGenerator
 from common.utilities.timestamps import Timestamps
 
 
+class SnapshotWaitTimeout(OperationTimeout):
+    """Compute accepted snapshot creation and the wait reached its deadline."""
+
+
 class SnapshotManager(BaseComputeManager):
 
     DEFAULT_MAX_SNAPSHOTS = BaseComputeAPI.DEFAULT_MAX_SNAPSHOTS
     DEFAULT_MAX_AUTO = BaseComputeAPI.DEFAULT_MAX_AUTO
     TWO_WEEKS_TS = int(14*86400)
+    CHECK_IN_SNAPSHOT_WAIT_SECONDS = 180
 
     def __init__(
         self,
@@ -118,12 +125,15 @@ class SnapshotManager(BaseComputeManager):
     def create_snapshot(
         self,
         expiration_date: int = None,
+        *,
+        for_check_in: bool = False,
     ) -> Union[str, None]:
         """
         Creates a new snapshot while managing the number of snapshots.
 
         Args:
             expiration_date (int, Optional): Optional timestamp of when snapshot is safe to delete.
+            for_check_in: Allow a longer wait and verify the exact boot disk if it expires.
 
         Returns:
             str: The name of the created snapshot, or None if the snapshot could not be created.
@@ -134,16 +144,30 @@ class SnapshotManager(BaseComputeManager):
         disk_name = self.server_name
         next_snapshot_name, delete_existing = self.get_next_snapshot_name()
         if delete_existing:
-            self.delete_snapshot(next_snapshot_name)
+            removed = self.delete_snapshot(next_snapshot_name)
+            if for_check_in and not removed:
+                raise OperationTimeout(f'Could not remove the old snapshot {next_snapshot_name}.')
 
         # create the snapshot
         try:
             _, current_disk = self.compute_instance.get_boot_disk_name(self.server_name)
+            # Capture the immutable disk ID before submitting creation. A disk name can be reused.
+            disk_id = str(self.compute_disk.get(current_disk).id or '') if for_check_in else ''
+            wait_options = {'wait_seconds': self.CHECK_IN_SNAPSHOT_WAIT_SECONDS} if for_check_in else {}
+            requested_at = datetime.now(timezone.utc) if for_check_in else None
             if not self.compute_disk.create_snapshot(
                 disk_name=current_disk,
-                snapshot_name=next_snapshot_name
+                snapshot_name=next_snapshot_name,
+                **wait_options,
             ):
-                raise OperationTimeout(f'Snapshot {next_snapshot_name} did not finish. Retry after it completes.')
+                if requested_at is None or not self._snapshot_ready_after_timeout(
+                    next_snapshot_name, current_disk, disk_id, requested_at,
+                ):
+                    raise SnapshotWaitTimeout(f'Snapshot {next_snapshot_name} did not finish. Retry after it completes.')
+                self.logger.info(
+                    f'{self.class_name}:{self.server_name} - Verified snapshot {next_snapshot_name} after the wait expired.',
+                    server_name=self.server_name,
+                )
         except (NotFound, BadRequest, BaseAgogeException) as e:
             self.logger.error(
                 f"{self.class_name}:{self.server_name} - Error creating snapshot {next_snapshot_name} from "
@@ -154,6 +178,31 @@ class SnapshotManager(BaseComputeManager):
 
         self._update_snapshots_record(next_snapshot_name, expiration_date)
         return next_snapshot_name
+
+    def _snapshot_ready_after_timeout(
+        self, snapshot_name: str, disk_name: str, disk_id: str, requested_at: datetime,
+    ) -> bool:
+        if not disk_id.isdecimal() or disk_id == '0':
+            return False
+        project = self.env.project
+        try:
+            snapshot = self.compute_snapshot.get(resource_name=snapshot_name, project=project)
+        except NotFound:
+            return False
+        try:
+            created_at = datetime.fromisoformat(snapshot.creation_timestamp)
+        except ValueError:
+            return False
+        return (
+            snapshot.status == 'READY'
+            and created_at.tzinfo is not None
+            and created_at >= requested_at
+            and self._canonical_compute_resource(snapshot.self_link)
+            == f'projects/{project}/global/snapshots/{snapshot_name}'
+            and self._canonical_compute_resource(snapshot.source_disk)
+            == ComputeDiskAPI.get_source(project, self.server_zone, disk_name)
+            and str(snapshot.source_disk_id) == disk_id
+        )
 
     def list_server_snapshots(self) -> List:
         snapshot_name_filter = self.snapshot_name(self.server_name)
@@ -236,19 +285,10 @@ class SnapshotManager(BaseComputeManager):
             if snapshots_model.snapshots is not None:
                 self.logger.info(f"{self.class_name}:{self.image_name} - Deleting any snapshots ...")
                 for snapshot in snapshots_model.snapshots:
-                    if self.debug:
-                        self.delete_snapshot(snapshot.name)
-                    else:
-                        message_attr = {
-                            PubSub.EventAttributes.HANDLER: PubSub.Handlers.CONTROL.value,
-                            PubSub.EventAttributes.ACTION: PubSub.Actions.DELETE.value,
-                            PubSub.EventAttributes.COURSE_OBJECT: PubSub.CourseObjects.SNAPSHOT.value,
-                            PubSub.EventAttributes.SERVER_TYPE: self.server_type.value,
-                            PubSub.EventAttributes.SERVER_NAME: self.server_name,
-                            PubSub.EventAttributes.SNAPSHOT_NAME: snapshot.name,
-                            'shared_edit_authorized': str(self.shared_edit_authorized).lower(),
-                        }
-                        self.pubsub_manager.msg(**message_attr)
+                    # Deleting the image record would revoke these workers' authorization,
+                    # so confirm each snapshot is gone while the record still exists.
+                    if not self.delete_snapshot(snapshot.name):
+                        raise OperationTimeout(f'Could not delete snapshot {snapshot.name}.')
 
     def snapshot_lab_workout(
         self,

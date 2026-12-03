@@ -33,11 +33,22 @@ import {WireGuardRemotePeerSelector} from "../../WireGuard/WireGuardKitSelector"
 import {isWireGuardLab} from "../../../../services/WireGuard/wireguard.utils";
 import {WireGuardStudentImageSelector} from "../../WireGuard/WireGuardStudentImageSelector";
 
+export interface WorkoutBuildForm {
+    build_file: string;
+    expires: Date;
+    build_count: number;
+    assessment_test?: boolean;
+    lms_integration?: boolean;
+    remote_peer_id?: string;
+    remote_network_cidr?: string;
+    student_image?: string;
+}
+
 interface WorkoutModalProps {
     open: boolean;
     user: SafeAgogeUser | null;
     onClose: () => void;
-    onSubmit: (formData: any) => void;
+    onSubmit: (formData: WorkoutBuildForm) => void;
     selectedRow: any;
     buildPaused?: boolean;
     submitError?: string | null;
@@ -58,8 +69,13 @@ export const WorkoutModal: React.FC<WorkoutModalProps> = (props) => {
     const [remotePeersAvailable, setRemotePeersAvailable] = useState(false);
     const [studentImage, setStudentImage] = useState("");
     const [studentImagesAvailable, setStudentImagesAvailable] = useState(false);
-    const wireguardLab = isWireGuardLab(selectedRow);
+    const [assessmentTestSelected, setAssessmentTestSelected] = useState(false);
+    const wireguardLab = isWireGuardLab(selectedRow) || selectedRow.managed_cloud_connection === true;
     const managedWireguardLab = selectedRow.managed_wireguard === true;
+    const canBuildAssessmentTest = !wireguardLab && !managedWireguardLab && selectedRow.servers?.length > 0
+        && !selectedRow.servers.some((server: {community_server?: boolean}) => server.community_server)
+        && (selectedRow.unit_type ?? 'solo') === 'solo' && (selectedRow.lab_type ?? 'solo') === 'solo';
+    const assessmentTest = canBuildAssessmentTest && assessmentTestSelected;
 
     const userId = user ? user.uid : "";
     const summary = selectedRow.summary;
@@ -171,6 +187,11 @@ export const WorkoutModal: React.FC<WorkoutModalProps> = (props) => {
     const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
         e.preventDefault();
         if (buildPaused) return;
+        if (assessmentTest) {
+            setErrorMessage(null);
+            onSubmit({...formData, assessment_test: true, build_count: 1, lms_integration: false});
+            return;
+        }
         if (validateForm()) {
             setErrorMessage(null);
             onSubmit(wireguardLab ? {...formData, remote_peer_id: remotePeerId,
@@ -208,7 +229,7 @@ export const WorkoutModal: React.FC<WorkoutModalProps> = (props) => {
     return (
         <Dialog open={open} onClose={onClose} maxWidth="lg" fullWidth fullScreen={fullScreen}>
             <DialogTitle sx={{ overflowWrap: 'anywhere' }}>
-                {summary.name}{selectedRow.discriminator ? `#${selectedRow.discriminator}` : ''}
+                {summary?.name || 'Lab setup'}
                 <Divider />
                 <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1, mt: 1 }}>
                     {summaryTags && summaryTags.length > 0 && (
@@ -246,7 +267,16 @@ export const WorkoutModal: React.FC<WorkoutModalProps> = (props) => {
                         helperText="Defaults to the remote lab's registered LAN. Changing this value affects this Agoge lab only; the server checks network overlap." />}
                     {managedWireguardLab && <WireGuardStudentImageSelector open={open} value={studentImage}
                         onChange={setStudentImage} onAvailabilityChange={setStudentImagesAvailable} />}
-                    <FormControl margin={"normal"} required={true}>
+                    {canBuildAssessmentTest && <FormGroup>
+                        <FormControlLabel
+                            control={<Checkbox checked={assessmentTest} onChange={(_, checked) => setAssessmentTestSelected(checked)} />}
+                            label="Build as assessment test"
+                        />
+                        {assessmentTest && <Typography variant="body2" color="text.secondary" sx={{mb: 2}}>
+                            Creates a two-hour test lab with one Workout for your instructor account.
+                        </Typography>}
+                    </FormGroup>}
+                    {!assessmentTest && <FormControl margin={"normal"} required={true}>
                         <LocalizationProvider
                             dateAdapter={AdapterDateFns}
                         >
@@ -259,9 +289,9 @@ export const WorkoutModal: React.FC<WorkoutModalProps> = (props) => {
                                 defaultValue={defaultDate}
                             />
                         </LocalizationProvider>
-                    </FormControl>
+                    </FormControl>}
 
-                    <FormControl margin={"normal"} required={true}>
+                    {!assessmentTest && <FormControl margin={"normal"} required={true}>
                         <NumberInputField
                             name={"build_count"}
                             min={1}
@@ -271,9 +301,9 @@ export const WorkoutModal: React.FC<WorkoutModalProps> = (props) => {
                             onChange={handleNumberChange}
                             helperText={`Max number of students allowed to join (non-LMS builds only)`}
                         />
-                    </FormControl>
+                    </FormControl>}
 
-                    {!managedWireguardLab && <FormGroup>
+                    {!assessmentTest && !managedWireguardLab && <FormGroup>
                         <FormControlLabel
                             control={
                                 <Checkbox
@@ -285,7 +315,7 @@ export const WorkoutModal: React.FC<WorkoutModalProps> = (props) => {
                         />
                     </FormGroup>}
 
-                    {!managedWireguardLab && <FormControl margin={"normal"} required={formData.lms_integration}>
+                    {!assessmentTest && !managedWireguardLab && <FormControl margin={"normal"} required={formData.lms_integration}>
                         <InputLabel id={"lms-select-label"}>Learning Management System</InputLabel>
                         <Select
                             id={"lms-select"}
@@ -301,7 +331,7 @@ export const WorkoutModal: React.FC<WorkoutModalProps> = (props) => {
                         </Select>
                     </FormControl>}
 
-                    {!managedWireguardLab && <FormControl margin={"normal"} required={formData.lms_integration}>
+                    {!assessmentTest && !managedWireguardLab && <FormControl margin={"normal"} required={formData.lms_integration}>
                         <InputLabel id={"course-code-label"}>Course Code</InputLabel>
                         <Select
                             id={"course-code"}
@@ -335,7 +365,7 @@ export const WorkoutModal: React.FC<WorkoutModalProps> = (props) => {
                             disabled={buildPaused || (wireguardLab && (!remotePeerId || !remotePeersAvailable))
                                 || (managedWireguardLab && (!studentImage || !studentImagesAvailable))}
                         >
-                            Build Lab
+                            {assessmentTest ? 'Build Test Lab' : 'Build Lab'}
                         </Button>
                     </DialogActions>
                 </Box>

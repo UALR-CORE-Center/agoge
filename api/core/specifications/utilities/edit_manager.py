@@ -26,6 +26,7 @@ from utilities.infrastructure_as_code.object_validators import (
 )
 from .language_lookup import LanguageLookup
 from .lab_spec_base import LabSpecBase
+from .spec_import import revision
 
 
 class FormTypes(str, Enum):
@@ -172,7 +173,7 @@ class SpecEditManager(LabSpecBase):
             summary.pop('unit_type', BuildConstants.UnitType.SOLO.value)
         )
         summary.pop('unit_type', None)
-        ignore_keys = ['edit_id', 'promiscuous_mode', 'network_map', 'parent_id', 'status']
+        ignore_keys = ['edit_id', 'draft_owner_uid', 'catalog_revision', 'promiscuous_mode', 'network_map', 'parent_id', 'status']
         for key, val in self.spec.items():
             if key not in ignore_keys:
                 cleaned[key] = val
@@ -205,38 +206,42 @@ class SpecEditManager(LabSpecBase):
         self.spec.get('summary', {}).pop('unit_type', None)
         self.spec['edit_id'] = self.generate_edit_id()
         self.spec['parent_id'] = spec_db['id']
-        self.spec['summary']['author'] = self._default_author(requester)
+        self.spec['draft_owner_uid'] = requester.uid
+        self.spec['status'] = action
         if action == SpecificationStates.COPY:
             discriminator = self.generate_discriminator()
             self.spec['discriminator'] = discriminator
             self.spec['id'] = self._get_id_from_name(spec_db['summary']['name'], discriminator)
-            self.spec['status'] = action
+            self.spec['instructor_id'] = [requester.email]
+            self.spec['catalog_owner_uid'] = requester.uid
+            if requester.name:
+                self.spec['summary']['author'] = self._default_author(requester)
 
-        # If we are editing a spec, mark base with edit state to prevent multiple users
-        # modifying the same base
+        # Check this revision at publication so opening an editor never locks
+        # the published lab or makes student build templates unavailable.
         if action == SpecificationStates.EDIT:
-            self.spec['status'] = action
-            spec_db['status'] = SpecificationStates.EDIT
-            self.db.update(collection_name=self.catalog_collection, doc_id=spec_db['id'], data=spec_db)
+            self.spec['catalog_revision'] = revision(spec_db)
         self.db.update(collection_name=self.edit_collection, doc_id=self.spec['edit_id'], data=self.spec)
 
-    def create_base_spec(self, requester: AgogeUser) -> None:
+    def create_base_spec(
+        self, requester: AgogeUser, lab_type: BuildConstants.LabType = BuildConstants.LabType.SOLO,
+    ) -> None:
         if requester.name:
             author = self._default_author(requester)
         else:
             author = 'Agoge Author'
+        build_type = (BuildConstants.BuildType.DIGITAL_TWIN if lab_type == BuildConstants.LabType.DIGITAL_TWIN
+                      else BuildConstants.BuildType.UNIT)
         self.spec = {
-            'assessment': {},
-            'build_type': BuildConstants.BuildType.UNIT.value,
+            'build_type': build_type.value,
+            'lab_type': lab_type.value,
             'discriminator': self.generate_discriminator(),
             'edit_id': self.generate_edit_id(),
-            'firewall_rules': [],
             'id': 'temp-id',
-            'instructor_id': ['instructor@example.com'],
-            'networks': [BuildConstants.Networks.WORKOUT_DEFAULT_NETWORK_CONFIG],
+            'instructor_id': [requester.email],
+            'catalog_owner_uid': requester.uid,
             'status': SpecificationStates.EDIT,
-            'servers': [],
-            'unit_type': BuildConstants.UnitType.SOLO.value,
+            'unit_type': lab_type.unit_type,
             'summary': {
                 "name": "New Agoge Lab",
                 "description": "Agoge Lab Description",
@@ -244,6 +249,15 @@ class SpecEditManager(LabSpecBase):
             },
             'version': '1',
         }
+        if lab_type.has_cloud_connection:
+            self.spec['managed_cloud_connection'] = True
+        elif lab_type != BuildConstants.LabType.DIGITAL_TWIN:
+            self.spec.update({
+                'assessment': {},
+                'firewall_rules': [],
+                'networks': [copy.deepcopy(BuildConstants.Networks.WORKOUT_DEFAULT_NETWORK_CONFIG)],
+                'servers': [],
+            })
         self.db.update(collection_name=self.edit_collection, doc_id=self.spec['edit_id'], data=self.spec)
 
     def _validate_spec(self) -> None:
@@ -413,6 +427,10 @@ class SpecEditManager(LabSpecBase):
                 self.spec['assessment']['questions'] = questions
             else:
                 self.spec['assessment'] = {'questions': questions}
+        if 'checks' in form:
+            if self.spec.get('assessment') is None:
+                self.spec['assessment'] = {}
+            self.spec['assessment']['checks'] = form['checks']
         if assessment_script := form.get('assessment_script'):
             script_name = assessment_script.get('script')
             if script_name:

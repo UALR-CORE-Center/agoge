@@ -25,6 +25,7 @@ import PlayerHomePage from "../components/PuzzleControl/PuzzlePlayerHome";
 import PuzzleQuestionPage from "../components/PuzzleControl/PuzzleQuestionPage";
 import JoinWorkout from "../components/Student/JoinWorkout";
 import StudentWorkout from "../components/Student/Workout";
+import ConnectedLabs from "../components/Teacher/ConnectedLabs/ConnectedLabs";
 import CtfDashboard from "../components/Teacher/Ctf/CtfDashboard";
 import CtfEventList from "../components/Teacher/Ctf/CtfEventList";
 import TeacherHome from '../components/Teacher/Home/Home';
@@ -39,16 +40,18 @@ import TeacherUnit from "../components/Teacher/Unit/TeacherUnit";
 import {useAuthContext} from "../context/AuthContext";
 import {BuildAvailabilityProvider} from "../provider/BuildAvailabilityProvider";
 import {BASENAME} from "../utilities/appContext";
+import LegacyCatalogRedirect from "./LegacyCatalogRedirect";
 import {ProtectedRoute} from "./ProtectedRoute";
 import {
     URL_LOGIN,
+    URL_TEACHER_CONNECTED_LABS,
     URL_TEACHER_CTF_BASE,
     URL_TEACHER_CTF_EVENT,
     URL_LOGOUT,
     URL_TEACHER_HOME,
     URL_TEACHER_SETTINGS,
     URL_TEACHER_UNIT,
-    URL_TEACHER_SPECIFICATION_EDIT,
+    URL_TEACHER_CATALOG_EDIT,
     URL_TEACHER_SERVERS,
     URL_TEACHER_SERVERS_CREATE,
     URL_TEACHER_SERVERS_EDITOR,
@@ -56,7 +59,8 @@ import {
     URL_STUDENT_WORKOUT,
     URL_ADMIN_MANAGE_USERS,
     URL_STUDENT_GUACAMOLE,
-    URL_TEACHER_SPECIFICATIONS_BASE,
+    URL_TEACHER_CATALOG,
+    URL_TEACHER_LEGACY_SPECIFICATIONS,
     URL_ADMIN_BASE,
     URL_ADMIN_MANAGE_PROJECT,
     URL_ADMIN_MANAGE_IMAGES,
@@ -98,13 +102,15 @@ const AppRouter: React.FC = () => {
                 children: [
                     { index: true, element: <DefaultHome /> },
                     { path: URL_TEACHER_HOME, element: <ProtectedRoute element={<TeacherHome />} level={"instructor"} /> },
+                    { path: URL_TEACHER_CONNECTED_LABS, element: <ProtectedRoute element={<ConnectedLabs />} level={"instructor"} /> },
                     { path: URL_TEACHER_SETTINGS, element: <ProtectedRoute element={<TeacherSettings />} level={"instructor"} /> },
                     { path: URL_TEACHER_SERVERS, element: <ProtectedRoute element={<ServerManager />} level={"instructor"} /> },
                     { path: URL_TEACHER_SERVERS_CREATE, element: <ProtectedRoute element={<ServerCreatorForm />} level={"instructor"} /> },
                     { path: `${URL_TEACHER_SERVERS_EDITOR}/:image_id`, element: <ProtectedRoute element={<ServerEditorForm />} level={"instructor"} /> },
-                    { path: URL_TEACHER_SPECIFICATIONS_BASE, element: <ProtectedRoute element={<CatalogTable />} level={"instructor"} /> },
-                    { path: URL_TEACHER_SPECIFICATION_EDIT, element: <ProtectedRoute element={<CatalogEditTable />} level={"instructor"} /> },
-                    { path: `${URL_TEACHER_SPECIFICATION_EDIT}/:edit_id`, element: <ProtectedRoute element={<Editor />} level={"instructor"} /> },
+                    { path: URL_TEACHER_CATALOG, element: <ProtectedRoute element={<CatalogTable />} level={"instructor"} /> },
+                    { path: URL_TEACHER_CATALOG_EDIT, element: <ProtectedRoute element={<CatalogEditTable />} level={"instructor"} /> },
+                    { path: `${URL_TEACHER_CATALOG_EDIT}/:edit_id`, element: <ProtectedRoute element={<Editor />} level={"instructor"} /> },
+                    { path: `${URL_TEACHER_LEGACY_SPECIFICATIONS}/*`, element: <LegacyCatalogRedirect /> },
                     { path: `${URL_TEACHER_UNIT}/:build_id`, element: <ProtectedRoute element={<TeacherUnit />} level={"staff"} /> },
                     { path: URL_TEACHER_CTF_BASE, element: <ProtectedRoute element={<CtfEventList />} level={"instructor"} /> },
                     { path: `${URL_TEACHER_CTF_EVENT}/:ctf_id`, element: <ProtectedRoute element={<CtfDashboard />} level={"instructor"} /> },

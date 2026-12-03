@@ -75,7 +75,7 @@ class WireGuardLabTemplate:
             created = self._save_new_or_identical(catalog)
             destination = f'{self.project}/{DATABASE_NAME}/catalog/{catalog_id}'
             print(f'{"Uploaded" if created else "Already current"}: {destination}')
-            print('In this site, open Teachers → New Lab, refresh the Lab Catalog, select '
+            print('In this site, open Teachers → Lab Catalog, refresh the page, select '
                   'WireGuard Remote Lab, and click Build Lab.')
             print('Select an authorized remote peer, student capacity, and expiration, then submit the build.')
             return True

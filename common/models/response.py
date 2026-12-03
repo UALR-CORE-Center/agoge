@@ -95,17 +95,53 @@ class CatalogEditListResponse(BaseModel):
     items: List[CatalogEditModel]
 
 
+class CatalogListItem(CatalogModel):
+    can_edit: bool = Field(default=False, description="Whether the requester may edit this catalog lab")
+    can_replace: bool = Field(default=False, description="Whether the requester may replace this catalog file")
+
+
 class LabSpecListResponse(BaseModel):
-    items: List[CatalogModel]
+    items: List[CatalogListItem]
 
 
 class StartupScriptListResponse(BaseModel):
     items: List[str]
 
 
+class WorkoutTopologyConnection(BaseModel):
+    protocol: Literal["ssh", "rdp", "vnc"]
+    index: int
+    label: str | None = None
+
+
+class WorkoutTopologyNode(BaseModel):
+    id: str
+    label: str
+    kind: Literal["server", "gateway", "subnet"]
+    group: Literal["cloud", "physical"] = "cloud"
+    scope: Literal["workout", "shared"] = "workout"
+    addresses: list[str] = Field(default_factory=list)
+    cidr: str | None = None
+    server_name: str | None = None
+    state: str | None = None
+    connections: list[WorkoutTopologyConnection] = Field(default_factory=list)
+
+
+class WorkoutTopologyEdge(BaseModel):
+    source: str
+    target: str
+    kind: Literal["network", "wireguard"]
+
+
+class WorkoutTopologyResponse(BaseModel):
+    nodes: list[WorkoutTopologyNode] = Field(default_factory=list)
+    edges: list[WorkoutTopologyEdge] = Field(default_factory=list)
+
+
 class WorkoutFullResponse(BaseModel):
     workout: WorkoutModel
     servers: Optional[List[ServerResponse]]
+    topology: WorkoutTopologyResponse = Field(default_factory=WorkoutTopologyResponse)
 
 
 class WorkoutListResponse(BaseModel):

@@ -64,7 +64,7 @@ def test_upload_targets_selected_named_database_and_visible_catalog(upload, caps
     output = capsys.readouterr().out
     assert 'private-fixture-password' not in output
     assert 'test-dev-787001/agoge-v1/catalog/wireguard-factory-lab' in output
-    assert 'Teachers → New Lab' in output
+    assert 'Teachers → Lab Catalog' in output
 
 
 def test_identical_upload_is_idempotent(upload, capsys):

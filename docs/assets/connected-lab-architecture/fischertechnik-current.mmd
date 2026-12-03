@@ -1,0 +1,15 @@
+flowchart TD
+    subgraph OT["Factory LAN 192.168.0.0/24"]
+        Devices["Sensors and factory modules"] --- PLC["Siemens PLC"]
+        PLC --- HMI["SIMATIC HMI"]
+        PLC --- TXT["TXT 4.0 local MQTT broker"]
+        Wifi["TP-Link access point"] ---|"Wi-Fi"| TXT
+    end
+    subgraph IT["Campus-connected LAN"]
+        Switch["NETGEAR switch"] --- Pi["Raspberry Pi gateway"]
+        Switch --- Admin["Admin workstation"]
+    end
+    Switch --- Campus["Campus network"]
+    Pi <-->|"WireGuard tunnel"| Cloud["Agoge WireGuard gateway"]
+    style OT fill:#eaf3fa,stroke:#a2b4c4
+    style IT fill:#fcf4e7,stroke:#ba9467

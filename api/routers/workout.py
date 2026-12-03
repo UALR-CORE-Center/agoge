@@ -123,7 +123,7 @@ async def get_workout(
 
 @workout_router.get(
     "/{build_id}/full/",
-    description="Return an item with all Workout data, `{workouts, servers}`"
+    description="Return Workout data, visible servers, and the student lab topology"
 )
 async def get_all_data(
     build_id: str = Depends(build_id_path),

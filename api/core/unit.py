@@ -30,11 +30,13 @@ from common.utilities.gcp.cloud_logger import Logger, LoggerNames
 from common.utilities.gcp.pubsub_manager import PubSubManager
 from common.utilities.id_generator import IdGenerator
 from common.services.wireguard_endpoint import WireGuardEndpointRegistry
-from common.services.wireguard_lab_spec import configure_kit_topology
+from common.services.wireguard_lab_spec import configure_kit_topology, default_wireguard_spec
 from common.services.wireguard_provisioning import WireGuardProvisioningService, resolve_remote_peer_id
 from common.utilities.timestamps import Timestamps
+from common.utilities.workout_record import build_workout_record
 
 from core.unit_access import UnitAccess
+from core.wireguard_student_image import student_image_boot_source
 
 from utilities.lms.lms_canvas import LMSSpecCanvas
 from utilities.lms.lms_google_classroom import LMSSpecGoogleClassroom, LMSGoogleClassroom
@@ -233,8 +235,9 @@ class Unit:
         build_type = data.get('build_file')
         build_count = data.get('build_count', 1)
         test_unit = data.get('test', False)
+        assessment_test = data.get('assessment_test') is True
 
-        if expire_datetime and build_type:
+        if build_type and (expire_datetime or assessment_test):
             self.logger.info(
                 f"User initiated build request for spec {build_type}",
                 spec=build_type,
@@ -246,18 +249,49 @@ class Unit:
                           self.db.get(collection_name=DbCollections.CATALOG, doc_id=build_type))
             if not build_spec:
                 raise NotFound(f'Specification not found. Invalid build type {build_type}')
+            if (build_spec.get('build_type') == BuildConstants.BuildType.DIGITAL_TWIN.value
+                    or build_spec.get('lab_type') == BuildConstants.LabType.DIGITAL_TWIN.value):
+                raise BadRequest('Start this lab as a Digital Twin session from the Lab Catalog')
+
+            if assessment_test:
+                if (build_spec.get('unit_type', BuildConstants.UnitType.SOLO.value) != BuildConstants.UnitType.SOLO.value
+                        or build_spec.get('lab_type') not in (None, BuildConstants.LabType.SOLO.value)
+                        or not build_spec.get('servers') or build_spec.get('managed_cloud_connection')
+                        or any(server.get('wireguard_gateway') or server.get('community_server')
+                               for server in build_spec['servers'])):
+                    raise BadRequest('Assessment tests require a Solo lab with servers and no cloud connection.')
+                build_spec = {key: value for key, value in build_spec.items()
+                              if key not in ('lms_integration', 'lms_quiz', 'ctf', 'ctf_event_id', 'workout_duration_days')}
+                build_count = 1
+                registration_required = test_unit = True
+
+            if build_spec.get('managed_cloud_connection') is True:
+                image, connections = student_image_boot_source(
+                    self.env_dict, self.db, build_spec.get('student_image'),
+                )
+                managed = default_wireguard_spec(image, connections)
+                # The checked-in image supplies display settings. The managed
+                # gateway and workstation layout come from server-side code.
+                build_spec = {
+                    **build_spec,
+                    **{field: managed[field] for field in ('build_type', 'unit_type', 'servers', 'networks')},
+                }
 
             build_count = min(build_count, 100) if build_count != 0 else 1
             unit = self.new_unit_model(
                 build_spec=build_spec,
                 requester=requester,
-                expires=int(Timestamps.from_utc_str(expire_datetime)),
+                expires=(int(Timestamps.get_current_timestamp_utc()) + 7200 if assessment_test
+                         else int(Timestamps.from_utc_str(expire_datetime))),
                 build_count=build_count,
                 registration_required=registration_required,
                 test=test_unit,
             )
             if unit.networks:
                 BuildIncidents(self.db, self.env.project).require_network_capacity()
+            if assessment_test:
+                self._commit_assessment_test(unit, build_type, requester.email)
+                return unit.id
             unit_id = unit.id
             endpoint_registry = None
             lms_integration = data.get('lms_integration', None)
@@ -308,6 +342,20 @@ class Unit:
         else:
             raise BadRequest('Missing or invalid data')
 
+    def _commit_assessment_test(self, unit: UnitModel, catalog_id: str, instructor_email: str) -> None:
+        unit.assessment_test_catalog_id = catalog_id
+        unit.join_code = None
+        unit.workspace_settings.student_emails = [instructor_email.lower()]
+        unit.summary.name = f'{unit.summary.name} (assessment test)'
+        workout = build_workout_record(
+            unit, IdGenerator.build_id(), log_name=self.log_name,
+            student_email=instructor_email,
+        )
+        self.db.batch_write([
+            self.db.operation(self.collection, unit.id, DbOperationTypes.SET, data=unit.model_dump()),
+            self.db.operation(DbCollections.WORKOUT, workout['id'], DbOperationTypes.SET, data=workout),
+        ])
+
     @staticmethod
     def new_unit_model(
         build_spec: dict,
@@ -331,6 +379,9 @@ class Unit:
         Returns: UnitModel with a new id and join code, in the START state
         """
         build_spec = dict(build_spec)
+        if (build_spec.get('build_type') == BuildConstants.BuildType.DIGITAL_TWIN.value
+                or build_spec.get('lab_type') == BuildConstants.LabType.DIGITAL_TWIN.value):
+            raise BadRequest('Start this lab as a Digital Twin session from the Lab Catalog')
         # Clean out any unneeded keys
         for key in ['discriminator', 'id', 'creation_timestamp']:
             build_spec.pop(key, None)

@@ -5,6 +5,9 @@ DATABASE_BASE_NAME = "agoge"
 DATABASE_VERSION = "v1"
 DATABASE_NAME = f"{DATABASE_BASE_NAME}-{DATABASE_VERSION}"
 ADMIN_INFO_DOCUMENT = 'project'
+LAB_FILES_DATABASE_NAME = 'agoge-lab-files'
+LAB_FILES_SETTINGS_COLLECTION = 'settings'
+LAB_FILES_STORAGE_DOCUMENT = 'storage'
 
 
 class DatabaseTypes(Enum):
@@ -39,6 +42,7 @@ class DbOperators(Enum):
 
 class DbCollections(str, Enum):
     ADMIN_INFO = 'admin-info'
+    AI_USAGE = 'ai-usage'
     CLASSROOM = 'classroom'
     FIXED_ARENA = 'fixed-arena'
     FIXED_ARENA_CLASS = 'fixed-arena-class'
@@ -73,6 +77,8 @@ class DbCollections(str, Enum):
     WIREGUARD_ENDPOINT_CURSOR = 'wireguard-endpoint-cursor'
     WIREGUARD_KIT = 'wireguard-kit'
     WIREGUARD_LEASE = 'wireguard-lease'
+    DIGITAL_TWIN_SESSION = 'digital-twin-session'
+    DIGITAL_TWIN_CONNECTION = 'digital-twin-connection'
     CTF = 'agoge-ctf'
     CTF_BOARD = 'agoge-ctf-board'
     CTF_DIGEST = 'agoge-ctf-digest'
@@ -81,3 +87,5 @@ class DbCollections(str, Enum):
     CTF_LOG = 'agoge-ctf-log'
     NESTED_OS_CATALOG = 'nested-os-catalog'
     NESTED_MEDIA = 'nested-media'
+    LAB_FILES = 'lab-files'
+    LAB_FILE_COPIES = 'lab-file-copies'

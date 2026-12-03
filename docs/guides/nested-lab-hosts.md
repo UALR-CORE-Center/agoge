@@ -143,7 +143,7 @@ Like any checked-out image server, the parent is stopped at midnight by daily ma
 
 ## Finalize
 
-Click **Check In** (the Check In Template Server button) when the guests are ready. For a nested image, Check In first **finalizes** the host:
+Choose **Check in** when the guests are ready. For a nested image, Agoge first **finalizes** the host:
 
 1. Every running guest gets an ACPI shutdown and has 4 minutes to power off. Agoge never forces a guest off.
 2. Each guest's `agoge-pristine` snapshot is (re)created. CTF guest **Rebuild** reverts to it.

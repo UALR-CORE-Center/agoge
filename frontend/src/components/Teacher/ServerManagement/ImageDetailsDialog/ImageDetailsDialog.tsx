@@ -7,6 +7,8 @@ import {URL_TEACHER_SERVERS_EDITOR} from "../../../../router/urls";
 import {AgogeImage} from "../../../../services/Server/image.model";
 import ChipListView from "../../../Common/ChipListView";
 import ReviewItemValueOrSkeleton from "../../Specifications/NewEditor/Review/ReviewItemValueOrSkeleton";
+import {describeImageWorkflow, ImageWorkflowStatus} from "../ImageWorkflowStatus";
+import type {ImageWorkflowAction} from "../ImageWorkflowStatus";
 import NestedGuestDetails from "../Forms/NestedImage/NestedGuestDetails";
 import {
     ImageListItem,
@@ -21,6 +23,7 @@ interface ImageDetails {
     image: AgogeImage | null;
     onClose: () => void;
     loading: boolean;
+    pendingAction?: ImageWorkflowAction;
     onEdit?: (image: AgogeImage) => void;
 }
 
@@ -74,9 +77,10 @@ export const ImageDetailsDialog: React.FC<ImageDetails> = (props) => {
                         </DialogTitle>
                         <DialogContent sx={{px: {xs: 1, sm: 3}}}>
                             {image.is_shared && <Alert severity="warning" sx={{mb: 2}}>
-                                This server image is shared across multiple sites and applications. Only administrators can edit it directly.
+                                This image is shared across sites. Create a copy to customize its settings for this site.
                             </Alert>}
                             <Stack sx={{padding: {xs: 1, sm: 2}}} component={Paper} elevation={1}>
+                                <ImageWorkflowStatus image={image} pendingAction={props.pendingAction} />
                                 <Stack sx={{paddingY: theme.spacing(1)}} direction={'row'} alignItems={'center'}
                                        justifyContent={'space-between'} flexWrap={'wrap'} gap={1}>
                                     <SectionLabel variant={'h6'}>Details</SectionLabel>
@@ -84,9 +88,10 @@ export const ImageDetailsDialog: React.FC<ImageDetails> = (props) => {
                                         onClick={() => onNavigateToEdit()}
                                         size={'small'}
                                         color={"info"}
+                                        disabled={loading || describeImageWorkflow(image, props.pendingAction).busy}
                                         endIcon={<EditOutlined/>}
                                     >
-                                        {image.is_shared ? (image.can_edit_shared ? 'Edit options' : 'Copy and edit') : 'Edit'}
+                                        {image.is_shared ? 'Copy and edit settings' : 'Edit settings'}
                                     </Button>
                                 </Stack>
 

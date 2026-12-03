@@ -18,17 +18,20 @@ Choose expiration dates and capacities conservatively. Allow time for late work,
 
 | Task | Current interface path |
 | --- | --- |
-| View active or expired Labs | **Teachers → Manage Labs** |
-| Build a Lab from a template | **Teachers → New Lab** |
-| Create or edit a template | **Teachers → New Lab → Create New Template** |
-| Manage reusable server images | **Teachers → Manage Servers** |
+| View active or expired Labs | **Teachers → Existing Labs** |
+| Build a Lab from a template | **Teachers → Lab Catalog** |
+| Create a specification | **Teachers → Lab Catalog → Create specification → Lab type → Continue** |
+| View, edit, or download a specification | **Teachers → Lab Catalog → select the specification name** |
+| Validate or replace a JSON file | **Teachers → Lab Catalog → specification row menu** |
+| Manage Compute Engine images | **Teachers → Manage Servers → Server images** |
+| Manage Raspberry Pi images and lab configuration files | **Teachers → Manage Servers → Lab files** |
 | Configure your LMS connection | Account menu → **Settings** |
 
 ## Build a Lab from the catalog
 
-1. Open **Teachers → New Lab**. The page heading is **Lab Catalog**.
-2. Review the available templates. Use **View Details** or **Instructions** when those actions are available.
-3. Select one template row, then click **Build Lab**.
+1. Open **Teachers → Lab Catalog**.
+2. Select a template name to review its description and details.
+3. Click **Build** on that template’s row.
 4. Set **Expires** to the final date and time learners should have access. Include any planned late-work window.
 5. For a join-code Lab, set **Max number of students** from 1 to 100. This is the maximum number of learner Workouts that can be claimed, not merely an expected enrollment.
 6. If the Lab is connected to an LMS, enable **Build with LMS**, select the configured provider, and choose the **Course Code**.
@@ -42,6 +45,25 @@ A join-code build creates the Lab record first. Agoge provisions an individual W
 Only use an LMS provider that your deployment administrator has configured and tested. The current backend supports Canvas and Google Classroom workflows. Blackboard may appear in some interface lists but is not supported by the current unit-build backend unless your deployment includes a compatible extension.
 
 For Canvas, configure the **API Key (Canvas)** and **URL (Canvas)** under **Settings** before building the Lab. LMS-specific setup varies by institution, so do not include credentials in lab instructions or repository files.
+
+## Start a digital twin
+
+Select **Build** on a **Digital Twin Only** specification in the Lab Catalog
+to open the session form with its name filled in. To start a session directly,
+open **Teachers → Connected Labs** and choose **Start digital twin**. Set the
+duration, enter the students' Agoge sign-in emails under **Viewer emails**, and
+choose **Start session**. Share the **Lab Connection ID** from the instructor
+page with students so they can enter it in their headsets. Give the publisher
+configuration to the person who operates the equipment or simulator.
+
+For a cloud-connected lab with a digital twin, build the cloud lab first.
+Open **Manage digital twin** on its instructor details page and choose
+**Enable digital twin** to set the duration and viewers. The digital twin uses
+the cloud lab's gateway number as its Lab Connection ID. You can also use
+these steps to add a digital twin to an existing WireGuard cloud lab.
+
+See the [Connected Lab architecture](../operations/connected-lab-architecture.md)
+for the connectivity and resource requirements of each lab configuration.
 
 ## Build a WireGuard remote Lab
 
@@ -62,10 +84,10 @@ Template**. The operator selects the student image, your instructor email, and a
 catalog ID; the default ID is `wireguard-factory-lab`. Uploading the template does
 not create a gateway or assign a remote peer.
 
-1. Sign in to the correct site and open **Teachers → New Lab**. The heading is
-   **Lab Catalog**. Refresh after the operator uploads the template.
-2. Select the checkbox for the uploaded WireGuard template and click **Build
-   Lab**. Existing templates named **WireGuard Factory Lab** remain valid.
+1. Sign in to the correct site and open **Teachers → Lab Catalog**. Refresh after
+   the operator uploads the template.
+2. Click **Build** on the uploaded WireGuard template’s row. Existing templates
+   named **WireGuard Factory Lab** remain valid.
 3. Select your available **Remote peer**. The template already specifies the
    student workstation image; the registration supplies the private LAN CIDR.
 4. Set **Expires** and **Max number of students**. For your first test, choose one
@@ -87,8 +109,8 @@ The uploaded catalog record exists only in that selected project.
 
 ### Build directly without a catalog upload
 
-1. Open **Teachers → New Lab**, then click **Build WireGuard Lab** without
-   selecting a catalog row.
+1. Open **Teachers → Lab Catalog**, choose **Build lab** above the catalog, and select
+   the built-in **WireGuard Remote Lab**.
 2. Select an available **Remote peer** and a checked-in **Student workstation
    image**. Confirm the Kali image selection if it is supplied by default.
 3. Set the student capacity and expiration, then click **Build Lab**.
@@ -143,7 +165,7 @@ As learners claim the Lab, they appear in **Student Lab Workouts**. A learner wh
 
 ## Monitor and manage a Lab
 
-Open **Teachers → Manage Labs**. The page has **Active Labs** and **Expired Labs** tabs under **Your Labs**. Select a Lab by clicking its ID.
+Open **Teachers → Existing Labs**. Choose the **Active Labs** or **Expired Labs** tab and select a Lab by its ID.
 
 The Lab detail page provides these controls:
 
@@ -163,33 +185,95 @@ Most table actions require selecting one or more learner rows first. Stopping un
 
 Expired Labs remain listed under **Expired Labs**, and their recorded assessment data may still be reviewed. Build, start, stop, rebuild, snapshot, and extension actions are disabled after expiration, so extend access before the displayed deadline.
 
+## View or change a catalog specification
+
+In **Teachers → Lab Catalog**, select a specification name to review its
+configuration. Choose **Edit** in the same dialog to change the existing
+catalog entry if you have editing permission. The row menu also offers
+**Edit in browser**. To keep the original and make a separate version,
+choose **Create a copy** in that menu.
+
+Choose **Download specification** from the details dialog to work with the
+JSON locally. To update the existing entry from a file, choose **Replace from
+file** in that row's menu. That dialog opens for the selected entry and lets you
+download its current JSON before choosing a replacement.
+In edit mode, **Download specification** exports your current draft, including
+unsaved changes. You can download an incomplete draft to finish it locally.
+
+## Validate and upload a lab specification
+
+To add an entry from a JSON file, select **Create specification** and choose
+**Upload from file** in the chooser dialog. Choose **Download JSON template**
+in the upload dialog for a starting file. Use **Manage Servers** on the
+destination site to find available image names.
+
+1. Choose or drop the JSON file, then select **Validate**. Agoge checks the
+   specification and looks up its boot images, assessment scripts, and
+   supported site-hosted instruction references.
+2. If validation confirms a dependency is missing, replace the reference or
+   choose **Preview removing missing references**. Review the proposed
+   removals. If a removed server or script leaves a dependent setting behind,
+   download the cleaned JSON, correct the remaining issues, and validate the
+   updated file.
+3. When validation passes, choose **Save specification** to create an entry or
+   **Save replacement** to update the selected entry. If that entry changes
+   during your review, reopen it and validate against the current version
+   before saving.
+
+Use **Validate specification** in a row's menu to check its current saved
+configuration. Validation reads the specification and dependencies without
+building a lab. A cleanup preview changes only the proposed JSON. Agoge
+reports a resource it cannot verify as an error, so resolve any access or
+configuration issue before saving. After saving a cloud lab template, use
+**Build** for a short test deployment to check provisioning and runtime behavior.
+
 ## Create a new lab template
 
-Open **Teachers → New Lab**, then click **Create New Template**. You can also start from an existing template with **Create Copy of Specification**.
+1. Open **Teachers → Lab Catalog** and choose **Create specification** above the
+   catalog.
+2. In the chooser dialog, open the **Lab type** dropdown, select an option,
+   and choose **Continue**. The editor opens over the catalog with the
+   settings for that lab type. You can also choose **Upload from file**
+   in the chooser to import JSON.
 
-The editor saves each valid step as you move forward. It uses this sequence:
-
-| Step | What to configure |
+| Lab type | What the specification defines |
 | --- | --- |
-| **Lab Summary** | Name, Author, Unit Type, teacher and student instructions, Description, and optional Teaching Concepts |
+| **Solo lab** | An isolated cloud Workout for each learner |
+| **Community lab** | Learner Workouts on a shared network, optionally with shared servers |
+| **Cloud-connected lab** | Cloud Workouts and a WireGuard connection to a registered remote lab |
+| **Digital Twin Only** | A VR telemetry session using the shared broker, without lab VMs |
+| **Cloud-connected lab with digital twin** | A cloud-connected lab with a VR telemetry session using the same Lab Connection ID |
+
+In the editor, **Workspace type** under **Lab Summary** controls how
+learner workspaces run. Its choices depend on the **Lab type** you chose
+at creation and include Solo, Community, and CTF where applicable.
+
+For cloud-connected specifications, choose the student workstation image in the
+editor and select the remote lab when you build. A **Digital Twin Only**
+specification contains summary and instruction fields. The editor describes
+the connection and telemetry settings for the selected lab type. You set the
+digital twin session duration and viewers when you [start the session](#start-a-digital-twin).
+Use **Editor drafts** to resume an earlier edit. See the
+[Connected Lab architecture](../operations/connected-lab-architecture.md)
+for the resources each configuration uses.
+
+For **Solo lab** and **Community lab**, the editor shows the configuration on
+one page. Add networks before configuring server interfaces. Agoge saves the
+complete specification when you select **Save specification**.
+
+| Section | What to configure |
+| --- | --- |
+| **Lab Summary** | Name, Author, teacher and student instructions, Description, and optional Teaching Concepts |
 | **Networks** | Network name, private IPv4 range in CIDR notation, and Promiscuous Mode when traffic monitoring is required |
 | **Servers** | Reusable Server Image, machine type, disk size, network interface, addressing, visibility, sharing, and outbound-traffic settings |
 | **Web Applications** | Optional application Name, Host Name, and Starting Directory |
 | **Assessment** | Optional questions and automated assessment script configuration |
-| **Review** | Validate the complete template, return to any flagged section, and publish it |
-
-### Choose the Unit Type
-
-- **Solo** creates an isolated Workout for each learner.
-- **Community** places learner Workouts in a shared network environment and can include shared community servers.
-
-Use Community only when learners are intentionally expected to interact across the shared environment.
 
 ### Configure networks
 
 The editor begins with an **external** network. Enter a valid private IPv4 range in CIDR notation. Enable **Promiscuous Mode** only when a server must observe network traffic for an exercise.
 
-At least one saved network is required before you can configure servers.
+Add at least one network to the specification before configuring server interfaces.
 
 ### Configure servers
 
@@ -201,7 +285,7 @@ Add each server and select its reusable **Server Image**. Configure its machine 
 - **Enable External NAT** when the exercise requires outbound internet access.
 - **Enable Direct Connections** when learners should connect directly to the server.
 
-Connection credentials and protocols are part of the reusable server image's **Human Interaction** configuration under **Manage Servers**; they are not selected in this template step. The standard connection dialog presents RDP and SSH details, so verify any deployment-specific protocol extension before assigning it to learners.
+Set connection credentials and protocols in the reusable server image's **Human Interaction** configuration under **Manage Servers**. The standard connection dialog presents RDP and SSH details. Verify any deployment-specific protocol extension before assigning it to learners.
 
 ### Configure web applications and assessments
 
@@ -209,11 +293,56 @@ Use **Add Web Application** to define an application by Name, Host Name, and opt
 
 Assessments are optional. Add clear questions and, when needed, an assessment script and its install server. Verify exact-answer questions carefully because learners submit responses one question at a time.
 
-### Review and publish
+### Draft and test an HTTP response check
 
-On **Review**, inspect every section and use the section links to fix validation errors. Click **Publish** when the template is ready.
+Use **Assessment → HTTP response checks** to check an HTTP service on a
+Linux server in a Solo lab. **Generate draft** uses the site's optional
+[AI Integration](../operations/shared-project-setup.md#configure-ai-integration).
 
-There is no separate Test action. The safest validation is to build a short-lived, one-participant, non-LMS Lab from the published template, claim it with a test email, and verify:
+1. Save the Solo specification with a Linux workstation image that includes
+   Python 3 and systemd. In **Lab catalog**, choose **Build** on its row and
+   select **Build as assessment test**. Agoge creates a two-hour Lab with one
+   Workout for your instructor account. On the lab's instructor page, select
+   that Workout, choose **Build**, and wait for it to reach **Running**.
+2. Reopen the same specification's editor. Under **HTTP response checks**,
+   choose the **Target server**. To generate a draft, enter a
+   **Learning objective** such as “Verify the local web service returns HTTP 200
+   on /health.” Review the consent text, select the checkbox, and choose
+   **Generate draft**.
+   Agoge sends the objective, server name, image name, and operating system to
+   the configured OpenAI model.
+3. Review or enter the **Check title**, **Student instructions**, **HTTP port**,
+   **HTTP path**, and **Expected HTTP status**. Set the expected status to the
+   response that counts as success. The check sends a read-only HTTP GET from
+   the selected VM to its own local service, such as port `8080` and path
+   `/health`. Use ports `80`, `3000`, `5000`, `8000`, or `8080` and a
+   plain path beginning with `/`. Choose an expected status between 200 and
+   599. The check returns the HTTP status of the first response, including
+   redirects, and uses fixed HTTP requests only.
+4. Select **Test check**, choose a matching **Approved test workout** that is
+   running, and select **Run test**. Review the result and the observed status
+   when available. **Passed** means the service returned the expected status.
+   **Failed** means the server returned a different status or the local service
+   did not respond. **Unavailable** means Agoge could not run the check or get
+   a result from the runner on the selected Workout.
+5. Adjust the draft and test again as needed. Choose **Add reviewed check** and
+   **Save specification** to keep the reviewed definition.
+
+Build a fresh assessment test Workout after deployment because the test
+runner is installed when Agoge provisions that Workout. The test uses an
+instructor-owned environment and records no student grades. Existing questions
+and assessment scripts continue to use the normal assessment workflow.
+
+### Validate and save
+
+Select **Save specification** to check the entire form and its referenced
+resources. Agoge checks network and server references, selected machine types,
+images, assessment scripts, and supported site-hosted instructions. Correct any
+reported fields and save again. **Cancel → Discard changes** closes the draft
+and leaves the existing catalog entry as it was.
+
+After publishing a cloud lab template, build a short-lived, one-participant,
+non-LMS Lab. Claim it with a test email and verify:
 
 - Provisioning completes.
 - Instructions open.
@@ -244,31 +373,27 @@ Reusable server images provide the operating system, applications, data, and con
 
 ### Images shared across sites
 
-The **Used by** column labels images **Shared across sites** or **This site only**. Shared images supply multiple Agoge sites and applications; only administrators can edit them directly.
+The **Scope** column shows **Shared across sites** or **This site only**. To update the software or files in a shared image, choose **Copy and check out** and name the copy. Agoge copies the saved image into the site before creating the working server. Use the new image name in labs that should pick up your changes. Other sites continue to use the shared image.
 
-- **Customize for this site:** Choose **Copy and edit**, enter a new image name, and select **Copy for this site and edit**. Agoge finishes copying the saved image before opening the new copy's settings. Select that new image name in your lab templates. To change software or files inside the copy, return to Manage Servers and follow the checkout steps below.
-- **Administrator shared edit:** Open the shared image's editing options and choose **Edit shared image**, or use its checkout action and choose **Check out shared image**. Read the warning and acknowledge that your changes can affect multiple sites. The editor displays a warning throughout editing; saving settings or checking in the shared server requires confirmation again.
+For an image marked **This site only**, choose **More → Copy and check out** to make a separate version. Agoge copies the last checked-in image and starts a working server under the new name.
 
-Checking in a shared server updates the source image used by other sites. Existing running lab servers are not rebuilt automatically; labs may receive the new image when their servers are built or rebuilt. Template settings (description, machine type, and connection details) are stored separately for each site. If server changes are intended only for your site, create a copy.
+To change only the description, machine type, or connection settings, open **More → Copy and edit settings** on the shared image.
 
 ### Modify an existing image
 
 1. Open **Teachers → Manage Servers**.
-2. For a checked-in image, choose **Check Out Template Server**. Wait for the modifiable server to be prepared.
-3. Click **Start Template Server** and wait for the state to become **Running**.
-4. Click **Connect** and use the configured connection method.
-5. Make and verify the required changes inside the server.
-6. Stop the server when it is idle.
-7. Choose **Check In Template Server** to create or update the reusable image. Check-in may take several minutes.
-8. Build a pilot Lab using the updated image.
+2. Choose **Check out** to create a working server from the saved image. If a checked-out server is stopped, choose **Start server**.
+3. Wait for **Ready to connect**, then choose **Connect**. Make and verify your changes on the working server.
+4. Choose **Check in** when you're ready to save the reusable image. The status bar follows the server stop, snapshot, image creation, verification, and working-server cleanup. These steps can take several minutes.
+5. When the row returns to **Checked in**, build a pilot lab using the updated image.
 
-Use **Cancel Template Server Changes** to discard a checkout. Do not cancel or check in until you have saved any files you intend to retain.
+If Agoge times out waiting for the disk snapshot, the working server stays checked out and the previous image remains available for labs. The status text identifies the stage that failed.
 
-The image's edit action manages metadata and **Human Interaction** settings, including protocol and credentials. If you edit an image while it is checked out, those changes are not reflected in the reusable image until check-in completes.
+The **More** menu includes **Edit settings**, **Manage snapshots**, and **Stop server** where available. Choose **Discard changes** to delete the working server and keep the previous saved image, if one exists.
 
 ### Create a new image
 
-Click **Create Image**, select an existing project or global base image, and provide the server name, disk size, description, labels, authorization settings, and display support as required. After creation completes, use the normal checkout, start, connect, verify, and check-in workflow.
+Choose **Create image**, select an existing project or global base image, and provide the server name, disk size, description, labels, authorization settings, and display support as required. Use the status and actions on the new row to connect, verify your changes, and check in the image.
 
 Checked-out or running template servers incur cloud cost. Stop them when not in use and check them in promptly after validation.
 
@@ -337,6 +462,17 @@ To recover after pulling these fixes:
 If the disk is ARM64 and the VM is E2, recovery requires a fresh AMD64 image
 and disk. Increasing disk size, changing SSH keys, or toggling Secure Boot
 does not convert an ARM operating system into an x86 operating system.
+
+## Manage lab files
+
+Open **Teachers → Manage Servers → Lab files** for Raspberry Pi disk images, configuration files, and other files you maintain for a physical lab. Agoge stores them in a shared project so instructors at connected sites can download published versions. Use your usual Raspberry Pi imaging or configuration tool to apply the downloaded file to the lab equipment.
+
+1. Select **Upload file**, choose the file type and the file to upload, and enter a name and description you and other instructors can recognize. For a Raspberry Pi image, include the board model and architecture so others can choose a compatible image.
+2. Use **Check out** on a file managed by your site. Work on the downloaded copy with your usual tools. The status shows when the checkout expires. Other instructors can still download the current published version during checkout.
+3. Choose **Check in**, select your updated file, and add a change note. Agoge shows upload progress and verifies the file size and checksum before publishing the version to all connected sites. If a large upload is interrupted, use **Retry upload** to continue with the same file. Choose **Cancel checkout** to release the checkout and keep the current version.
+4. Open **Version history** to download a previous version. Instructors at the managing site can also make a previous version current. You can copy a file managed elsewhere into a separate catalog entry that your site manages. Both the original and the published copy are available across connected sites.
+
+If the storage setup message appears, ask your Agoge administrator to connect your site to the shared catalog. [Lab files setup](../operations/shared-project-setup.md#lab-files-storage)
 
 ## Create, restore, and delete snapshots
 

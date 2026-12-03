@@ -127,6 +127,78 @@ Parent reference selection stores only secret names in the tenant environment do
 
 An absent or empty list means all secrets use local storage. Each selected secret must exist in the parent project with an enabled `latest` version. Missing, disabled, or inaccessible shared secrets fail explicitly; they never fall back to stale local credentials. Running processes may cache a key until their `CloudEnv` instance is recreated, so allow for that when rotating keys. Sharing or copying the same provider key also shares that provider account's usage and quota.
 
+## Configure AI Integration
+
+On the tenant site, open **Admin → Project Settings → AI Integration**. Select
+**Enable AI integration**, enter an **OpenAI model ID**, and choose **Save
+settings**. OpenAI is the supported provider. AI features that use the
+integration share the tenant's configured model and credentials. The
+integration can use the existing `openai_api_key` secret, including a
+configured parent reference. Leave the key field blank to keep using the
+configured key.
+
+To provide a dedicated key, enter it in **OpenAI API key** and save. Agoge
+saves a version of `agoge-openai-api-key` in the tenant project and displays
+only the key's configuration status. On first save, Agoge creates the secret
+if the API service account already has permission to create secrets in that
+project. Existing versions stored in `agoge-assessment-openai-api-key` remain
+valid, and any replacement saved in Project Settings uses the new secret.
+
+Instructors can use the integration to draft assessment checks. Deploy the
+updated frontend and API for generation. Deploy the updated cloud function
+to run checks on fresh instructor assessment test Workouts.
+[HTTP response check walkthrough](../guides/instructor-guide.md#draft-and-test-an-http-response-check)
+
+### Prepare the dedicated secret for a restricted API service account
+
+If Agoge reports a missing secret or a permissions error, have a Google
+Cloud administrator check `agoge-openai-api-key` in the tenant project. Create
+it if it is missing and grant the API service account **Secret Accessor**
+and **Secret Version Adder** on that secret. Standard Agoge deployments use
+`agoge-service@<tenant-project>.iam.gserviceaccount.com` for `agoge-api`. Use
+the account assigned to `agoge-api` if your deployment uses a different one.
+[Secret Manager roles and permissions](https://cloud.google.com/iam/docs/roles-permissions/secretmanager)
+
+In Cloud Shell or another Bash shell, set the tenant project ID and API
+service account. Run the create command once if the secret is missing.
+
+```bash
+AGOGE_PROJECT=YOUR_TENANT_PROJECT_ID
+AGOGE_API_ACCOUNT="agoge-service@${AGOGE_PROJECT}.iam.gserviceaccount.com"
+
+gcloud secrets create agoge-openai-api-key \
+  --project="$AGOGE_PROJECT" --replication-policy=automatic
+```
+
+Apply both bindings to the secret, then retry saving the key in Agoge.
+
+```bash
+gcloud secrets add-iam-policy-binding agoge-openai-api-key \
+  --project="$AGOGE_PROJECT" --member="serviceAccount:$AGOGE_API_ACCOUNT" \
+  --role=roles/secretmanager.secretAccessor --condition=None
+
+gcloud secrets add-iam-policy-binding agoge-openai-api-key \
+  --project="$AGOGE_PROJECT" --member="serviceAccount:$AGOGE_API_ACCOUNT" \
+  --role=roles/secretmanager.secretVersionAdder --condition=None
+```
+
+### Review AI usage
+
+Administrators can open **Admin → Project Settings → AI Integration → AI
+usage** to review the tenant's assessment draft generation, rubric generation,
+and competency chat activity. Set **Report period** to the last 7, 30, or 90
+days and choose **Refresh usage** for the latest totals. The default is 30
+days. Date ranges include the current UTC day.
+
+The report counts succeeded, refused, and failed requests, with a breakdown by
+feature and model. Input, output, and total tokens come from the provider.
+Requests without reported token counts still appear in the request totals and
+have a separate count. Agoge stores these usage totals without prompts,
+responses, user identities, or API keys.
+
+Tracking starts after deployment. The provider's billing totals can differ
+if the same API key is used by multiple tenants or outside Agoge.
+
 ## Permissions and deployment
 
 The account running setup needs metadata access (`secretmanager.versions.get`) on the selected parent secrets. **Copy** additionally requires `secretmanager.versions.access` in the parent and permission to create secrets/add versions in the tenant. **Parent reference** setup checks metadata without reading secret values.
@@ -142,3 +214,62 @@ The deployment account needs `secretmanager.secrets.getIamPolicy` and `secretman
 These checks run for full installs, updates, API-only deployments, and cloud-function-only deployments. Permission or version failures stop that deployment before the build starts. Frontend-only deployments and projects using only local keys do not require parent-secret IAM access. API provider keys are never written to frontend build files.
 
 Deploy both the API and cloud functions when adopting this change. To return a shared key to local storage, choose **L** or **C**. Old local versions are not deleted by selecting **P**, and switching back to local does not automatically revoke previously granted IAM access; a parent-project administrator can revoke the no-longer-needed secret binding after all consumers have moved.
+
+## Lab files storage
+
+The **Lab files** tab in **Teachers → Manage Servers** uses one private bucket, `PARENT_PROJECT-shared-lab-files`, and one Firestore Native database, `agoge-lab-files`, in the shared project. Cloud Storage holds the file versions. Firestore tracks the catalog, current versions, and checkouts. Each site uses its configured `parent_project`, or its own project for a standalone installation.
+
+1. Ensure the Cloud Firestore and Cloud Resource Manager APIs are enabled in the shared project. Enable the IAM Service Account Credentials API in each site project if needed.
+
+   ```sh
+   gcloud services enable firestore.googleapis.com cloudresourcemanager.googleapis.com --project=PARENT_PROJECT
+   gcloud services enable iamcredentials.googleapis.com --project=SITE_PROJECT
+   ```
+
+2. Run `python setup.py`, select a site project, and choose **Server Images & Build Specs → Configure Lab Files Bucket**. The first run creates any missing shared resources in the selected site's configured region. An existing bucket must belong to the shared project and have uniform bucket-level access and public access prevention enabled.
+3. Repeat **Configure Lab Files Bucket** for each site that should use the catalog. Setup adds the site's API service account and application origin while retaining access for previously connected sites.
+4. Choose **Application Installation and Updates → Update Main Application Only** for each participating site and deploy the frontend and API. Upload and check in a small file on one site, then verify its published version and version history are available on a second site with the same shared project.
+
+Setup grants `roles/storage.bucketViewer`, `roles/storage.objectCreator`, and `roles/storage.objectViewer` to `agoge-service@SITE_PROJECT.iam.gserviceaccount.com` on the shared bucket. It grants `roles/datastore.user` with an IAM condition scoped to the `agoge-lab-files` database. It also grants `roles/iam.serviceAccountTokenCreator` on the site service account to itself so the API can sign short-lived download URLs. The operator needs access to manage the shared project's bucket, catalog database and IAM bindings, and the site's service account IAM policy. [Firestore database permissions](https://cloud.google.com/firestore/native/docs/manage-databases#configure_per-database_access_permissions) · [Cloud Storage signed URLs](https://cloud.google.com/storage/docs/access-control/signed-urls)
+
+Instructors at connected sites can download published files. The site that uploads a file manages its checkouts, check-ins, and restores. Other sites can make a separate catalog copy in the same shared bucket, with their site managing that copy. Keep published objects and their exact generations available for version history.
+
+If you uploaded files during the per-site bucket preview, download the published versions you want to bring forward from `SITE_PROJECT-lab-files` and upload them through **Lab files** after connecting the site. Each upload starts a new shared version history. The setup operation preserves earlier preview objects and records in their original project.
+
+### Optional administrator-published files
+
+A shared-project administrator can also publish files by placing a `catalog.json` manifest in the shared bucket. Instructors at connected sites can download or copy these entries. Agoge reads this manifest automatically when available.
+
+1. Upload each version at `files/<file-id>/versions/<version-id>`. Use a new version ID for each revision and keep every referenced object generation available.
+2. Upload `catalog.json` at the root of the bucket after the referenced objects are available. The manifest can be up to 1 MiB. The file and version IDs use 32 lowercase hexadecimal characters. Fill in `size`, `crc32c`, and `generation` from the uploaded object's metadata. The size is in bytes, the CRC32C is a base64 string, and the generation is a decimal string. `current_version_id` selects the published version instructors see first. Accepted file types are `raspberry_pi_image`, `configuration`, and `other`. A Raspberry Pi image requires `board_model` and `architecture`.
+
+   ```json
+   {
+     "files": [
+       {
+         "id": "e4bb3806d3644c01a39bd9b7de94eb89",
+         "name": "Raspberry Pi trainer",
+         "description": "SD card image for the telemetry trainer",
+         "kind": "raspberry_pi_image",
+         "board_model": "Raspberry Pi 5",
+         "architecture": "arm64",
+         "current_version_id": "ba9aebfc04a94933aa2357d1d8a35501",
+         "versions": [
+           {
+             "id": "ba9aebfc04a94933aa2357d1d8a35501",
+             "number": 1,
+             "filename": "telemetry-pi5.img.xz",
+             "size": 1004965888,
+             "crc32c": "VuA4tg==",
+             "change_note": "First release",
+             "created_at": "2026-12-03T18:00:00Z",
+             "object_name": "files/e4bb3806d3644c01a39bd9b7de94eb89/versions/ba9aebfc04a94933aa2357d1d8a35501",
+             "generation": "1796320800000000"
+           }
+         ]
+       }
+     ]
+   }
+   ```
+
+To disconnect a site from Lab files, remove its API account from the shared bucket IAM policy and the `agoge-lab-files` conditional Firestore IAM binding.

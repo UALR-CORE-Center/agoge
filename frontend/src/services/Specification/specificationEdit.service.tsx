@@ -1,5 +1,7 @@
 import {apiService} from "../api-request.service";
 import {SpecificationEdit, SpecificationEditId} from "./specificationEdit.model";
+import {LabType} from "./labType";
+import {SpecificationDocument, SpecificationDownload} from "./specification.model";
 import {
     transformToSpecificationEdit,
     transformToSpecificationEditId, transformToSpecificationEditList,
@@ -43,20 +45,19 @@ const post = async (specData: { [key: string]: any }, editId: string) => {
     );
 }
 
-const create = async (type: SpecificationStates, specId?: string) => {
+const create = async (type: SpecificationStates, specId?: string, labType?: LabType) => {
     let endpoint;
     if (type === SpecificationStates.CREATE) {
         endpoint = URL_SPEC_API_BASE;
         return await apiService.post<SpecificationEditId>(
             endpoint,
-            null,
+            labType ? {lab_type: labType} : null,
             true,
             null,
             transformToSpecificationEditId
         );
     } else if ([SpecificationStates.COPY, SpecificationStates.EDIT].includes(type)) {
-        const encode = Boolean(type === SpecificationStates.COPY)
-        endpoint = formatString(URL_SPEC_API_ITEM, {"ITEM_ID": specId}, encode);
+        endpoint = formatString(URL_SPEC_API_ITEM, {"ITEM_ID": specId}, true);
         return await apiService.post<SpecificationEditId>(
             endpoint,
             {'spec_action': type.toString()},
@@ -91,6 +92,14 @@ const del = async (specId: string) => {
     return await apiService.del(endpoint, true);
 }
 
+const validationEndpoint = (editId: string) => formatString(URL_SPEC_API_EDIT_ITEM, {ITEM_ID: editId}, true);
+
+const download = (editId: string, spec: SpecificationDocument) =>
+    apiService.post<SpecificationDownload>(`${validationEndpoint(editId)}download/`, {spec});
+
+const publish = (editId: string, spec: SpecificationDocument) =>
+    apiService.post<{id: string}>(`${validationEndpoint(editId)}publish/`, {spec});
+
 export const specificationEditService = {
     get,
     post,
@@ -98,5 +107,7 @@ export const specificationEditService = {
     getStartupScripts,
     uploadStartupScript,
     list,
-    del
+    del,
+    download,
+    publish,
 }

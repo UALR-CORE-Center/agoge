@@ -1,3 +1,5 @@
+from copy import deepcopy
+
 from netaddr import IPSet, IPNetwork
 
 from common.exceptions import AgogeValidationError
@@ -39,9 +41,8 @@ class NetworksValidator:
 
         # If the workout uses a firewall server, add the gateway network as the default
         # external network
-        if self.firewalls:
-            firewall_network = BuildConstants.Networks.GATEWAY_NETWORK_CONFIG
-            firewall_network['name'] = BuildConstants.Networks.GATEWAY_NETWORK_NAME
+        if self.firewalls and BuildConstants.Networks.GATEWAY_NETWORK_NAME not in self.network_map:
+            firewall_network = deepcopy(BuildConstants.Networks.GATEWAY_NETWORK_CONFIG)
             self.config['networks'].append(firewall_network)
 
     def map_network(self) -> dict:

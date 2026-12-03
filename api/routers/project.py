@@ -5,15 +5,15 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from google.cloud import compute_v1
 
-from common.exceptions import NotFound, Unauthorized, BadRequest, AgogeValidationError
-from common.models.agoge import CloudEnvModel
+from common.exceptions import BadRequest, AgogeValidationError, Conflict, NotReady
 from common.models.response import AgogeResponse
 from common.models.users import AgogeUser
 from common.utilities.build_incidents import BuildIncidents
 from common.utilities.build_log import BuildLog
 from common.utilities.gcp.cloud_logger import Logger, LoggerNames
 
-from core.project import Project
+from core.ai_usage import AiUsage
+from core.project import Project, ProjectSettings
 from core.cloud_quotas import read_cloud_quotas
 from dependencies import (
     admin_required,
@@ -23,6 +23,7 @@ from dependencies import (
 
 project_router = APIRouter(prefix="/project")
 logger = Logger(LoggerNames.API)
+SETTINGS_HEADERS = {'Cache-Control': 'no-store'}
 
 
 def _build_availability(hold: dict | None, env: dict) -> dict:
@@ -132,37 +133,55 @@ def list_cloud_quotas(
     return AgogeResponse(data=data)
 
 
+@project_router.get('/ai-usage/')
+def get_ai_usage(
+    response: Response,
+    days: int = Query(default=30, ge=1, le=90),
+    _: AgogeUser = Depends(admin_required),
+    env: dict = Depends(get_cloud_env),
+) -> AgogeResponse[dict]:
+    response.headers.update(SETTINGS_HEADERS)
+    try:
+        project = Project(env)
+        data = AiUsage(project.db).summary(days)
+    except Exception as error:
+        logger.warning('Could not load AI usage.', error_type=type(error).__name__)
+        raise HTTPException(status_code=503, detail='AI usage is temporarily unavailable.', headers=SETTINGS_HEADERS) from None
+    return AgogeResponse(data=data)
+
+
 @project_router.get("/")
-async def get_project_settings(
+def get_project_settings(
+    response: Response,
     _: AgogeUser = Depends(admin_required),
     env: dict = Depends(get_cloud_env)
-) -> AgogeResponse[CloudEnvModel]:
+) -> AgogeResponse[ProjectSettings]:
     cleaned_env = Project(env).get()
+    response.headers.update(SETTINGS_HEADERS)
     return AgogeResponse(data=cleaned_env)
 
 
-@project_router.patch("/")
-async def update_project_settings(
-    request: Request,
-    current_user: AgogeUser = Depends(admin_required),
-    env: dict = Depends(get_cloud_env)
-) -> Response:
-    json_data = await request.json()
-    log_args = {
-        'origin': request.client.host,
-        'user': current_user.uid,
-    }
+async def _project_settings_body(request: Request):
     try:
-        logger.info(f"PATCH request by {current_user.uid} to update project settings...")
-        Project(env_dict=env).update(current_user, data=json_data)
-        return Response(status_code=200)
-    except BadRequest as e:
-        logger.error(f'project update settings failed with reason: {e.message}', **log_args)
-        raise HTTPException(status_code=400, detail=e.message)
-    except AgogeValidationError as e:
-        raise HTTPException(status_code=400, detail=e.message)
-    except NotFound:
-        raise HTTPException(status_code=404)
-    except Unauthorized as e:
-        logger.error(f'project update settings failed with reason: {e.message}', **log_args)
-        raise HTTPException(status_code=403, detail=e.message)
+        return await request.json()
+    except ValueError:
+        raise HTTPException(
+            status_code=400, detail='Project settings must be valid JSON.', headers=SETTINGS_HEADERS,
+        ) from None
+
+
+@project_router.patch("/")
+def update_project_settings(
+    current_user: AgogeUser = Depends(admin_required),
+    env: dict = Depends(get_cloud_env),
+    data=Depends(_project_settings_body),
+) -> Response:
+    try:
+        Project(env_dict=env).update(current_user, data=data)
+        return Response(status_code=200, headers=SETTINGS_HEADERS)
+    except (BadRequest, AgogeValidationError) as error:
+        raise HTTPException(status_code=400, detail=error.message, headers=SETTINGS_HEADERS) from None
+    except Conflict as error:
+        raise HTTPException(status_code=409, detail=error.message, headers=SETTINGS_HEADERS) from None
+    except NotReady as error:
+        raise HTTPException(status_code=503, detail=error.message, headers=SETTINGS_HEADERS) from None

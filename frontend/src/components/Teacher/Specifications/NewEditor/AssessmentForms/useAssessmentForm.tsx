@@ -142,17 +142,11 @@ export const useAssessmentForm = ({
     ): void => {
         formField.error = null;
 
-        // Check if the question index exists before proceeding
-        if (qIdx < 0 || qIdx >= thisForm[AssessmentFormKeys.assessmentQuestions].length) {
-            return;
-        }
-
-        const question = thisForm[AssessmentFormKeys.assessmentQuestions][qIdx];
-        const questionType = question[AssessmentFormKeys.assessmentQuestionType].value;
-
-        // Skip validation for question answer if the question type is 'auto'
-        if (questionType === AssessmentQuestionType.auto || questionType === LMSAssessmentQuestionType.auto) {
-            return;
+        if (qIdx >= 0) {
+            const question = thisForm[AssessmentFormKeys.assessmentQuestions][qIdx];
+            if (!question) return;
+            const questionType = question[AssessmentFormKeys.assessmentQuestionType].value;
+            if (questionType === AssessmentQuestionType.auto || questionType === LMSAssessmentQuestionType.auto) return;
         }
 
         // Run through validators if necessary
@@ -596,7 +590,7 @@ export const useAssessmentForm = ({
         const scriptField = getFormField(AssessmentFormKeys.assessmentScript);
         const serverField = getFormField(AssessmentFormKeys.assessmentInstallServer);
 
-        if (scriptField?.error !== null || serverField?.error !== null) {
+        if (scriptField?.error || serverField?.error) {
             return true;
         }
 

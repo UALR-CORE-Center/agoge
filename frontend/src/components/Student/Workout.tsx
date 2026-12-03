@@ -2,6 +2,7 @@ import KeyboardTabIcon from '@mui/icons-material/KeyboardTab';
 import { Box, Skeleton, Button } from "@mui/material";
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from "react-router-dom";
+import {useAccessConfiguration} from "../../hooks/useAccessConfiguration";
 import {useUserIp} from "../../hooks/userIp";
 import {URL_ERROR} from "../../router/urls";
 import { WorkoutFull } from "../../services/Workout/workout.model";
@@ -10,24 +11,29 @@ import {WorkoutStates} from "../../types/AgogeStates";
 import HttpError from "../Common/Errors/HttpError";
 import {InfoCard} from "../Common/InfoCard/InfoCard";
 import TimerBox from "../Common/Timer";
-import {ConfigureAccess} from "./ConfigureAccess";
 import ChallengeList from "./Ctf/ChallengeList";
 import CtfBanner from "./Ctf/CtfBanner";
 import FlagSubmitCard from "./Ctf/FlagSubmitCard";
 import {useCtfBoard} from "./Ctf/useCtfBoard";
 import WorkoutAssessment from "./WorkoutAssessment";
-import WorkoutTable from "./WorkoutTable";
+import WorkoutLabMap from "./WorkoutLabMap";
 
 const StudentWorkout: React.FC = () => {
     const { build_id } = useParams<{ build_id: string }>();
-    const [isLoading, setIsLoading] = useState(true);
-    const [safeToConfigure, setSafeToConfigure] = useState(false);
-    const [currentState, setCurrentState] = useState<string>("");
-    const [isConfigured, setIsConfigured] = useState(false);
-    const [workoutFull, setWorkoutFull] = useState<WorkoutFull | null>(null);
+    const [loadedWorkout, setLoadedWorkout] = useState<WorkoutFull | null>(null);
     const [showAssessment, setShowAssessment] = useState(false);
-    const [error, setError] = useState<HttpError | null>(null);
+    const workoutFull = loadedWorkout && loadedWorkout.workout.id === build_id ? loadedWorkout : null;
+    const questions = workoutFull?.workout.assessment?.questions;
+    const hasAssessment = Array.isArray(questions) && questions.length > 0;
+    const assessmentOpen = hasAssessment && showAssessment;
+    const hasServers = !!workoutFull?.servers?.length;
     const userIp = useUserIp();
+    const state = String(workoutFull?.workout.state);
+    const safeToConfigure = !!userIp && !!workoutFull
+        && (state === String(WorkoutStates.READY) || state === String(WorkoutStates.RUNNING))
+        && !workoutFull.workout.student_external_ip_addresses?.includes(userIp);
+    // Sites using IP-based access still authorize direct student connections in the background.
+    useAccessConfiguration(String(build_id), userIp, safeToConfigure);
     // Its own 15 s poll, independent of the workout poll below; one request only when the workout is not in a CTF.
     const {board, refresh: refreshBoard} = useCtfBoard(String(build_id));
     const navigate = useNavigate();
@@ -56,69 +62,25 @@ const StudentWorkout: React.FC = () => {
         [navigate]
     );
 
-    const isReadyOrRunning = (fetchedWorkout: WorkoutFull) => {
-        let isSafe = false;
-        const ipExists = checkIpExists(fetchedWorkout);
-
-        if (!isConfigured || !ipExists) {
-            const state = fetchedWorkout?.workout?.state;
-
-            if (state) {
-                if (
-                    [
-                        WorkoutStates.READY.toString(),
-                        WorkoutStates.RUNNING.toString()
-                    ].includes(String(state))
-                ) {
-                    isSafe = true;
-                }
-                setCurrentState(state);
-            }
-        }
-        setSafeToConfigure(isSafe);
-    }
-
-    const checkIpExists = (fetchedWorkout: WorkoutFull) => {
-        let configured = false;
-        if (userIp && fetchedWorkout) {
-            const external_addresses = fetchedWorkout.workout.student_external_ip_addresses;
-            if (external_addresses && external_addresses.includes(String(userIp))) {
-                configured = true;
-            }
-        }
-        return configured;
-    }
-
-    const fetchWorkout = useCallback(async () => {
-        try {
-            const fetchedWorkout = await workoutService.get_full(String(build_id));
-            setWorkoutFull(fetchedWorkout);
-            isReadyOrRunning(fetchedWorkout);
-        } catch (error) {
-            handleError(error as HttpError);
-            setError(error as HttpError);
-        } finally {
-            setIsLoading(false);
-        }
-    }, [build_id, handleError]);
-
     useEffect(() => {
-        fetchWorkout();
-    }, [fetchWorkout]);
+        let active = true;
+        const fetchWorkout = async () => {
+            try {
+                const fetchedWorkout = await workoutService.get_full(String(build_id));
+                if (active) setLoadedWorkout(fetchedWorkout);
+            } catch (error) {
+                if (active) handleError(error as HttpError);
+            }
+        };
+        void fetchWorkout();
+        const intervalId = setInterval(fetchWorkout, hasServers ? 3500 : 60000);
+        return () => {
+            active = false;
+            clearInterval(intervalId);
+        };
+    }, [build_id, handleError, hasServers]);
 
-    useEffect(() => {
-        fetchWorkout();
-
-        let intervalTime = 3500;
-        const serverCount = workoutFull?.servers?.length || 0;
-
-        if (serverCount === 0) {
-            intervalTime = 60000;
-        }
-
-        const intervalId = setInterval(fetchWorkout, intervalTime);
-        return () => clearInterval(intervalId);
-    }, [fetchWorkout, workoutFull?.servers?.length]);
+    useEffect(() => setShowAssessment(false), [build_id]);
 
     return (
         <Box
@@ -148,58 +110,36 @@ const StudentWorkout: React.FC = () => {
             >
                 {/* Rendered only for an enrolled workout; independent of the workout load so it never waits on it. */}
                 {board && <CtfBanner board={board} />}
-                {isLoading ? (
-                    <>
-                        <Skeleton
-                            variant="rectangular"
-                            width="100%"
-                            height={150}
-                            animation="wave"
-                        />
-                        <Skeleton
-                            variant={"rectangular"}
-                            width="100%"
-                            height={100}
-                            animation={"wave"}
-                        />
-                    </>
+                {!workoutFull ? (
+                    <Skeleton variant="rectangular" width="100%" height={150} animation="wave" />
                 ) : (
                     <Box component="section" aria-label="session" sx={{ width: '100%' }}>
                         <TimerBox
                             type="workout"
                             build_id={String(build_id)}
-                            workoutData={workoutFull?.workout}
-                            expires={workoutFull?.workout.expires || null}
-                        />
-
-                        <ConfigureAccess
-                            buildId={String(build_id)}
-                            safeToConfigure={safeToConfigure}
-                            currentState={currentState}
+                            workoutData={workoutFull.workout}
+                            expires={workoutFull.workout.expires || null}
                         />
 
                         {board && (
                             <FlagSubmitCard workoutId={String(build_id)} board={board} onSubmitted={refreshBoard} />
                         )}
 
-                        <Box component="nav" aria-label="Assessment navigation">
+                        {hasAssessment && <Box component="nav" aria-label="Assessment navigation">
                             <Button
                                 variant="outlined"
                                 onClick={() => {
-                                    setShowAssessment((prev) => {
-                                        const next = !prev;
-                                        requestAnimationFrame(() => {
-                                            (next ? assessmentRef.current : workoutRef.current)?.focus();
-                                        });
-                                        return next;
+                                    setShowAssessment(!assessmentOpen);
+                                    requestAnimationFrame(() => {
+                                        (assessmentOpen ? workoutRef.current : assessmentRef.current)?.focus();
                                     });
                                 }}
                                 sx={{ mt: 2 }}
                                 endIcon={<KeyboardTabIcon />}
                             >
-                                {showAssessment ? 'Back to Workout' : 'Go to Assessment'}
+                                {assessmentOpen ? 'Back to Workout' : 'Go to Assessment'}
                             </Button>
-                        </Box>
+                        </Box>}
                     </Box>
                 )}
             </Box>
@@ -212,7 +152,7 @@ const StudentWorkout: React.FC = () => {
                     alignItems: 'center'
                 }}
             >
-                {isLoading || !workoutFull ? (
+                {!workoutFull ? (
                     <>
                         <Skeleton
                             variant="rectangular"
@@ -234,8 +174,8 @@ const StudentWorkout: React.FC = () => {
                             id="workout-view"
                             role="region"
                             aria-label="Workout details"
-                            aria-hidden={showAssessment}
-                            hidden={showAssessment}
+                            aria-hidden={assessmentOpen}
+                            hidden={assessmentOpen}
                             tabIndex={-1}
                             ref={workoutRef}
                             sx={{ width: '100%' }}
@@ -244,26 +184,25 @@ const StudentWorkout: React.FC = () => {
                                 buildId={String(build_id)}
                                 buildType={"workout"}
                                 data={{ ...workoutFull.workout }}
-                                isLoading={isLoading}
                             />
-                            <WorkoutTable workoutFull={workoutFull} />
+                            <WorkoutLabMap workoutFull={workoutFull} />
                             {board && (
                                 <ChallengeList workoutId={String(build_id)} board={board} onChanged={refreshBoard} />
                             )}
                         </Box>
 
-                        <Box
+                        {hasAssessment && <Box
                             id="assessment-view"
                             role="region"
                             aria-label="Workout assessment"
-                            aria-hidden={!showAssessment}
-                            hidden={!showAssessment}
+                            aria-hidden={!assessmentOpen}
+                            hidden={!assessmentOpen}
                             tabIndex={-1}
                             ref={assessmentRef}
                             sx={{ width: '100%' }}
                         >
                             <WorkoutAssessment workout={workoutFull.workout} />
-                        </Box>
+                        </Box>}
                     </>
                 )}
             </Box>

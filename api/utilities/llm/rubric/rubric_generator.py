@@ -8,6 +8,10 @@ from common.constants.database import DATABASE_NAME, DatabaseTypes, DbCollection
 from common.document_database import DocumentDatabaseFactory
 from common.utilities.gcp.cloud_env import CloudEnv
 from common.utilities.gcp.cloud_logger import Logger, LoggerNames
+from core.ai_usage import AiUsage
+
+
+RUBRIC_MODEL = "gpt-4o"
 
 
 class RubricGenerator:
@@ -127,14 +131,35 @@ class RubricGenerator:
 
         # Sending prompt and functions to interact with gpt.
         # Note: Some models don't support structure!
+        response = None
+        outcome = "failed"
         try:
             response = self.client.chat.completions.create(
-                model="gpt-4o",
+                model=RUBRIC_MODEL,
                 messages=[{"role": "user", "content": prompt}],
                 functions=functions,
                 function_call={"name": "create_rubric"},
                 response_format={"type": "json_object"}
             )
+            # Validate the whole result before it can replace a saved rubric.
+            message = response.choices[0].message
+            if getattr(message, "refusal", None):
+                outcome = "refused"
+            arguments = json.loads(message.function_call.arguments)
+            rubric = RubricModel(
+                build_id=rubric_id,
+                categories=arguments['categories'],
+                criteria=arguments['criteria'],
+                headers=arguments['headers'],
+            )
+            expected_cells = {(category, index) for category in categories for index in range(len(levels))}
+            actual_cells = {(criterion.category, criterion.index) for criterion in rubric.criteria}
+            if (
+                rubric.categories != categories or len(rubric.headers) != len(levels)
+                or actual_cells != expected_cells or len(rubric.criteria) != len(expected_cells)
+            ):
+                raise ValueError("Incomplete rubric returned by the AI service.")
+            outcome = "succeeded"
         except openai.APIError as e:
             code = getattr(e, "code", None)
             self.logger.warning(
@@ -170,30 +195,18 @@ class RubricGenerator:
             else:
                 message = "The AI service could not generate the rubric. Please try again later."
             raise ServiceUnavailable(message=message) from e
-
-        # Validate the complete result before writing so a failed generation
-        # cannot erase an existing rubric or leave an unusable document behind.
-        try:
-            message = response.choices[0].message
-            arguments = json.loads(message.function_call.arguments)
-            rubric = RubricModel(
-                build_id=rubric_id,
-                categories=arguments['categories'],
-                criteria=arguments['criteria'],
-                headers=arguments['headers'],
-            )
-            expected_cells = {(category, index) for category in categories for index in range(len(levels))}
-            actual_cells = {(criterion.category, criterion.index) for criterion in rubric.criteria}
-            if (
-                rubric.categories != categories or len(rubric.headers) != len(levels)
-                or actual_cells != expected_cells or len(rubric.criteria) != len(expected_cells)
-            ):
-                raise ValueError("Incomplete rubric returned by the AI service.")
         except (AttributeError, IndexError, KeyError, TypeError, ValueError, ValidationError) as e:
             self.logger.warning("OpenAI returned an invalid rubric.", rubric_id=rubric_id)
             raise ServiceUnavailable(
                 message="The AI service returned an incomplete or invalid rubric. Please try generating it again."
             ) from e
+        finally:
+            AiUsage(self.db).record_provider_call(
+                feature="rubric_generation",
+                model=getattr(response, "model", None) or RUBRIC_MODEL,
+                outcome=outcome,
+                usage=getattr(response, "usage", None),
+            )
 
         self.store_rubric(rubric)
         return rubric.model_dump()

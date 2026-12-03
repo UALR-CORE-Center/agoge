@@ -30,8 +30,7 @@ interface Props {
     serverIndex: number;
     nicIndex: number;
     nic: IServerFormNetworks,
-    remoteNetworkInterfaces: Network[]
-    localNetworkInterfaces: string[];
+    networks: Network[];
     disableForm: boolean;
 }
 
@@ -40,8 +39,7 @@ const ServerFormNic: React.FC<Props> = ({
                                             serverIndex,
                                             nicIndex,
                                             disableForm,
-                                            remoteNetworkInterfaces,
-                                            localNetworkInterfaces
+                                            networks,
                                         }) => {
     const [opened, setOpened] = useState(true)
     const theme = useTheme();
@@ -101,7 +99,7 @@ const ServerFormNic: React.FC<Props> = ({
                         <StyledFormFieldLabel>Network<RequiredMark/></StyledFormFieldLabel>
                         <FormAutocompleteField
                             required
-                            options={remoteNetworkInterfaces}
+                            options={networks}
                             isOptionEqualToValue={(option, value) => {
                                 return option?.name == value;
                             }}
@@ -111,23 +109,13 @@ const ServerFormNic: React.FC<Props> = ({
                             onInputChange={(field, value: Network) => {
                                 serverForm.handleNicValueChange(field as keyof IServerFormNetworks, value?.name || '', serverIndex, nicIndex)
                             }}
-                            noOptionsTextFn={(input: string) => {
-                                const matches = localNetworkInterfaces.filter(v => v.toLowerCase().startsWith(input.toLowerCase()));
-                                if (!!input && matches.length) {
-                                    if (matches.length === 1) {
-                                        return `NIC '${matches[0]}' exists locally, but must be saved to use it.`;
-                                    } else {
-                                        return `One or more local NICs exist locally but must be saved before they can be used.`;
-                                    }
-                                }
-                            }}
                             renderOption={(props, option) => {
                                 const {key, ...restProps} = props;
                                 return <ListItem {...props} key={key}
                                                  divider>{option.name} ({option.subnets![0]?.ip_subnet})</ListItem>
                             }}
                             getOptionLabel={(option) => {
-                                const nic = remoteNetworkInterfaces.find((n) => n?.name == option);
+                                const nic = networks.find((n) => n?.name == option);
                                 if (nic !== undefined)
                                     return `${nic!.name} (${nic!.subnets![0]?.ip_subnet})`
 

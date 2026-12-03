@@ -5,9 +5,9 @@ import {BaseConnectButton, ConnectButtonProps} from "./BaseConnectButton";
 import {CustomTabPanel} from "./CustomTabPanel";
 
 export const ServerConnectButton: React.FC<ConnectButtonProps> = ({ item }) => {
-    const parsedHumanInteraction = item?.human_interaction[0] || "";
-    const protocol = parsedHumanInteraction.protocol;
-    const fullInteractions = (item.human_interaction) || [];
+    const fullInteractions = item?.human_interaction ?? [];
+    const parsedHumanInteraction = fullInteractions[0];
+    const protocol = parsedHumanInteraction?.protocol ?? "";
 
     const [selectedProtocol, setSelectedProtocol] = React.useState<string>(protocol);
 
@@ -15,7 +15,7 @@ export const ServerConnectButton: React.FC<ConnectButtonProps> = ({ item }) => {
         setSelectedProtocol(newValue);
     }
 
-    const isDisabled = () => item.state === ServerStates.START || item.state !== ServerStates.RUNNING;
+    const isDisabled = () => item.state !== ServerStates.RUNNING || !fullInteractions.length;
 
     const renderDetails = (item: any) => {
         // The parent's SSH access (human_interaction) is the tunnel endpoint for nested guests.

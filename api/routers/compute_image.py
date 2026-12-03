@@ -44,7 +44,7 @@ class ImageCopyRequest(BaseModel):
 
 
 @compute_image_router.post('/{image_name}/copy/', status_code=201)
-def copy_shared_image(
+def copy_image(
     image_name: str,
     body: ImageCopyRequest,
     env_dict: dict = Depends(get_cloud_env),
@@ -52,7 +52,7 @@ def copy_shared_image(
 ) -> AgogeResponse[AgogeImageModel]:
     # Run the blocking Compute operation in FastAPI's worker thread pool.
     try:
-        image = ComputeImage(env_dict).copy_shared_image(image_name, body.server_name)
+        image = ComputeImage(env_dict).copy_image(image_name, body.server_name)
         return AgogeResponse(data=image)
     except Conflict as e:
         raise HTTPException(status_code=409, detail=e.message)

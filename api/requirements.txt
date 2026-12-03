@@ -20,6 +20,7 @@ httpx==0.28.0
 MarkupSafe==2.1.5
 netaddr==1.2.1
 openai==1.57.1
+paho-mqtt==2.1.0
 pydantic==2.4.2
 pytest==8.3.3
 pytest-asyncio==0.25.0

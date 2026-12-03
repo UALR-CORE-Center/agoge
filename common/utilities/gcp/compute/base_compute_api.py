@@ -206,6 +206,7 @@ class BaseComputeAPI:
         resource: str = None,
         wait: bool = True,
         operation_type: OperationType = OperationType.ZONE,
+        wait_seconds: int | None = None,
         **kwargs
     ) -> Any:
         resource_type = self.resource_type.name
@@ -228,9 +229,10 @@ class BaseComputeAPI:
         try:
             operation = self._send(client_request, action, resource, log_args, **kwargs)
             if wait:
-                return self.wait_for_operation(
-                    operation.name, operation_type, project=request_project, location=request_location, action=action,
-                )
+                wait_options = {'project': request_project, 'location': request_location, 'action': action}
+                if wait_seconds is not None:
+                    wait_options['wait_seconds'] = wait_seconds
+                return self.wait_for_operation(operation.name, operation_type, **wait_options)
             return operation
         except ComputeQuotaFailure as failure:
             failure.add_context(**log_args)

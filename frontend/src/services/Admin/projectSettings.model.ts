@@ -6,4 +6,18 @@ export interface ProjectSettingsModel {
     wireguard_dns_prefix?: string | null;
     wireguard_dns_suffix?: string | null;
     wireguard_port?: number | null;
+    mqtt_url?: string | null;
+    mqtt_wss_url?: string | null;
+    mqtt_admin_username?: string | null;
+    mqtt_admin_password_configured?: boolean;
+    mqtt_credential_key_configured?: boolean;
+    ai_enabled?: boolean;
+    ai_model?: string;
+    ai_api_key_configured?: boolean;
 }
+
+export type ProjectSettingsSecret = 'mqtt_admin_password' | 'mqtt_credential_key' | 'ai_api_key';
+export type ProjectSettingsSecretStatus = `${ProjectSettingsSecret}_configured`;
+
+export type ProjectSettingsUpdate = Omit<ProjectSettingsModel, ProjectSettingsSecretStatus> &
+    Partial<Record<ProjectSettingsSecret, string>>;

@@ -122,7 +122,8 @@ class ComputeDiskAPI(BaseComputeAPI):
         snapshot_name: str,
         project: str = None,
         wait: bool = True,
-        zone: str = None
+        zone: str = None,
+        wait_seconds: int | None = None,
     ) -> bool:
         client = self.client()
 
@@ -143,6 +144,7 @@ class ComputeDiskAPI(BaseComputeAPI):
             resource=disk_name,
             action='create snapshot',
             wait=wait,
+            wait_seconds=wait_seconds,
             **request_args
         )
 

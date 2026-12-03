@@ -15,6 +15,7 @@ class ShellCommands:
         SCHEDULER = "gcloud services enable cloudscheduler.googleapis.com"
         APP_ENGINE = "gcloud services enable appengine.googleapis.com"
         IAM = "gcloud services enable iam.googleapis.com"
+        IAM_CREDENTIALS = "gcloud services enable iamcredentials.googleapis.com"
         DNS = "gcloud services enable dns.googleapis.com"
         FIRESTORE = "gcloud services enable firestore.googleapis.com"
         IDENTITY_TOOLKIT = "gcloud services enable identitytoolkit.googleapis.com"

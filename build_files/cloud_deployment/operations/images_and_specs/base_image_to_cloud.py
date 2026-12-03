@@ -294,7 +294,7 @@ class BaseImageToCloud:
             self.db.update(
                 collection_name=DbCollections.IMAGE,
                 doc_id=self.server_name,
-                data=img.model_dump()
+                data=img.firestore_dump()
             )
         except Exception as e:
             self.message.error(f"Unexpected error during synchronization: {e}")

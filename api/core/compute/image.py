@@ -23,7 +23,9 @@ from common.constants.database import (
 )
 from common.constants.pub_sub import PubSub
 from common.constants.states import ImageStatus, ServerStates
+from common.utilities.image_operations import current_image_cleanup
 from common.constants.google import ImageSource
+from common.constants.nested import ENABLE_VMX_LICENSE
 from common.constants.enumerators import ImageScopes, SnapshotTypes
 from common.utilities.gcp.compute.compute_image import ComputeImageAPI
 from common.utilities.gcp.compute.compute_instance import ComputeInstanceAPI
@@ -176,8 +178,8 @@ class ComputeImage:
         except AlreadyExists as exc:
             raise Conflict(f'Template {image["name"]} already exists. Choose a different name.') from exc
 
-    def copy_shared_image(self, image_name: str, server_name: str) -> AgogeImageModel:
-        """Copy the saved shared image before exposing a renamed local template.
+    def copy_image(self, image_name: str, server_name: str) -> AgogeImageModel:
+        """Copy a saved image before exposing an independent local template.
 
         The original catalog record and image are never modified. Compute insert
         and Firestore create both reject existing names, including concurrent
@@ -187,27 +189,45 @@ class ComputeImage:
         source_record = self.db.get(collection_name=self.collection, doc_id=image_name)
         if not source_record:
             raise NotFound(f'No image found for ID: {image_name}')
-        if not is_shared_image(source_record, self.env.project):
-            raise BadRequest('This template is already local. Edit the existing local template.')
         if server_name == image_name:
             raise BadRequest('The local copy must have a different server name.')
         if self.db.get(collection_name=self.collection, doc_id=server_name):
             raise Conflict(f'Template {server_name} already exists. Choose a different name.')
 
+        operation = source_record.get('image_operation') or {}
+        replacing_source = operation.get('action') in ('check_in', 'delete') and operation.get('phase') != 'failed'
+        if replacing_source or source_record.get('state') == ServerStates.DELETING.value:
+            raise Conflict('Wait for the source image operation to finish before copying it.')
+
+        shared = is_shared_image(source_record, self.env.project)
+        if not shared and source_record.get('image_exists') is not True:
+            raise BadRequest('Check in the source server to publish an image before copying it.')
+
+        source_project = image_source_project(source_record) if shared else self.env.project
         source = image_source(source_record)
-        match = re.search(r'(?:^|/)projects/([^/]+)/global/images/([^/]+)$', source)
-        if not match:
-            raise BadRequest('The shared template needs a concrete source image URL before it can be copied.')
-        source_project, source_name = match.groups()
+        # A legacy local record may store only the saved image name. Resolve it in the site project.
+        source_name = source_record.get('image') if not shared and not source else None
+        if source:
+            match = re.search(r'(?:^|/)projects/([^/]+)/global/images/([^/]+)$', source)
+            if match and match[1] == source_project:
+                source_name = match[2]
+        if not isinstance(source_name, str) or not re.fullmatch(r'[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?', source_name):
+            raise BadRequest('The template needs a concrete saved image in its owning project before it can be copied.')
+
+        nested_build = source_record.get('nested_build') or {}
+        if source_record.get('nested') and nested_build.get('phase') != 'finalized':
+            raise NotReady('Finish checking in the nested server to publish its guest images before copying it.')
         local_image_name = f'image-{server_name}'
         if local_image_name == source_name:
             raise BadRequest('The local copy must have a different image name.')
         image_api = ComputeImageAPI(self.env.project, self.env.region, self.env.zone, log_name=self.log_name)
         source_image = image_api.get(resource=source_name, project=source_project, fallback_to_shared=False)
         if source_image.status != 'READY':
-            raise NotReady('The shared image is not ready to copy. Try again after it finishes processing.')
-        if image_source_project({'self_link': source_image.self_link}) != source_project:
-            raise BadRequest('The source image does not match the shared template project.')
+            raise NotReady('The source image is not ready to copy. Try again after it finishes processing.')
+        source_path = f'projects/{source_project}/global/images/{source_name}'
+        source_link = source_image.self_link or ''
+        if source_link != source_path and not source_link.endswith(f'/{source_path}'):
+            raise BadRequest('The source image does not match the saved template image.')
 
         # Reusing a VM/disk name could attach old contents on the first checkout. A template server may sit in
         # any zone of the region after a zone fallback, so the VM and disk are looked up region-wide.
@@ -233,19 +253,25 @@ class ComputeImage:
             'status': ImageStatus.CHECKED_IN.value,
             'state': ServerStates.START.value,
             'state_timestamp': None,
+            'image_operation': None,
             'in_use_by': None,
             'dns_record': None,
+            'zone': None,
             'image_exists': True,
             'is_shared': False,
             'can_edit_shared': False,
             'source_project': self.env.project,
             'architecture': normalize_architecture(source_image.architecture) or source_record.get('architecture'),
+            # Installed guests come from the finalized image. Active build and network details are specific to the source VM.
+            'nested_build': {'phase': 'finalized', 'guests': nested_build.get('guests', {})}
+            if source_record.get('nested') else None,
         })
 
         if not image_api.create(
-            resource_name=local_image_name, source=source_image.self_link,
+            resource_name=local_image_name, source=source_link,
             source_type=ImageSource.IMAGE, project=self.env.project, wait=True,
             description=record.description,
+            **({'licenses': [ENABLE_VMX_LICENSE]} if record.nested else {}),
         ):
             raise OperationTimeout('The local image copy did not finish. No editable template was created.')
         local_image = image_api.get(resource=local_image_name, project=self.env.project, fallback_to_shared=False)
@@ -253,8 +279,10 @@ class ComputeImage:
             raise NotReady('The local image copy is not ready. No editable template was created.')
         if local_image.self_link != local_source:
             raise BadRequest('The copied image does not match the requested local destination.')
-        self._create_record(record.model_dump())
+        self._create_record(record.firestore_dump())
         return record
+
+    copy_shared_image = copy_image
 
     def create_image_server(
         self,
@@ -336,6 +364,9 @@ class ComputeImage:
                     require_confirmation=action in [str(PubSub.Actions.CHECK_OUT.value),
                                                    str(PubSub.Actions.CHECK_IN.value)],
                 )
+                if (action == str(PubSub.Actions.CHECK_OUT.value)
+                        and current_image_cleanup(image.get('image_operation') or {})):
+                    raise Conflict(f'Agoge is still removing the editing server for {name}. Try again after cleanup.')
                 msg_args[self.pubsub_keys.IMAGE_NAME] = name
                 msg_args['shared_edit_authorized'] = 'true' if shared else 'false'
                 msg_args[self.pubsub_keys.ACTION] = self._check_in_action(image, name) \

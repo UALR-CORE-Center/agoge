@@ -230,7 +230,7 @@ class GuacamoleImageManager:
         server_record['self_link'] = source_image
         server_record['startup_script'] = self._get_guac_startup_script()
         validated = AgogeImageModel(**server_record)
-        self.db.insert(collection_name=DbCollections.IMAGE, data=validated.model_dump(), id_field="name")
+        self.db.insert(collection_name=DbCollections.IMAGE, data=validated.firestore_dump(), id_field="name")
         print(f"✅ Server image '{server_name}' imported successfully.")
 
         # 2. Check out the server, which will also request the new certificate, and then check the server back in.

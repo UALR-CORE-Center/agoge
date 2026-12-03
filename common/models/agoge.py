@@ -18,6 +18,7 @@ from common.constants.build_constants import BuildConstants
 from common.constants.buckets import Buckets
 from common.constants.enumerators import SnapshotTypes
 from common.constants.states import ImageStatus, ServerStates
+from common.models.assessment import AssessmentHttpCheck
 from common.models.wireguard import WireGuardEndpointModel
 from common.models.wireguard_provisioning import WireGuardLeaseModel
 from common.utilities.gcp.shared_secrets import shared_api_secret_names
@@ -416,10 +417,18 @@ class AssessmentScriptModel(BaseModel):
 class AssessmentModel(BaseModel):
     questions: Optional[List[AssessmentQuestionModel]] = Field(default=None)
     assessment_script: Optional[AssessmentScriptModel] = Field(default=None, description="The assessment script for all indicated questions.")
+    checks: Optional[List[AssessmentHttpCheck]] = Field(default=None, max_length=50)
     key: Optional[str] = Field(
         default=None,
         description='Key used for decrypting workout secrets in container applications'
     )
+
+    @field_validator('checks')
+    @classmethod
+    def unique_check_ids(cls, checks):
+        if checks and len({check.id for check in checks}) != len(checks):
+            raise ValueError('Assessment check IDs must be unique.')
+        return checks
 
 
 class LMSQuizAnswerModel(BaseModel):
@@ -572,6 +581,7 @@ class UnitModel(BaseModel):
     instructor_id: Union[str, List[str]] = Field(..., description="List of instructor IDs")
     workspace_settings: Optional[WorkspaceSettingsModel] = Field(default=None)
     build_type: str = Field(..., description="Build type of the unit")
+    lab_type: Optional[BuildConstants.LabType] = None
     unit_type: UnitTypeValue = Field(
         default=BuildConstants.UnitType.SOLO.value,
         description="Defines the type of unit setup."
@@ -595,6 +605,7 @@ class UnitModel(BaseModel):
     lms_integration: Optional[LMSIntegrationModel] = Field(default=None, description="Use connected LMS to provide grading support and distribution functionality")
     escape_room: Optional[EscapeRoomModel] = Field(default=None, description="Escape room units include additional specification of the escape room puzzles associated with each workout")
     test: Optional[bool] = Field(default=None, description="Whether the unit is a test. This helps in cleaning the datastore.")
+    assessment_test_catalog_id: Optional[str] = None
     join_code: Optional[str] = Field(default=None, description='Used to invite students to claim a unit workspace')
     ctf_event_id: Optional[str] = Field(default=None, description="Set on a unit a CTF event created; its join is roster-only")
     workout_duration_days: Optional[int] = Field(default=None, description='For asynchronous workout builds, specify to add an expiration timestamp for the workout.')
@@ -632,6 +643,9 @@ class CatalogModel(BaseModel):
     instructor_id: Union[str, List[str]] = Field(..., description="List of instructor IDs")
     creation_timestamp: Optional[float] = None
     build_type: str = Field(..., description="Build type of the unit")
+    lab_type: Optional[BuildConstants.LabType] = None
+    managed_cloud_connection: StrictBool = False
+    student_image: Optional[str] = Field(default=None, pattern=r'^[a-z][a-z0-9-]{0,62}$')
     unit_type: UnitTypeValue = Field(
         default=BuildConstants.UnitType.SOLO.value,
         description="Defines the type of unit setup."
@@ -652,6 +666,9 @@ class CatalogEditModel(BaseModel):
     rubric_support: StrictBool = Field(default=False, description="Explicitly enable rubric tools for labs built from this specification.")
     ctf: Optional[CtfSpecModel] = Field(default=None, description="Capture-the-flag block; its presence makes units built from this specification CTF-capable")
     build_type: str = Field(..., description="Build type of the unit")
+    lab_type: Optional[BuildConstants.LabType] = None
+    managed_cloud_connection: StrictBool = False
+    student_image: Optional[str] = Field(default=None, pattern=r'^[a-z][a-z0-9-]{0,62}$')
     creation_timestamp: Optional[float] = None
     discriminator: str = Field(..., description="Discriminator field")
     edit_id: str = Field(..., description="ID of edit")
@@ -923,6 +940,14 @@ class NestedImageCreateRequest(BaseModel):
         return self
 
 
+class ImageOperationModel(BaseModel):
+    action: Literal['check_out', 'check_in', 'discard', 'delete']
+    phase: Literal['provisioning', 'stopping', 'snapshotting', 'replacing_image', 'imaging',
+                   'verifying', 'cleaning_up', 'deleting', 'failed']
+    updated_at: str
+    message: Optional[str] = None
+
+
 class AgogeImageModel(BaseModel):
     """
     Agoge generated compute images ready to be used by CatalogModel instances
@@ -948,6 +973,7 @@ class AgogeImageModel(BaseModel):
         description="State of image server"
     )
     state_timestamp: Optional[str] = Field(default=None, description="Timestamp of image state")
+    image_operation: Optional[ImageOperationModel] = None
     base_family: Optional[str] = None
     image_exists: Optional[bool] = False
     architecture: Optional[str] = None
@@ -962,7 +988,7 @@ class AgogeImageModel(BaseModel):
 
     def firestore_dump(self) -> dict:
         """model_dump() for writing the whole record: Firestore rejects nested.exposures' arrays of arrays."""
-        record = self.model_dump()
+        record = self.model_dump(exclude={'image_operation'})
         if record.get('nested'):
             record['nested']['exposures'] = [{'guest': guest, 'nic': nic}
                                              for guest, nic in record['nested']['exposures']]

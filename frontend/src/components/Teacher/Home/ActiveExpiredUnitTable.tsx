@@ -22,7 +22,7 @@ import {GridActionsCellItem, GridColDef, GridRowId, GridRowModes, GridRowModesMo
 import {RichTreeView} from "@mui/x-tree-view";
 import React, {useCallback, useEffect, useState} from 'react';
 import {useClipboard} from "../../../hooks/useClipboard";
-import {URL_TEACHER_SPECIFICATIONS_BASE, URL_TEACHER_UNIT} from "../../../router/urls";
+import {URL_TEACHER_CATALOG, URL_TEACHER_UNIT} from "../../../router/urls";
 import { Unit } from "../../../services/Unit/unit.model";
 import { unitService } from "../../../services/Unit/unit.service";
 import {AppUiObjectNames} from "../../../types/AppObjectNames";
@@ -397,7 +397,7 @@ const ActiveExpiredUnitTable: React.FC = () => {
                 </Tabs>
                 <Button
                     color={"primary"}
-                    onClick={() => navigate(URL_TEACHER_SPECIFICATIONS_BASE)}
+                    onClick={() => navigate(URL_TEACHER_CATALOG)}
                     variant={"contained"}
                     startIcon={<AddIcon />}
                     sx={{

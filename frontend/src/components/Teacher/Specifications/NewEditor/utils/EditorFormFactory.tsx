@@ -52,7 +52,8 @@ export class EditorFormFactory {
         const subnet = !!networkService?.subnets?.length ? networkService.subnets[0] : null
         return {
             [NetworkFormKeys.networkName]: {
-                ...createDefaultFormFieldMeta(networkService?.name || '', [requiredValidator, EditorFormFactory.networkNameValidator])
+                ...createDefaultFormFieldMeta(networkService?.name || '', [requiredValidator, EditorFormFactory.networkNameValidator]),
+                extra: networkService,
             },
             [NetworkFormKeys.networkSubnets]: {
                 ...createDefaultFormFieldMeta(subnet?.ip_subnet || '', [requiredValidator, EditorFormFactory.networkIPValidator])

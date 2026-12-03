@@ -3,7 +3,7 @@ import {Button, CircularProgress, IconButton, Tooltip} from '@mui/material';
 import {useModal} from "mui-modal-provider";
 import React, { useState } from 'react';
 import {useNavigate} from "react-router-dom";
-import {URL_TEACHER_SPECIFICATION_EDIT} from "../../../router/urls";
+import {URL_TEACHER_CATALOG_EDIT} from "../../../router/urls";
 import {SpecificationEditId} from "../../../services/Specification/specificationEdit.model";
 import {specificationEditService} from "../../../services/Specification/specificationEdit.service";
 import {SpecificationStates} from "../../../types/AgogeStates";
@@ -27,7 +27,7 @@ export const CreateCopyButton: React.FC = (props: ControlButtonProps) => {
 
     const navigateToEdit = (spec: SpecificationEditId) => {
         if (spec?.build_id) {
-            navigate(`${URL_TEACHER_SPECIFICATION_EDIT}/${spec.build_id}`);
+            navigate(`${URL_TEACHER_CATALOG_EDIT}/${spec.build_id}`);
         } else {
             console.log("Received response but could not process data", spec);
         }

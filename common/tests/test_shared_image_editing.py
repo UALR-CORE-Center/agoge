@@ -12,6 +12,7 @@ from api.core.compute import image as image_module
 from api.core.compute.image import ComputeImage
 from common.constants.database import DbCollections
 from common.constants.google import ImageSource, OperationType
+from common.constants.nested import ENABLE_VMX_LICENSE
 from common.constants.pub_sub import PubSub
 from common.constants.states import ImageStatus, ServerStates
 from common.exceptions import BadRequest, Conflict, Forbidden, NotFound, NotReady, OperationTimeout
@@ -103,6 +104,8 @@ def editing(monkeypatch):
     instance_api, disk_api = Mock(), Mock()
     instance_api.get.side_effect = NotFound('Instance not found')
     disk_api.get.side_effect = NotFound('Disk not found')
+    instance_api.zones_with_instance.return_value = []
+    disk_api.zones_with_disk.return_value = []
     monkeypatch.setattr(image_module, 'ComputeInstanceAPI', Mock(return_value=instance_api))
     monkeypatch.setattr(image_module, 'ComputeDiskAPI', Mock(return_value=disk_api))
     return SimpleNamespace(
@@ -228,6 +231,76 @@ def test_copy_creates_new_ready_child_image_and_independent_template(editing, le
     assert all(call.kwargs['fallback_to_shared'] is False for call in editing.image_api.get.call_args_list)
 
 
+@pytest.mark.parametrize('legacy_name', [False, True])
+def test_copy_local_image_uses_only_its_saved_site_image(editing, legacy_name):
+    source_url = ComputeImageAPI.self_link('image-site-router', PROJECT)
+    original = {
+        **deepcopy(SOURCE_RECORD), 'name': 'site-router', 'image': 'image-site-router',
+        'self_link': None if legacy_name else source_url, 'disks': None, 'zone': 'us-central1-b',
+        'is_shared': True, 'source_project': SHARED_PROJECT,
+    }
+    editing.records['site-router'] = deepcopy(original)
+    editing.cloud_images[PROJECT, 'image-site-router'] = Image(
+        name='image-site-router', self_link=source_url, status='READY', architecture='X86_64',
+    )
+
+    copy = editing.service.copy_image('site-router', 'local-router')
+
+    editing.image_api.get.assert_any_call(resource='image-site-router', project=PROJECT, fallback_to_shared=False)
+    editing.image_api.create.assert_called_once_with(
+        resource_name='image-local-router', source=source_url, source_type=ImageSource.IMAGE,
+        project=PROJECT, wait=True, description=original['description'],
+    )
+    assert copy.name == 'local-router'
+    assert copy.source_project == PROJECT and not copy.is_shared and copy.image_exists
+    assert copy.status == ImageStatus.CHECKED_IN.value and copy.state == ServerStates.START.value
+    assert copy.zone is None and copy.in_use_by is None and copy.dns_record is None
+    assert editing.records['site-router'] == original
+    assert editing.events == ['image-copied', 'record-created']
+    editing.service.pubsub_manager.msg.assert_not_called()
+
+
+@pytest.mark.parametrize(('image_exists', 'operation', 'error'), [
+    (False, None, BadRequest),
+    (True, {'action': 'check_in', 'phase': 'imaging'}, Conflict),
+    (True, {'action': 'delete', 'phase': 'deleting'}, Conflict),
+])
+def test_copy_rejects_unpublished_or_replacing_local_images(editing, image_exists, operation, error):
+    editing.records['site-router'] = {
+        **SOURCE_RECORD, 'name': 'site-router', 'image': 'image-site-router',
+        'self_link': ComputeImageAPI.self_link('image-site-router', PROJECT),
+        'image_exists': image_exists, 'image_operation': operation,
+    }
+
+    with pytest.raises(error):
+        editing.service.copy_image('site-router', 'local-router')
+
+    editing.image_api.get.assert_not_called()
+    editing.image_api.create.assert_not_called()
+    editing.document.create.assert_not_called()
+
+
+def test_copy_nested_image_preserves_finalized_guests_with_fresh_runtime_metadata(editing):
+    editing.records['shared-router'].update(
+        nested={
+            'networks': [{'name': 'lab', 'cidr': '10.10.0.0/24', 'mode': 'isolated'}],
+            'guests': [{'name': 'guest', 'os_id': 'debian', 'nics': [{'network': 'lab', 'expose': True}],
+                        'admin_username': 'admin', 'admin_password': 'example-password'}],
+            'exposures': [{'guest': 'guest', 'nic': 0}],
+        },
+        nested_build={'phase': 'finalized', 'guests': {'guest': 'ready'},
+                      'guest_addresses': {'guest': {'0': '10.10.0.2'}}},
+    )
+
+    result = editing.service.copy_image('shared-router', 'local-router')
+
+    assert result.nested_build.phase == 'finalized'
+    assert result.nested_build.guests == {'guest': 'ready'}
+    assert result.nested_build.guest_addresses == {}
+    assert editing.records['local-router']['nested']['exposures'] == [{'guest': 'guest', 'nic': 0}]
+    assert editing.image_api.create.call_args.kwargs['licenses'] == [ENABLE_VMX_LICENSE]
+
+
 @pytest.mark.parametrize('name', ['', 'WrongCase', 'name_with_underscore', '-name', 'name-',
                                  '1name', 'a' * 55, 'image-local-router', 'agoge', 'google', None])
 def test_invalid_copy_names_stop_before_compute_mutation(editing, name):
@@ -250,9 +323,9 @@ def test_copy_rejects_existing_destination_resources_without_replacing_them(edit
     elif collision == 'image':
         editing.cloud_images[PROJECT, 'image-local-router'] = editing.local
     elif collision == 'instance':
-        editing.instance_api.get.side_effect = None
+        editing.instance_api.zones_with_instance.return_value = ['us-central1-b']
     else:
-        editing.disk_api.get.side_effect = None
+        editing.disk_api.zones_with_disk.return_value = ['us-central1-b']
     original = deepcopy(editing.records)
     with pytest.raises(Conflict):
         editing.service.copy_shared_image('shared-router', 'local-router')
@@ -261,14 +334,14 @@ def test_copy_rejects_existing_destination_resources_without_replacing_them(edit
     editing.document.create.assert_not_called()
 
 
-@pytest.mark.parametrize('case', ['missing', 'local', 'same-server-name', 'same-image-name', 'family'])
-def test_copy_requires_shared_source_and_distinct_concrete_names(editing, case):
+@pytest.mark.parametrize('case', ['missing', 'same-local-image-name', 'same-server-name', 'same-image-name', 'family'])
+def test_copy_requires_saved_source_and_distinct_concrete_names(editing, case):
     name = 'local-router'
     exception = BadRequest
     if case == 'missing':
         editing.records.clear()
         exception = NotFound
-    elif case == 'local':
+    elif case == 'same-local-image-name':
         editing.records['shared-router']['self_link'] = LOCAL_URL
     elif case == 'same-server-name':
         name = 'shared-router'
@@ -394,7 +467,7 @@ def copy_route(monkeypatch):
     app.include_router(router_module.compute_image_router)
     app.dependency_overrides[router_module.get_cloud_env] = lambda: {'project': PROJECT}
     backend = Mock()
-    backend.copy_shared_image.return_value = AgogeImageModel(**{
+    backend.copy_image.return_value = AgogeImageModel(**{
         **SOURCE_RECORD, 'name': 'local-router', 'image': 'image-local-router', 'self_link': LOCAL_URL,
         'is_shared': False, 'source_project': PROJECT,
     })
@@ -404,17 +477,19 @@ def copy_route(monkeypatch):
         yield SimpleNamespace(app=app, client=client, backend=backend, factory=factory, module=router_module)
 
 
-def test_copy_route_requires_authentication_and_returns_new_local_template(copy_route):
-    response = copy_route.client.post('/compute/images/shared-router/copy/', json={'server_name': 'local-router'})
+@pytest.mark.parametrize('source_name', ['shared-router', 'site-router'])
+def test_copy_route_requires_authentication_and_returns_new_local_template(copy_route, source_name):
+    url = f'/compute/images/{source_name}/copy/'
+    response = copy_route.client.post(url, json={'server_name': 'local-router'})
     assert response.status_code in (401, 403)
     copy_route.factory.assert_not_called()
 
     copy_route.app.dependency_overrides[copy_route.module.teacher_required] = lambda: SimpleNamespace(
         email='instructor@example.edu', uid='instructor',
     )
-    response = copy_route.client.post('/compute/images/shared-router/copy/', json={'server_name': 'local-router'})
+    response = copy_route.client.post(url, json={'server_name': 'local-router'})
     assert response.status_code == 201
-    copy_route.backend.copy_shared_image.assert_called_once_with('shared-router', 'local-router')
+    copy_route.backend.copy_image.assert_called_once_with(source_name, 'local-router')
     assert response.json()['data']['name'] == 'local-router'
     assert response.json()['data']['is_shared'] is False
     assert response.json()['data']['source_project'] == PROJECT

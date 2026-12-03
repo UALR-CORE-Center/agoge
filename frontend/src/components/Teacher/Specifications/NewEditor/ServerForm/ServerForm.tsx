@@ -6,13 +6,13 @@ import {
     AccordionDetails,
     AccordionSummary,
     Button,
-    Collapse, debounce,
+    Collapse,
     IconButton,
     Stack,
     Typography,
     useTheme
 } from "@mui/material";
-import React, {useCallback, useEffect, useState} from "react";
+import React, {useEffect, useState} from "react";
 import {TransitionGroup} from 'react-transition-group';
 
 
@@ -43,8 +43,7 @@ interface Props extends CommonEditorChildrenProps {
     serverForm: IUseServerForm;
     images: { pending: boolean, data: AgogeImage[] };
     machineTypes: { pending: boolean, data: ServerMachineTypes[] };
-    remoteNetworkInterfaces: Network[];
-    localNetworkInterfaces: string[];
+    networks: Network[];
 }
 
 interface AgogeImageState {
@@ -66,8 +65,7 @@ const ServerForm: React.FC<Props> = ({
     serverForm,
     images,
     machineTypes,
-    remoteNetworkInterfaces,
-    localNetworkInterfaces,
+    networks,
     disableForm,
     specification
 }: Props) => {
@@ -193,16 +191,12 @@ const ServerForm: React.FC<Props> = ({
         }
     }
 
-    const handleDiskSizeChange = useCallback(
-        debounce((index: number, value: number) => {
-            const server = getServerState(index);
-            const minDiskSize = server ? server.diskSize : 0;
-            const error = validateDiskSize(value, minDiskSize);
-            updateServerState(index, { diskSize: value, diskSizeError: error });
-            serverForm.handleServerValueChange(ServerFormKeys.serverSettingsDiskSizeGb, value, index);
-        }, 300),
-        []
-    );
+    const handleDiskSizeChange = (index: number, value: number) => {
+        const server = getServerState(index);
+        const error = validateDiskSize(value, server?.minDiskSize ?? 0);
+        updateServerState(index, {diskSize: value, diskSizeError: error});
+        serverForm.handleServerValueChange(ServerFormKeys.serverSettingsDiskSizeGb, value, index);
+    };
 
     return (
         <FormFields alignItems={'center'}>
@@ -254,6 +248,7 @@ const ServerForm: React.FC<Props> = ({
 
                                             <IconButton
                                                 aria-label={`Delete server ${index + 1}`}
+                                                disabled={disableForm}
                                                 color={'error'}
                                                 size={'small'}
                                                 onClick={(event) => {
@@ -290,12 +285,12 @@ const ServerForm: React.FC<Props> = ({
                                             <FormGroupOutline showOverlay={disableForm}>
                                                 <FormGroup>
                                                     <TableSelectField
-                                                        disabled={images.pending}
+                                                        disabled={disableForm || images.pending}
                                                         fieldFn={(key) => serverForm.getField(key, index)}
                                                         formKey={ServerFormKeys.serverBaseImage}
                                                         index={index}
                                                         options={images.data}
-                                                        onSelect={handleImageSelect}
+                                                        onSelect={(image, row) => { if (!disableForm) handleImageSelect(image, row); }}
                                                         required={true}
                                                         type={"image"}
                                                     />
@@ -303,12 +298,12 @@ const ServerForm: React.FC<Props> = ({
 
                                                 <FormGroup mt={2}>
                                                     <TableSelectField
-                                                        disabled={machineTypes.pending}
+                                                        disabled={disableForm || machineTypes.pending}
                                                         fieldFn={(key) => serverForm.getField(key, index)}
                                                         formKey={ServerFormKeys.serverSettingsMachineType}
                                                         index={index}
                                                         options={nestedImage ? nestedMachineTypes(machineTypes.data) : machineTypes.data}
-                                                        onSelect={handleMachineTypeSelect}
+                                                        onSelect={(type, row) => { if (!disableForm) handleMachineTypeSelect(type, row); }}
                                                         required={false}
                                                         type={"mType"}
                                                     />
@@ -317,6 +312,7 @@ const ServerForm: React.FC<Props> = ({
                                                 <FormGroup mt={2}>
                                                     <StyledFormFieldLabel>Disk Size (Gb)</StyledFormFieldLabel>
                                                     <NumberInputField
+                                                        disabled={disableForm}
                                                         min={getMinDiskSize(index, currentState)}
                                                         max={400}
                                                         helperText="Size of attached server disk volume."
@@ -324,7 +320,7 @@ const ServerForm: React.FC<Props> = ({
                                                             const value = Number(event.target.value);
                                                             handleDiskSizeChange(index, value);
                                                         }}
-                                                        value={getMinDiskSize(index, currentState)}
+                                                        value={server[ServerFormKeys.serverSettingsDiskSizeGb].value || getMinDiskSize(index, currentState)}
                                                     />
                                                 </FormGroup>
                                             </FormGroupOutline>
@@ -334,7 +330,7 @@ const ServerForm: React.FC<Props> = ({
                                                 <NestedGuestsPanel
                                                     disableForm={disableForm}
                                                     image={nestedImage}
-                                                    networks={remoteNetworkInterfaces}
+                                                    networks={networks}
                                                     serverForm={serverForm}
                                                     serverIndex={index}
                                                 />
@@ -352,8 +348,7 @@ const ServerForm: React.FC<Props> = ({
                                                 server={server}
                                                 serverForm={serverForm}
                                                 serverIndex={index}
-                                                localNetworkInterfaces={localNetworkInterfaces}
-                                                remoteNetworkInterfaces={remoteNetworkInterfaces}
+                                                networks={networks}
                                             />
                                         </FormFields>
                                     </AccordionDetails>
