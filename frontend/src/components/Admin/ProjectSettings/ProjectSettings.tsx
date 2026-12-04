@@ -14,6 +14,7 @@ import type {FormEvent} from "react";
 import {adminService} from "../../../services/Admin/admin.service";
 import type {ProjectSettingsModel, ProjectSettingsUpdate} from "../../../services/Admin/projectSettings.model";
 import {AiUsagePanel} from "./AiUsagePanel";
+import {LabFilesConfigurationPanel} from "./LabFilesConfigurationPanel";
 import {SettingsField} from "./SettingsField";
 import type {ProjectSettingField, ProjectSettingValue} from "./SettingsField";
 
@@ -250,6 +251,7 @@ export const ProjectSettings = () => {
                         {savedSection ? "Changes were saved. " : ""}{loadError}
                     </Alert>
                 )}
+                <LabFilesConfigurationPanel />
                 {settings && sections.map(section => {
                     const activeEdit = edit?.section === section ? edit : null;
 

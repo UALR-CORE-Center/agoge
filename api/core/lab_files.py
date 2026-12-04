@@ -36,7 +36,10 @@ ID_PATTERN = re.compile(r'[a-f0-9]{32}')
 GENERATION_PATTERN = re.compile(r'[1-9][0-9]{0,19}')
 FILENAME_CONTROL_PATTERN = re.compile(r'[\x00-\x1f\x7f]')
 LOGGER = logging.getLogger(__name__)
-SHARED_LIBRARY_SETUP_MESSAGE = 'Ask an Agoge administrator to configure the shared Lab files library for this site.'
+SHARED_LIBRARY_SETUP_MESSAGE = (
+    'Ask an Agoge administrator to check the connection under Project settings → Shared Lab files.'
+)
+_REGISTRATION_TIMEOUT = 6
 
 
 def _now() -> datetime:
@@ -142,7 +145,7 @@ class LabFiles:
     def _storage_project_number(self) -> str:
         doc = self.db.db.collection(LAB_FILES_SETTINGS_COLLECTION).document(LAB_FILES_STORAGE_DOCUMENT)
         try:
-            configuration = doc.get().to_dict() or {}
+            configuration = doc.get(timeout=_REGISTRATION_TIMEOUT, retry=None).to_dict() or {}
         except (FirestoreNotFound, FirestorePermissionDenied) as error:
             raise ServiceUnavailable(SHARED_LIBRARY_SETUP_MESSAGE) from error
         project_number = str(configuration.get('project_number'))

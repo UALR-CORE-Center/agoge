@@ -22,7 +22,7 @@ class Document:
         self.db = db
         self.path = path
 
-    def get(self, transaction=None):
+    def get(self, transaction=None, **kwargs):
         if transaction is not None:
             assert not transaction.writes, 'Firestore reads precede writes'
         value = self.db.get(self.path)
@@ -129,12 +129,12 @@ def test_uses_named_parent_database_and_trusted_storage_owner(monkeypatch):
 
 def test_missing_or_unauthorized_parent_setup_is_reported(monkeypatch):
     env = {'project': 'site-project', 'parent_project': 'shared-parent'}
-    with pytest.raises(ServiceUnavailable, match='configure the shared Lab files library'):
+    with pytest.raises(ServiceUnavailable, match='Project settings → Shared Lab files'):
         LabFiles(env, db=Database())
 
     factory = Mock(side_effect=PermissionDenied('permission denied'))
     monkeypatch.setattr(lab_files_module.DocumentDatabaseFactory, 'create_db_object', factory)
-    with pytest.raises(ServiceUnavailable, match='configure the shared Lab files library'):
+    with pytest.raises(ServiceUnavailable, match='Project settings → Shared Lab files'):
         LabFiles(env)
 
 

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
 import {cleanup, fireEvent, render, screen, waitFor, within} from '@testing-library/react';
+import {MemoryRouter} from 'react-router-dom';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {labFilesService, type LabFile} from '../../../../services/LabFiles/lab-files.service';
 import LabFiles from './LabFiles';
@@ -34,6 +35,18 @@ describe('Lab files', () => {
     afterEach(() => {
         cleanup();
         vi.restoreAllMocks();
+    });
+
+    it('links administrators to project settings when the shared library cannot load', async () => {
+        vi.mocked(labFilesService.list).mockRejectedValue(new Error('Shared Lab files need setup.'));
+        render(<MemoryRouter basename="/test-dev" initialEntries={['/test-dev/teacher/servers/manage']}>
+            <LabFiles active userId="administrator" adminSettingsPath="/admin/manage/project" />
+        </MemoryRouter>);
+
+        const alert = await screen.findByRole('alert');
+        expect(alert).toHaveTextContent('Shared Lab files need setup.');
+        expect(within(alert).getByRole('link', {name: 'Open project settings'}))
+            .toHaveAttribute('href', '/test-dev/admin/manage/project');
     });
 
     it('lets a second instructor download the published version during a checkout', async () => {

@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import {cleanup, fireEvent, render, screen, within} from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
+import {MemoryRouter} from "react-router-dom";
 import {afterEach, beforeEach, expect, it, vi} from "vitest";
 import {adminService} from "../../../services/Admin/admin.service";
 import {aiUsageService} from "../../../services/Admin/ai-usage.service";
+import {labFilesConfigurationService} from "../../../services/Admin/lab-files-configuration.service";
 import {ProjectSettings} from "./ProjectSettings";
 
 vi.mock("../../../services/Admin/admin.service", () => ({
@@ -11,6 +13,9 @@ vi.mock("../../../services/Admin/admin.service", () => ({
 }));
 vi.mock("../../../services/Admin/ai-usage.service", () => ({
     aiUsageService: {getReport: vi.fn()},
+}));
+vi.mock("../../../services/Admin/lab-files-configuration.service", () => ({
+    labFilesConfigurationService: {getStatus: vi.fn()},
 }));
 
 const saved = {
@@ -33,17 +38,33 @@ const emptyUsage = {
     breakdown: [],
 };
 
+const readyStorage = {
+    project: "test-dev-787001",
+    shared_project: "agoge-shared-resources",
+    bucket: "agoge-shared-resources-shared-lab-files",
+    database: "agoge-lab-files",
+    status: "ready" as const,
+    checks: [{id: "catalog" as const, status: "ready" as const, message: "The shared catalog is accessible."}],
+};
+
 beforeEach(() => {
     vi.resetAllMocks();
     vi.mocked(adminService.get_project_settings).mockResolvedValue(saved);
     vi.mocked(adminService.update_project_settings).mockResolvedValue(undefined);
     vi.mocked(aiUsageService.getReport).mockResolvedValue(emptyUsage);
+    vi.mocked(labFilesConfigurationService.getStatus).mockResolvedValue(readyStorage);
 });
 
 afterEach(cleanup);
 
+const renderSettings = () => render(
+    <MemoryRouter basename="/test-dev" initialEntries={["/test-dev/admin/manage/project"]}>
+        <ProjectSettings />
+    </MemoryRouter>,
+);
+
 const openSettings = async (sectionName: string) => {
-    render(<ProjectSettings />);
+    renderSettings();
     const edit = await screen.findByRole("button", {name: `Edit ${sectionName} settings`});
     const section = screen.getByRole("form", {name: sectionName});
     fireEvent.click(edit);
@@ -131,7 +152,7 @@ it("shows project usage totals and loads the selected report period", async () =
                 requests: 1, failed: 1, requests_without_token_usage: 1},
         ],
     });
-    render(<ProjectSettings />);
+    renderSettings();
     const usage = within(await screen.findByRole("region", {name: "AI usage"}));
     const table = within(await usage.findByRole("table", {name: "AI usage by feature and model"}));
 
@@ -151,7 +172,7 @@ it("shows project usage totals and loads the selected report period", async () =
 
 it("allows retrying a usage report without affecting settings", async () => {
     vi.mocked(aiUsageService.getReport).mockRejectedValueOnce(new Error("Report unavailable"));
-    render(<ProjectSettings />);
+    renderSettings();
     const usage = within(await screen.findByRole("region", {name: "AI usage"}));
     expect(await usage.findByRole("alert")).toHaveTextContent("AI usage could not be loaded.");
     expect(screen.getByRole("button", {name: "Edit AI Integration settings"})).toBeEnabled();
@@ -160,4 +181,47 @@ it("allows retrying a usage report without affecting settings", async () => {
     expect(await usage.findByText("No AI requests recorded in this period.")).toBeInTheDocument();
     expect(aiUsageService.getReport).toHaveBeenCalledTimes(2);
     expect(adminService.update_project_settings).not.toHaveBeenCalled();
+});
+
+it("shows Lab files setup for the site's shared project and checks it again after configuration", async () => {
+    const needsSetup = "This site's API cannot access the shared catalog.";
+    vi.mocked(labFilesConfigurationService.getStatus).mockResolvedValueOnce({
+        ...readyStorage,
+        status: "needs_setup",
+        checks: [{id: "catalog", status: "needs_setup", message: needsSetup}],
+    });
+    renderSettings();
+    const storage = within(await screen.findByRole("region", {name: "Shared Lab files"}));
+
+    expect(await storage.findByText(needsSetup, {exact: false})).toBeInTheDocument();
+    expect(storage.getByRole("alert")).toHaveTextContent("Needs setup");
+    expect(storage.getByText(readyStorage.shared_project)).toBeInTheDocument();
+    expect(storage.getByText(readyStorage.bucket)).toBeInTheDocument();
+    expect(storage.getByText(readyStorage.database)).toBeInTheDocument();
+    expect(storage.getByText(/Configure Lab Files Bucket/)).toBeInTheDocument();
+    expect(storage.getByRole("link", {name: "Lab files setup guide"})).toHaveAttribute(
+        "href", "/test-dev/help/operations/shared-project-setup#lab-files-storage",
+    );
+
+    fireEvent.click(storage.getByRole("button", {name: "Check connection"}));
+    expect(await storage.findByText(readyStorage.checks[0].message, {exact: false})).toBeInTheDocument();
+    expect(storage.getByRole("alert")).toHaveTextContent("Ready");
+    expect(storage.queryByText(needsSetup, {exact: false})).toBeNull();
+    expect(labFilesConfigurationService.getStatus).toHaveBeenCalledTimes(2);
+    expect(adminService.update_project_settings).not.toHaveBeenCalled();
+});
+
+it("keeps editable settings available when shared Lab files cannot be checked", async () => {
+    vi.mocked(labFilesConfigurationService.getStatus).mockRejectedValueOnce(new Error("Network unavailable"));
+    renderSettings();
+    const storage = within(await screen.findByRole("region", {name: "Shared Lab files"}));
+
+    expect(await storage.findByRole("alert")).toBeInTheDocument();
+    const edit = await screen.findByRole("button", {name: "Edit Digital Twin settings"});
+    expect(edit).toBeEnabled();
+    fireEvent.click(edit);
+    expect(screen.getByLabelText("MQTT broker URL")).toHaveValue(saved.mqtt_url);
+
+    fireEvent.click(storage.getByRole("button", {name: "Check connection"}));
+    expect(await storage.findByText(readyStorage.checks[0].message, {exact: false})).toBeInTheDocument();
 });
