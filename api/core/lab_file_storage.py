@@ -36,6 +36,10 @@ _STORAGE_HOST = 'storage.googleapis.com'
 _PROVIDER_ERRORS = (GoogleAPIError, GoogleAuthError, RequestException, InvalidResponse, DataCorruption)
 
 
+def lab_files_bucket_name(project: str) -> str:
+    return f'{project}-shared-lab-files'
+
+
 class LabFileStorage:
     def __init__(self, parent_project: str, storage_client: storage.Client | None = None, *,
                  project_number: str | int | None = None) -> None:
@@ -44,7 +48,7 @@ class LabFileStorage:
         self._parent_project = parent_project
         self._project_number = str(project_number)
         self._storage = storage_client
-        self._bucket_name = f'{parent_project}-shared-lab-files'
+        self._bucket_name = lab_files_bucket_name(parent_project)
         self._bucket: storage.Bucket | None = None
 
     @property
@@ -62,7 +66,7 @@ class LabFileStorage:
         if origin is not None:
             self._validate_origin(origin)
 
-        self._verified_bucket()
+        self.verified_bucket()
         path = f'/{self._bucket_name}/{name}'
         headers = {
             'Content-Type': 'application/octet-stream',
@@ -93,7 +97,7 @@ class LabFileStorage:
         name = self._object_name(file_id, version_id)
         self._validate_upload(size_bytes, crc32c)
         try:
-            blob = self._verified_bucket().get_blob(name, timeout=_REQUEST_TIMEOUT, retry=None)
+            blob = self.verified_bucket().get_blob(name, timeout=_REQUEST_TIMEOUT, retry=None)
         except _PROVIDER_ERRORS as exc:
             raise ServiceUnavailable('Lab file storage could not verify the upload. Try again.') from exc
         if blob is None:
@@ -106,7 +110,7 @@ class LabFileStorage:
         name = self._object_name(file_id, version_id)
         generation_number = self._generation_number(generation)
         try:
-            blob = self._verified_bucket().get_blob(
+            blob = self.verified_bucket().get_blob(
                 name, generation=generation_number, timeout=_REQUEST_TIMEOUT, retry=None,
             )
             if blob is None:
@@ -129,7 +133,7 @@ class LabFileStorage:
         self._validate_upload(size_bytes, crc32c)
         deadline = monotonic() + _COPY_STEP_TIMEOUT
         try:
-            bucket = self._verified_bucket(timeout=self._copy_timeout(deadline))
+            bucket = self.verified_bucket(timeout=self._copy_timeout(deadline))
             destination = bucket.get_blob(destination_name, timeout=self._copy_timeout(deadline), retry=None)
             if destination is not None:
                 return self._verified_copy(destination, size_bytes, crc32c)
@@ -170,7 +174,7 @@ class LabFileStorage:
 
     def shared_catalog(self) -> dict | None:
         try:
-            blob = self._verified_bucket().get_blob('catalog.json', timeout=_REQUEST_TIMEOUT, retry=None)
+            blob = self.verified_bucket().get_blob('catalog.json', timeout=_REQUEST_TIMEOUT, retry=None)
             if blob is None:
                 return None
             if blob.size is None or blob.size > _MANIFEST_LIMIT:
@@ -186,7 +190,7 @@ class LabFileStorage:
         except (*_PROVIDER_ERRORS, ValueError, RecursionError) as exc:
             raise ServiceUnavailable('Lab file storage could not read the shared lab file catalog.') from exc
 
-    def _verified_bucket(self, *, timeout: float = _REQUEST_TIMEOUT) -> storage.Bucket:
+    def verified_bucket(self, *, timeout: float = _REQUEST_TIMEOUT) -> storage.Bucket:
         if self._bucket is not None:
             return self._bucket
         if not _GENERATION.fullmatch(self._project_number):
@@ -194,7 +198,9 @@ class LabFileStorage:
         try:
             bucket = self.storage.get_bucket(self._bucket_name, timeout=timeout, retry=None)
         except _PROVIDER_ERRORS as exc:
-            raise ServiceUnavailable('Ask an administrator to configure shared Lab files storage.') from exc
+            raise ServiceUnavailable(
+                'Ask an Agoge administrator to check the connection under Project settings → Shared Lab files.',
+            ) from exc
         policy = bucket.iam_configuration
         if (str(bucket.project_number) != self._project_number or not policy.uniform_bucket_level_access_enabled
                 or policy.public_access_prevention != 'enforced'):

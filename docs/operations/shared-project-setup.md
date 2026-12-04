@@ -217,7 +217,13 @@ Deploy both the API and cloud functions when adopting this change. To return a s
 
 ## Lab files storage
 
-The **Lab files** tab in **Teachers → Manage Servers** uses one private bucket, `PARENT_PROJECT-shared-lab-files`, and one Firestore Native database, `agoge-lab-files`, in the shared project. Cloud Storage holds the file versions. Firestore tracks the catalog, current versions, and checkouts. Each site uses its configured `parent_project`, or its own project for a standalone installation.
+The **Lab files** tab in **Teachers → Manage Servers** uses one private bucket, `PARENT_PROJECT-shared-lab-files`, and one Firestore Native database, `agoge-lab-files`, in the shared project. Cloud Storage holds the file versions. Firestore tracks the catalog, current versions, and checkouts. Each site uses the `parent_project` set in [Shared hosting settings](#shared-hosting-settings), or its own project for a standalone installation.
+
+Open **Admins → Project Settings → Shared Lab files** to see the shared project, bucket, and database for the current site. Select **Check connection** to test access from the site's deployed API. The message “Ask an Agoge administrator to configure the shared Lab files library for this site” appears when the API cannot read a valid `settings/storage` record in the shared catalog. This can happen if the database or record is missing or the site's API service account lacks access.
+
+### Configure Lab files for a site
+
+Use `setup.py` with a Google Cloud account authorized to provision the shared resources and grant access to the site. The Agoge Project settings card checks runtime access after enrollment.
 
 1. Ensure the Cloud Firestore and Cloud Resource Manager APIs are enabled in the shared project. Enable the IAM Service Account Credentials API in each site project if needed.
 
@@ -228,7 +234,8 @@ The **Lab files** tab in **Teachers → Manage Servers** uses one private bucket
 
 2. Run `python setup.py`, select a site project, and choose **Server Images & Build Specs → Configure Lab Files Bucket**. The first run creates any missing shared resources in the selected site's configured region. An existing bucket must belong to the shared project and have uniform bucket-level access and public access prevention enabled.
 3. Repeat **Configure Lab Files Bucket** for each site that should use the catalog. Setup adds the site's API service account and application origin while retaining access for previously connected sites.
-4. Choose **Application Installation and Updates → Update Main Application Only** for each participating site and deploy the frontend and API. Upload and check in a small file on one site, then verify its published version and version history are available on a second site with the same shared project.
+4. Return to **Shared Lab files** and select **Check connection**. If the card is missing on a site running an older release, choose **Application Installation and Updates → Update Main Application Only** and deploy the frontend and API.
+5. Check in a small file, then download the published version. For shared installations, verify the download and version history from a second connected site.
 
 Setup grants `roles/storage.bucketViewer`, `roles/storage.objectCreator`, and `roles/storage.objectViewer` to `agoge-service@SITE_PROJECT.iam.gserviceaccount.com` on the shared bucket. It grants `roles/datastore.user` with an IAM condition scoped to the `agoge-lab-files` database. It also grants `roles/iam.serviceAccountTokenCreator` on the site service account to itself so the API can sign short-lived download URLs. The operator needs access to manage the shared project's bucket, catalog database and IAM bindings, and the site's service account IAM policy. [Firestore database permissions](https://cloud.google.com/firestore/native/docs/manage-databases#configure_per-database_access_permissions) · [Cloud Storage signed URLs](https://cloud.google.com/storage/docs/access-control/signed-urls)
 

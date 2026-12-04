@@ -3,6 +3,7 @@ import PublicIcon from "@mui/icons-material/Public";
 import {Backdrop, Box, Skeleton, Stack, Tab, Tabs, Typography} from "@mui/material";
 import React, {useEffect, useId, useState} from "react";
 import {useAuthContext} from "../../../context/AuthContext";
+import {URL_ADMIN_MANAGE_PROJECT} from "../../../router/urls";
 import {useDrawer} from "../../Common/InfoDrawer/InfoDrawerContext";
 import ImageListTable from "./ImageListTable";
 import LabFiles from "./LabFiles/LabFiles";
@@ -10,7 +11,7 @@ import LabFiles from "./LabFiles/LabFiles";
 type ServerResource = 'images' | 'files';
 
 const ServerManager: React.FC = () => {
-    const {firebaseUser } = useAuthContext();
+    const {firebaseUser, agogeUser} = useAuthContext();
     const { setShowButton, drawerData } = useDrawer();
     const [resource, setResource] = useState<ServerResource>('images');
     const [showFiles, setShowFiles] = useState(false);
@@ -62,7 +63,10 @@ const ServerManager: React.FC = () => {
                     <ImageListTable />
                 </Box>
                 <Box role="tabpanel" id={`${tabId}-files-panel`} aria-labelledby={`${tabId}-files-tab`} hidden={resource !== 'files'}>
-                    {showFiles && <LabFiles key={firebaseUser.user.uid} active={resource === 'files'} userId={firebaseUser.user.uid} />}
+                    {showFiles && <LabFiles
+                        key={firebaseUser.user.uid} active={resource === 'files'} userId={firebaseUser.user.uid}
+                        adminSettingsPath={agogeUser.user?.permissions.admin ? URL_ADMIN_MANAGE_PROJECT : undefined}
+                    />}
                 </Box>
             </> : (
                 <Backdrop sx={{zIndex: (theme) => theme.zIndex.drawer + 1}} open>

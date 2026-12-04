@@ -13,6 +13,7 @@ from common.utilities.build_log import BuildLog
 from common.utilities.gcp.cloud_logger import Logger, LoggerNames
 
 from core.ai_usage import AiUsage
+from core.lab_files_status import shared_lab_files_status
 from core.project import Project, ProjectSettings
 from core.cloud_quotas import read_cloud_quotas
 from dependencies import (
@@ -159,6 +160,17 @@ def get_project_settings(
     cleaned_env = Project(env).get()
     response.headers.update(SETTINGS_HEADERS)
     return AgogeResponse(data=cleaned_env)
+
+
+@project_router.get('/lab-files/')
+def check_shared_lab_files(
+    request: Request,
+    response: Response,
+    _: AgogeUser = Depends(admin_required),
+    env: dict = Depends(get_cloud_env),
+) -> AgogeResponse[dict]:
+    response.headers.update(SETTINGS_HEADERS)
+    return AgogeResponse(data=shared_lab_files_status(env, request.app.state.cloud_env.main_app_url))
 
 
 async def _project_settings_body(request: Request):

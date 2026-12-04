@@ -4,6 +4,7 @@ import {
 } from '@mui/material';
 import {FileUploadOutlined, RefreshOutlined} from '@mui/icons-material';
 import {useEffect, useRef, useState} from 'react';
+import {Link} from 'react-router-dom';
 import {labFilesService, type LabFile} from '../../../../services/LabFiles/lab-files.service';
 import {LabFileCopyDialog} from './LabFileCopyDialog';
 import {LabFileHistoryDialog} from './LabFileHistoryDialog';
@@ -14,7 +15,7 @@ type FileDialog = {type: 'upload'; item?: LabFile} | {type: 'copy' | 'history'; 
 
 const fileKey = (file: LabFile) => `${file.source}-${file.id}`;
 
-const LabFiles = ({active, userId}: {active: boolean; userId: string}) => {
+const LabFiles = ({active, userId, adminSettingsPath}: {active: boolean; userId: string; adminSettingsPath?: string}) => {
     const [files, setFiles] = useState<LabFile[]>([]);
     const [filter, setFilter] = useState('');
     const [loading, setLoading] = useState(true);
@@ -98,7 +99,15 @@ const LabFiles = ({active, userId}: {active: boolean; userId: string}) => {
                     onClick={() => openDialog({type: 'upload'})}>Upload file</Button>
             </Stack>
             {loading && <LinearProgress aria-label="Loading lab files" />}
-            {loadError && <Alert severity="error">{loadError}</Alert>}
+            {loadError && (
+                <Alert severity="error" action={adminSettingsPath && (
+                    <Button component={Link} to={adminSettingsPath} color="inherit" size="small">
+                        Open project settings
+                    </Button>
+                )}>
+                    {loadError}
+                </Alert>
+            )}
             {actionError && <Alert severity="error" onClose={() => setActionError(undefined)}>{actionError}</Alert>}
             {notice && <Alert severity="success" onClose={() => setNotice(undefined)}>{notice}</Alert>}
             {!loading && !loadError && !visibleFiles.length && (
