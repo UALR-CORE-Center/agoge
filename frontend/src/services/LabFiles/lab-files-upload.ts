@@ -1,7 +1,11 @@
 export interface LabFileUploadProgress {
-    phase: "preparing" | "uploading" | "verifying";
+    phase: "preparing" | "starting" | "uploading" | "checking" | "retrying" | "offline" | "verifying";
     loaded: number;
     total: number;
+    sent?: number;
+    bytesPerSecond?: number;
+    retryAt?: number;
+    message?: string;
 }
 
 export interface LabFileUploadOptions {
@@ -9,159 +13,308 @@ export interface LabFileUploadOptions {
     onProgress?: (progress: LabFileUploadProgress) => void;
 }
 
-export class LabFileUploadExpired extends Error {
-    constructor() {
-        super("The upload session expired. Start the upload again.");
+type UploadErrorCode = "session" | "network" | "inactivity" | "http" | "acknowledgment" | "expired";
+
+export class LabFileUploadError extends Error {
+    constructor(readonly code: UploadErrorCode, message: string, readonly status?: number) {
+        super(message);
+        this.name = "LabFileUploadError";
     }
 }
 
-// Cloud Storage requires non-final upload chunks to be multiples of 256 KiB.
-const chunkSize = 8 * 1024 * 1024;
-const requestTimeoutMs = 5 * 60 * 1000;
-const maxRequestsWithoutProgress = 6;
-const crcTable = Uint32Array.from({length: 256}, (_, byte) => {
-    let crc = byte;
-    for (let bit = 0; bit < 8; bit += 1) {
-        crc = (crc >>> 1) ^ ((crc & 1) ? 0x82f63b78 : 0);
+export class LabFileUploadExpired extends LabFileUploadError {
+    constructor(status?: number) {
+        super("expired", "The Cloud Storage upload session expired. Start the upload again.", status);
     }
-    return crc;
-});
-
-export async function checksumLabFile(blob: Blob, {signal, onProgress}: LabFileUploadOptions = {}): Promise<string> {
-    signal?.throwIfAborted();
-    let crc = 0xffffffff;
-    onProgress?.({phase: "preparing", loaded: 0, total: blob.size});
-    for (let offset = 0; offset < blob.size; offset += chunkSize) {
-        const end = Math.min(offset + chunkSize, blob.size);
-        const bytes = new Uint8Array(await blob.slice(offset, end).arrayBuffer());
-        signal?.throwIfAborted();
-        for (const byte of bytes) {
-            crc = crcTable[(crc ^ byte) & 0xff] ^ (crc >>> 8);
-        }
-        onProgress?.({phase: "preparing", loaded: end, total: blob.size});
-    }
-
-    const checksum = new Uint8Array(4);
-    new DataView(checksum.buffer).setUint32(0, (crc ^ 0xffffffff) >>> 0);
-    return btoa(String.fromCharCode(...checksum));
 }
 
-function validateSessionUrl(value: string): URL {
+// Non-final Cloud Storage chunks must have a size that is a multiple of 256 KiB.
+const chunkAlignment = 256 * 1024;
+const largestChunk = 8 * 1024 * 1024;
+const targetChunkSeconds = 20;
+const inactivityMs = 45_000;
+const recoveryWindowMs = 10 * 60_000;
+const maxChunkFailures = 6;
+const maxProbeFailures = 10;
+
+function validateSessionUrl(value: string): string {
     let url: URL;
     try {
         url = new URL(value);
     } catch {
-        throw new Error("Cloud Storage returned an invalid upload session.");
+        throw new LabFileUploadError("session", "Cloud Storage returned an invalid upload session.");
     }
     if (url.origin !== "https://storage.googleapis.com" || url.username || url.password) {
-        throw new Error("Cloud Storage returned an invalid upload session.");
+        throw new LabFileUploadError("session", "Cloud Storage returned an invalid upload session.");
     }
-    return url;
+    return url.href;
 }
 
-async function putUploadRange(
-    url: URL, range: string, body: Blob, signal?: AbortSignal,
-): Promise<Response | null> {
+type StorageResponse = {status: number; range: string | null; retryAfter: string | null};
+type TransferResult = StorageResponse | LabFileUploadError;
+
+function networkFailure(): LabFileUploadError {
+    return new LabFileUploadError("network", "The browser could not reach Cloud Storage. Check your connection or the site's browser upload configuration.");
+}
+
+function putUploadRange(
+    url: string,
+    range: string,
+    body: Blob,
+    signal?: AbortSignal,
+    onSent?: (bytes: number) => void,
+): Promise<TransferResult> {
     signal?.throwIfAborted();
-    const request = new AbortController();
-    const abort = () => request.abort();
-    signal?.addEventListener("abort", abort, {once: true});
-    const timeout = setTimeout(abort, requestTimeoutMs);
-    try {
-        const response = await fetch(url, {
-            method: "PUT",
-            headers: {"Content-Range": range},
-            body,
-            signal: request.signal,
-            credentials: "omit",
-            referrerPolicy: "no-referrer",
-        });
-        return [408, 429].includes(response.status) || response.status >= 500 ? null : response;
-    } catch {
-        signal?.throwIfAborted();
-        // Treat a dropped response as ambiguous and query the stored byte range.
-        return null;
-    } finally {
-        clearTimeout(timeout);
-        signal?.removeEventListener("abort", abort);
-    }
+    return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        let settled = false;
+        let timer: ReturnType<typeof setTimeout>;
+        let sent = 0;
+        const cleanUp = () => {
+            settled = true;
+            clearTimeout(timer);
+            signal?.removeEventListener("abort", cancel);
+            globalThis.window?.removeEventListener("offline", offline);
+        };
+        const finish = (result: TransferResult) => {
+            if (settled) return;
+            cleanUp();
+            resolve(result);
+        };
+        const cancel = () => {
+            cleanUp();
+            reject(signal?.reason);
+            xhr.abort();
+        };
+        const offline = () => {
+            finish(networkFailure());
+            xhr.abort();
+        };
+        const resetInactivity = () => {
+            clearTimeout(timer);
+            timer = setTimeout(() => {
+                finish(new LabFileUploadError("inactivity", "Cloud Storage stopped responding to the upload."));
+                xhr.abort();
+            }, inactivityMs);
+        };
+
+        try {
+            if (onSent) {
+                xhr.upload.onprogress = event => {
+                    if (settled) return;
+                    const uploaded = Math.min(event.loaded, body.size);
+                    if (uploaded <= sent) return;
+                    sent = uploaded;
+                    resetInactivity();
+                    onSent(sent);
+                };
+            }
+            xhr.open("PUT", url);
+            xhr.withCredentials = false;
+            xhr.setRequestHeader("Content-Range", range);
+            xhr.onload = () => finish(xhr.status ? {
+                status: xhr.status,
+                range: xhr.getResponseHeader("Range"),
+                retryAfter: xhr.getResponseHeader("Retry-After"),
+            } : networkFailure());
+            xhr.onerror = xhr.onabort = () => finish(networkFailure());
+            signal?.addEventListener("abort", cancel, {once: true});
+            globalThis.window?.addEventListener("offline", offline, {once: true});
+            resetInactivity();
+            xhr.send(body);
+        } catch {
+            finish(networkFailure());
+        }
+    });
 }
 
-function confirmedOffset(response: Response, previous: number, attempted: number): number {
-    const range = response.headers.get("Range");
-    const match = range?.match(/^bytes=0-(\d+)$/i);
-    const received = range === null ? 0 : Number(match?.[1]) + 1;
+function confirmedOffset(response: StorageResponse, previous: number, attempted: number): number {
+    const match = response.range?.match(/^bytes=0-(\d+)$/i);
+    const received = response.range === null ? 0 : Number(match?.[1]) + 1;
     if (!Number.isSafeInteger(received) || received < previous || received > attempted) {
-        throw new Error("Cloud Storage returned an unexpected upload range. Try the upload again.");
+        throw new LabFileUploadError(
+            "acknowledgment",
+            "The browser could not read a valid saved upload range from Cloud Storage. Check the site's browser upload configuration and retry.",
+            response.status,
+        );
     }
     return received;
 }
 
-export function retryDelay(attempt: number, signal?: AbortSignal): Promise<void> {
+function backoffMs(attempt: number): number {
+    // Bounded exponential backoff with jitter so interrupted transfers do not all resume together.
+    return Math.round(Math.min(1_000 * 2 ** (attempt - 1), 45_000) * (0.75 + Math.random() * 0.25));
+}
+
+function waitDelay(delayMs: number, signal?: AbortSignal, stopWhenOffline = false): Promise<void> {
     signal?.throwIfAborted();
     return new Promise((resolve, reject) => {
-        const abort = () => {
+        const cleanup = () => {
             clearTimeout(timer);
+            signal?.removeEventListener("abort", cancel);
+            if (stopWhenOffline) globalThis.window?.removeEventListener("offline", finish);
+        };
+        const cancel = () => {
+            cleanup();
             reject(signal?.reason);
         };
-        const timer = setTimeout(() => {
-            signal?.removeEventListener("abort", abort);
+        const finish = () => {
+            cleanup();
             resolve();
-        }, Math.min(250 * 2 ** (attempt - 1), 4000));
-        signal?.addEventListener("abort", abort, {once: true});
+        };
+        const timer = setTimeout(finish, delayMs);
+        signal?.addEventListener("abort", cancel, {once: true});
+        if (stopWhenOffline) globalThis.window?.addEventListener("offline", finish, {once: true});
     });
 }
 
+export function retryDelay(attempt: number, signal?: AbortSignal): Promise<void> {
+    return waitDelay(backoffMs(attempt), signal);
+}
+
+function browserOnline(): boolean {
+    return globalThis.navigator?.onLine !== false;
+}
+
+function waitForOnline(timeLeftMs: number, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
+    return new Promise((resolve, reject) => {
+        const cleanup = () => {
+            clearTimeout(timer);
+            signal?.removeEventListener("abort", cancel);
+            globalThis.window?.removeEventListener("online", reconnect);
+        };
+        const reconnect = () => {
+            cleanup();
+            resolve();
+        };
+        const cancel = () => {
+            cleanup();
+            reject(signal?.reason);
+        };
+        const timer = setTimeout(() => {
+            cleanup();
+            reject(new LabFileUploadError("network", "The browser stayed offline. Retry when your connection returns to continue the upload."));
+        }, timeLeftMs);
+        signal?.addEventListener("abort", cancel, {once: true});
+        globalThis.window?.addEventListener("online", reconnect, {once: true});
+        if (browserOnline()) reconnect();
+    });
+}
+
+function retryAfterMs(header: string | null): number {
+    if (!header) return 0;
+    return /^\d+$/.test(header) ? Number(header) * 1_000 : Math.max(0, Date.parse(header) - Date.now()) || 0;
+}
+
+function storageRejection(status: number): LabFileUploadError {
+    if (status === 404 || status === 410) return new LabFileUploadExpired(status);
+    if (status === 408) {
+        return new LabFileUploadError("http", "Cloud Storage timed out while receiving the request (HTTP 408).", status);
+    }
+    if (status === 429) {
+        return new LabFileUploadError("http", "Cloud Storage is limiting upload requests (HTTP 429).", status);
+    }
+    if (status >= 500) {
+        return new LabFileUploadError("http", `Cloud Storage temporarily failed to accept the upload (HTTP ${status}).`, status);
+    }
+    return new LabFileUploadError("http", `Cloud Storage could not accept the upload (HTTP ${status}).`, status);
+}
+
+function chunkSizeForRate(bytesPerSecond: number): number {
+    const aligned = Math.floor(bytesPerSecond * targetChunkSeconds / chunkAlignment) * chunkAlignment;
+    return Math.min(largestChunk, Math.max(chunkAlignment, aligned));
+}
+
 export async function sendLabFile(
-    blob: Blob, uploadUrl: string, {signal, onProgress}: LabFileUploadOptions = {}, resume = false,
+    blob: Blob, uploadUrl: string, {signal, onProgress}: LabFileUploadOptions = {}, resume = false, lastConfirmed = 0,
 ): Promise<void> {
     signal?.throwIfAborted();
     const url = validateSessionUrl(uploadUrl);
-    let offset = 0;
+    let offset = resume ? lastConfirmed : 0;
     let attempted = resume ? blob.size : 0;
     let probe = resume;
-    let requestsWithoutProgress = 0;
-    onProgress?.({phase: "uploading", loaded: 0, total: blob.size});
+    let chunkSize = largestChunk;
+    let chunkFailures = 0;
+    let probeFailures = 0;
+    let recoveryDeadline: number | undefined;
+    let bytesPerSecond: number | undefined;
+    const report = (phase: LabFileUploadProgress["phase"], extra: Partial<LabFileUploadProgress> = {}) => {
+        onProgress?.({phase, loaded: offset, total: blob.size, ...extra});
+    };
 
     for (;;) {
-        const end = Math.min(offset + chunkSize, blob.size);
-        if (!probe) {
-            attempted = end;
+        signal?.throwIfAborted();
+        if (!browserOnline()) {
+            recoveryDeadline ??= Date.now() + recoveryWindowMs;
+            report("offline", {message: "Your browser reports it is offline. The upload will resume when the connection returns."});
+            await waitForOnline(Math.max(0, recoveryDeadline - Date.now()), signal);
+            probe = true;
         }
+
+        const end = Math.min(offset + chunkSize, blob.size);
+        if (!probe) attempted = end;
         const range = probe ? `bytes */${blob.size}` : `bytes ${offset}-${end - 1}/${blob.size}`;
         const body = probe ? new Blob() : blob.slice(offset, end);
-        const response = await putUploadRange(url, range, body, signal);
+        const started = Date.now();
+        report(probe ? "checking" : "uploading", {sent: offset});
+        const response = await putUploadRange(url, range, body, signal, probe ? undefined : sent => {
+            const elapsedSeconds = (Date.now() - started) / 1_000;
+            report("uploading", {
+                sent: offset + sent,
+                bytesPerSecond: elapsedSeconds >= 0.25 ? sent / elapsedSeconds : bytesPerSecond,
+            });
+        });
         signal?.throwIfAborted();
 
-        if (response?.status === 200 || response?.status === 201) {
+        let error: LabFileUploadError;
+        let retryAfter = 0;
+        if (response instanceof LabFileUploadError) {
+            error = response;
+        } else if (response.status === 200 || response.status === 201) {
             if (attempted !== blob.size) {
-                throw new Error("Cloud Storage ended the session before the entire file was uploaded. Try the upload again.");
+                throw new LabFileUploadError("acknowledgment", "Cloud Storage ended the session before confirming the entire file.", response.status);
             }
-            onProgress?.({phase: "uploading", loaded: blob.size, total: blob.size});
+            offset = blob.size;
+            report("uploading", {sent: offset});
             return;
-        }
-        if (response && response.status !== 308) {
-            if (response.status === 404 || response.status === 410) {
-                throw new LabFileUploadExpired();
+        } else if (response.status === 308) {
+            const received = confirmedOffset(response, offset, attempted);
+            const advanced = received > offset;
+            if (advanced) {
+                const seconds = (Date.now() - started) / 1_000;
+                if (!probe && seconds >= 1) {
+                    bytesPerSecond = (received - offset) / seconds;
+                    chunkSize = chunkSizeForRate(bytesPerSecond);
+                }
+                offset = received;
+                chunkFailures = probeFailures = 0;
+                recoveryDeadline = undefined;
             }
-            throw new Error(`Cloud Storage could not accept the upload (HTTP ${response.status}).`);
+            if (offset < blob.size && (advanced || probe)) {
+                probeFailures = 0;
+                probe = false;
+                continue;
+            }
+            error = new LabFileUploadError("acknowledgment", "Cloud Storage has not confirmed more upload progress. If this repeats, check the site's browser upload configuration.", response.status);
+        } else {
+            error = storageRejection(response.status);
+            if (response.status !== 408 && response.status !== 429 && (response.status < 500 || response.status >= 600)) throw error;
+            retryAfter = retryAfterMs(response.retryAfter);
         }
 
-        const received = response ? confirmedOffset(response, offset, attempted) : offset;
-        const advanced = received > offset;
-        if (advanced) {
-            offset = received;
-            onProgress?.({phase: "uploading", loaded: offset, total: blob.size});
-            requestsWithoutProgress = 0;
-        } else {
-            requestsWithoutProgress += 1;
-            if (requestsWithoutProgress === maxRequestsWithoutProgress) {
-                throw new Error("The upload stopped making progress. Check your connection and try again.");
-            }
-            await retryDelay(requestsWithoutProgress, signal);
+        recoveryDeadline ??= Date.now() + recoveryWindowMs;
+        const attempt = probe ? ++probeFailures : ++chunkFailures;
+        const limit = probe ? maxProbeFailures : maxChunkFailures;
+        const remainingMs = recoveryDeadline - Date.now();
+        const delay = Math.max(backoffMs(attempt), retryAfter);
+        if (attempt >= limit || delay >= remainingMs) throw error;
+        if (!probe) chunkSize = Math.max(chunkAlignment, Math.floor(chunkSize / 2 / chunkAlignment) * chunkAlignment);
+        // An unacknowledged write may have reached storage. Check the saved range before sending more bytes.
+        probe = true;
+        if (browserOnline()) {
+            report("retrying", {retryAt: Date.now() + delay, message: error.message});
+            await waitDelay(delay, signal, retryAfter === 0);
         }
-        // Resolve an ambiguous write before sending more data. A status response
-        // that confirms no changes allows the same byte range to be sent again.
-        probe = !response || offset === blob.size || (!probe && !advanced);
     }
 }

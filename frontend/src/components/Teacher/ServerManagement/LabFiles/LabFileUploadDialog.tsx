@@ -3,9 +3,12 @@ import {
     MenuItem, Stack, TextField, Typography,
 } from '@mui/material';
 import {type FormEvent, useEffect, useId, useRef, useState} from 'react';
+import HttpError from '../../../Common/Errors/HttpError';
 import {
     labFilesService, type LabFileCreate, type LabFile, type LabFileKind, type LabFileUploadProgress,
 } from '../../../../services/LabFiles/lab-files.service';
+import {LabFileUploadExpired} from '../../../../services/LabFiles/lab-files-upload';
+import {formatLabFileSize} from './labFileDisplay';
 
 export const labFileKindLabels: Record<LabFileKind, string> = {
     raspberry_pi_image: 'Raspberry Pi image',
@@ -15,9 +18,73 @@ export const labFileKindLabels: Record<LabFileKind, string> = {
 
 const uploadLabels: Record<LabFileUploadProgress['phase'], string> = {
     preparing: 'Preparing file',
+    starting: 'Starting upload',
     uploading: 'Uploading file',
+    checking: 'Checking saved upload progress',
+    retrying: 'Waiting to retry',
+    offline: 'Waiting for a connection',
     verifying: 'Verifying and publishing',
 };
+
+const retryLabels = {
+    retry: 'Retry upload',
+    resume: 'Resume upload',
+    verify: 'Retry verification',
+    restart: 'Start new upload',
+};
+
+const percentFormat = new Intl.NumberFormat(undefined, {style: 'percent', maximumFractionDigits: 1});
+
+interface UploadFailure {
+    message: string;
+    action?: keyof typeof retryLabels;
+    paused?: boolean;
+}
+
+function RetryCountdown({retryAt}: {retryAt: number}) {
+    const [now, setNow] = useState(Date.now);
+    const seconds = Math.max(0, Math.ceil((retryAt - now) / 1000));
+
+    useEffect(() => {
+        const interval = window.setInterval(() => setNow(Date.now()), 1000);
+        return () => window.clearInterval(interval);
+    }, []);
+
+    return <Typography variant="body2" color="text.secondary">
+        {seconds > 0 ? `Next attempt in ${seconds} s` : 'Retrying shortly…'}
+    </Typography>;
+}
+
+function UploadProgressFeedback({progress, busy}: {progress: LabFileUploadProgress; busy: boolean}) {
+    const preparing = progress.phase === 'preparing';
+    const transferring = progress.phase !== 'starting' && !preparing;
+    const rate = progress.bytesPerSecond ?? 0;
+    const percentage = progress.total > 0 ? Math.min(100, 100 * progress.loaded / progress.total) : 0;
+    const sent = busy && progress.phase === 'uploading' ? progress.sent : undefined;
+    const sentPercentage = sent !== undefined && progress.total > 0
+        ? Math.min(100, Math.max(percentage, 100 * sent / progress.total)) : undefined;
+    const showConfirmedProgress = preparing || (transferring && (progress.phase !== 'verifying' || !busy));
+
+    return <Stack spacing={0.75}>
+        <Typography role="status" variant="body2" fontWeight={600}>
+            {busy ? uploadLabels[progress.phase] : `Last step · ${uploadLabels[progress.phase]}`}
+        </Typography>
+        {busy && progress.message && <Typography variant="body2">{progress.message}</Typography>}
+        {showConfirmedProgress ? (
+            <LinearProgress variant={sentPercentage !== undefined ? 'buffer' : 'determinate'}
+                value={percentage} valueBuffer={sentPercentage}
+                aria-label={preparing ? 'File preparation progress' : 'Cloud Storage confirmed progress'} />
+        ) : busy && <LinearProgress aria-label={uploadLabels[progress.phase]} />}
+        {(preparing || transferring) && <Typography variant="body2">
+            {formatLabFileSize(progress.loaded)} of {formatLabFileSize(progress.total)} {preparing ? 'checked' : 'confirmed by Cloud Storage'}
+            {' · '}{percentFormat.format(percentage / 100)}
+        </Typography>}
+        {sent !== undefined && <Typography variant="body2" color="text.secondary">
+            {formatLabFileSize(sent)} sent{rate > 0 && ` · ${formatLabFileSize(rate)}/s`}
+        </Typography>}
+        {busy && progress.retryAt !== undefined && <RetryCountdown key={progress.retryAt} retryAt={progress.retryAt} />}
+    </Stack>;
+}
 
 interface Props {
     item?: LabFile;
@@ -36,37 +103,52 @@ export const LabFileUploadDialog = ({item, onDraft, onPublished, onClose}: Props
     const [architecture, setArchitecture] = useState('');
     const [file, setFile] = useState<File>();
     const [changeNote, setChangeNote] = useState('');
-    const [error, setError] = useState<string>();
+    const [error, setError] = useState<UploadFailure>();
     const [progress, setProgress] = useState<LabFileUploadProgress>();
+    const [busy, setBusy] = useState(false);
     const controller = useRef<AbortController>();
-    const busy = progress !== undefined;
+    const currentProgress = useRef<LabFileUploadProgress>();
+    const lockSelection = busy || error?.action === 'resume' || error?.action === 'verify';
 
     useEffect(() => () => controller.current?.abort(), []);
+
+    function updateProgress(next?: LabFileUploadProgress) {
+        currentProgress.current = next;
+        setProgress(next);
+    }
+
+    function resetFeedback() {
+        updateProgress();
+        setError(undefined);
+    }
 
     async function submit(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
         if (!file || controller.current) return;
         if (file.size === 0) {
-            setError('Choose a file with content.');
+            setError({message: 'Choose a file with content.'});
             return;
         }
         if (!draft && !name.trim()) {
-            setError('Enter a file name.');
+            setError({message: 'Enter a file name.'});
             return;
         }
         if (!draft && kind === 'raspberry_pi_image' && (!board.trim() || !architecture.trim())) {
-            setError('Enter the board model and architecture.');
+            setError({message: 'Enter the board model and architecture.'});
             return;
         }
         if (draft?.current_version && !changeNote.trim()) {
-            setError('Enter a brief change note.');
+            setError({message: 'Enter a brief change note.'});
             return;
         }
 
         const abort = new AbortController();
         controller.current = abort;
+        setBusy(true);
+        if (!currentProgress.current || error?.action === 'restart' || error?.action === 'retry') {
+            updateProgress({phase: 'starting', loaded: 0, total: file.size});
+        }
         setError(undefined);
-        setProgress({phase: 'preparing', loaded: 0, total: file.size});
         try {
             let destination = draft;
             if (!destination) {
@@ -82,21 +164,23 @@ export const LabFileUploadDialog = ({item, onDraft, onPublished, onClose}: Props
             abort.signal.throwIfAborted();
             const published = await labFilesService.uploadVersion(destination.id, file, changeNote.trim(), {
                 signal: abort.signal,
-                onProgress: setProgress,
+                onProgress: updateProgress,
             });
             onPublished(published);
         } catch (failure) {
+            const phase = currentProgress.current?.phase;
+            const retryVerification = failure instanceof HttpError && failure.code === 'lab_file_verify_retry';
+            const action = failure instanceof LabFileUploadExpired ? 'restart'
+                : retryVerification ? 'verify'
+                : phase === 'starting' || phase === 'preparing' || phase === 'verifying' ? 'retry' : 'resume';
             setError(abort.signal.aborted
-                ? 'Upload paused. Choose Retry upload to continue.'
-                : (failure instanceof Error ? failure.message : 'Could not upload the file. Try again.'));
+                ? {message: 'Upload paused. Select Resume upload to continue.', action: 'resume', paused: true}
+                : {message: failure instanceof Error ? failure.message : 'Could not upload the file. Try again.', action});
         } finally {
             controller.current = undefined;
-            setProgress(undefined);
+            setBusy(false);
         }
     }
-
-    const determinate = progress?.phase === 'uploading' && progress.total > 0;
-    const percentage = progress && determinate ? Math.min(100, Math.floor(100 * progress.loaded / progress.total)) : undefined;
 
     return (
         <Dialog open fullWidth maxWidth="sm" onClose={busy ? undefined : onClose} aria-labelledby={titleId}>
@@ -129,27 +213,27 @@ export const LabFileUploadDialog = ({item, onDraft, onPublished, onClose}: Props
                             <TextField label="Description" value={description} onChange={event => setDescription(event.target.value)}
                                 multiline minRows={2} disabled={busy} inputProps={{maxLength: 1000}} />
                         </>}
-                        <TextField type="file" label="File" InputLabelProps={{shrink: true}} required disabled={busy}
-                            onChange={event => setFile((event.target as HTMLInputElement).files?.[0])} />
-                        <TextField label="Change note" value={changeNote} onChange={event => setChangeNote(event.target.value)}
-                            multiline minRows={2} required={Boolean(draft?.current_version)} disabled={busy}
+                        <TextField type="file" label="File" InputLabelProps={{shrink: true}} required disabled={lockSelection}
+                            onChange={event => {
+                                setFile((event.target as HTMLInputElement).files?.[0]);
+                                resetFeedback();
+                            }} />
+                        <TextField label="Change note" value={changeNote} onChange={event => {
+                            setChangeNote(event.target.value);
+                            if (event.target.value.trim() !== changeNote.trim()) resetFeedback();
+                        }}
+                            multiline minRows={2} required={Boolean(draft?.current_version)} disabled={lockSelection}
                             inputProps={{maxLength: 500}} />
-                        {progress && <Stack spacing={1}>
-                            <Typography role="status" variant="body2">
-                                {uploadLabels[progress.phase]}{percentage !== undefined ? ` (${percentage}%)` : ''}
-                            </Typography>
-                            <LinearProgress variant={determinate ? 'determinate' : 'indeterminate'}
-                                value={percentage} aria-label={uploadLabels[progress.phase]} />
-                        </Stack>}
-                        {error && <Alert severity="error">{error}</Alert>}
+                        {progress && <UploadProgressFeedback progress={progress} busy={busy} />}
+                        {error && <Alert severity={error.paused ? 'info' : 'error'}>{error.message}</Alert>}
                     </Stack>
                 </DialogContent>
                 <DialogActions>
-                    {busy && progress.phase !== 'verifying'
+                    {busy && progress?.phase !== 'verifying'
                         ? <Button onClick={() => controller.current?.abort()}>Pause upload</Button>
                         : <Button onClick={onClose} disabled={busy}>Close</Button>}
                     <Button type="submit" variant="contained" disabled={busy || !file}>
-                        {error ? 'Retry upload' : (item ? 'Check in' : 'Upload and publish')}
+                        {error?.action ? retryLabels[error.action] : (item ? 'Check in' : 'Upload and publish')}
                     </Button>
                 </DialogActions>
             </form>

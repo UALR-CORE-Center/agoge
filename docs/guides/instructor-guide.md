@@ -469,10 +469,12 @@ Open **Teachers → Manage Servers → Lab files** for Raspberry Pi disk images,
 
 1. Select **Upload file**, choose the file type and the file to upload, and enter a name and description you and other instructors can recognize. For a Raspberry Pi image, include the board model and architecture so others can choose a compatible image.
 2. Use **Check out** on a file managed by your site. Work on the downloaded copy with your usual tools. The status shows when the checkout expires. Other instructors can still download the current published version during checkout.
-3. Choose **Check in**, select your updated file, and add a change note. Agoge shows upload progress and verifies the file size and checksum before publishing the version to all connected sites. If a large upload is interrupted, use **Retry upload** to continue with the same file. Choose **Cancel checkout** to release the checkout and keep the current version.
+3. Choose **Check in**, select your updated file, and add a change note. Agoge verifies the file size and checksum before publishing the version to all connected sites. Choose **Cancel checkout** to release the checkout and keep the current version.
 4. Open **Version history** to download a previous version. Instructors at the managing site can also make a previous version current. You can copy a file managed elsewhere into a separate catalog entry that your site manages. Both the original and the published copy are available across connected sites.
 
-If the storage setup message appears, ask an Agoge administrator to open **Admins → Project Settings → Shared Lab files** and select **Check connection**. The panel identifies the shared catalog and guides the administrator to site setup. [Lab files setup](../operations/shared-project-setup.md#lab-files-storage)
+The upload dialog shows checksum preparation, bytes sent by the browser, bytes confirmed by Cloud Storage, and final verification. If the connection stalls, the dialog shows when Agoge will check where to resume. To stop temporarily, choose **Pause upload**. Keep the dialog open with the same file and change note, then choose **Resume upload**. Agoge checks how much Cloud Storage saved before sending more data. If you refresh the page or close the dialog, the next attempt starts a new upload.
+
+If the problem repeats, send your administrator the file size, the last confirmed amount, and the error shown in the dialog. For a storage setup message, ask them to open **Admins → Project Settings → Shared Lab files** and select **Check connection**. [Lab files setup](../operations/shared-project-setup.md#lab-files-storage)
 
 ## Create, restore, and delete snapshots
 

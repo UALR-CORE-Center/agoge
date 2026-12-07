@@ -66,13 +66,14 @@ const post = async <T>(
     body: any,
     includeAuth: boolean = true,
     headers: Record<string, string> | null = null,
-    transformFn?: (data: any) => T
+    transformFn?: (data: any) => T,
+    request?: {signal?: AbortSignal; timeout?: number},
 ): Promise<T> => {
     try {
         const response = await axios.post(
             apiUrl(endpoint),
             body,
-            {headers: await generateHeader(includeAuth, headers)}
+            {...request, headers: await generateHeader(includeAuth, headers)}
         );
 
         // Extract nested data.items if present

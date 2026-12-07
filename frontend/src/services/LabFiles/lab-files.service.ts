@@ -1,8 +1,10 @@
 import HttpError from "../../components/Common/Errors/HttpError";
 import {apiService} from "../api-request.service";
-import {checksumLabFile, LabFileUploadExpired, retryDelay, sendLabFile} from "./lab-files-upload";
+import {checksumLabFile} from "./lab-files-checksum";
+import {LabFileUploadError, retryDelay, sendLabFile} from "./lab-files-upload";
 import type {LabFileUploadOptions} from "./lab-files-upload";
 
+export {LabFileUploadExpired} from "./lab-files-upload";
 export type {LabFileUploadOptions, LabFileUploadProgress} from "./lab-files-upload";
 
 export type LabFileKind = "raspberry_pi_image" | "configuration" | "other";
@@ -53,22 +55,43 @@ interface PendingLabFileUpload {
     uploadId: string;
     uploadUrl?: string;
     started: boolean;
+    lastConfirmed: number;
 }
 
 // The file chooser keeps the File alive during retries. Discarding the File or
 // reloading the page drops the session, including its Cloud Storage URL.
 const pendingUploads = new WeakMap<File, PendingLabFileUpload>();
-const isTransient = (error: unknown) => error instanceof HttpError && error.status >= 500 && error.status < 600;
+const preparedChecksums = new WeakMap<File, string>();
+const apiTimeoutMs = 60_000;
+const isTransientStatus = (status: number) => [408, 429].includes(status) || (status >= 500 && status < 600);
 
-async function completeUpload(path: string, signal?: AbortSignal): Promise<LabFile> {
-    for (let attempt = 1; ; attempt += 1) {
+async function postUpload<T>(path: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
+    signal?.throwIfAborted();
+    try {
+        return await apiService.post<T>(path, body, true, null, undefined, {signal, timeout: apiTimeoutMs});
+    } catch (error) {
         signal?.throwIfAborted();
+        throw error;
+    }
+}
+
+async function completeUpload(path: string, size: number, {signal, onProgress}: LabFileUploadOptions): Promise<LabFile> {
+    for (let attempt = 1; ; attempt += 1) {
         try {
-            return await apiService.post<LabFile>(path, {});
+            return await postUpload<LabFile>(path, {}, signal);
         } catch (error) {
-            if (!isTransient(error) || attempt === 3) {
-                throw error;
+            if (!(error instanceof HttpError) || !isTransientStatus(error.status)) throw error;
+            if (attempt === 3) {
+                throw new HttpError(
+                    error.status,
+                    "The file reached Cloud Storage. Agoge could not confirm publication. Retry verification to continue.",
+                    "lab_file_verify_retry",
+                );
             }
+            onProgress?.({
+                phase: "verifying", loaded: size, total: size,
+                message: `Publication has not been confirmed. Retrying verification (${attempt + 1} of 3).`,
+            });
             await retryDelay(attempt, signal);
         }
     }
@@ -83,34 +106,50 @@ async function uploadVersion(id: string, file: File, changeNote: string, options
     const path = `${filePath(id)}uploads/`;
     let pending = pendingUploads.get(file);
     if (!pending || pending.fileId !== id || pending.changeNote !== changeNote) {
-        const crc32c = await checksumLabFile(file, options);
+        let crc32c = preparedChecksums.get(file);
+        if (crc32c === undefined) {
+            crc32c = await checksumLabFile(file, options);
+            preparedChecksums.set(file, crc32c);
+        }
         signal?.throwIfAborted();
-        const session = await apiService.post<LabFileUploadSession>(path, {
+        onProgress?.({phase: "starting", loaded: 0, total: file.size});
+        const session = await postUpload<LabFileUploadSession>(path, {
             filename: file.name,
             size: file.size,
             crc32c,
             change_note: changeNote,
-        });
+        }, signal);
         if (!session.upload_id || !session.upload_url) {
             throw new Error("Cloud Storage returned an invalid upload session.");
         }
-        pending = {fileId: id, changeNote, uploadId: session.upload_id, uploadUrl: session.upload_url, started: false};
+        pending = {
+            fileId: id, changeNote, uploadId: session.upload_id, uploadUrl: session.upload_url,
+            started: false, lastConfirmed: 0,
+        };
         pendingUploads.set(file, pending);
     }
     try {
         if (pending.uploadUrl) {
+            const activeUpload = pending;
             const resume = pending.started;
             pending.started = true;
-            await sendLabFile(file, pending.uploadUrl, options, resume);
+            await sendLabFile(file, pending.uploadUrl, {
+                signal,
+                onProgress: progress => {
+                    activeUpload.lastConfirmed = progress.loaded;
+                    onProgress?.(progress);
+                },
+            }, resume, pending.lastConfirmed);
             pending.uploadUrl = undefined;
         }
         signal?.throwIfAborted();
         onProgress?.({phase: "verifying", loaded: file.size, total: file.size});
-        const item = await completeUpload(`${path}${encodeURIComponent(pending.uploadId)}/complete/`, signal);
+        const item = await completeUpload(`${path}${encodeURIComponent(pending.uploadId)}/complete/`, file.size, options);
         pendingUploads.delete(file);
         return item;
     } catch (error) {
-        if (error instanceof LabFileUploadExpired || (error instanceof HttpError && !isTransient(error))) {
+        if ((error instanceof LabFileUploadError && (error.code === "expired" || error.code === "session"))
+            || (error instanceof HttpError && !isTransientStatus(error.status))) {
             pendingUploads.delete(file);
         }
         throw error;
