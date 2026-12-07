@@ -243,6 +243,12 @@ Instructors at connected sites can download published files. The site that uploa
 
 If you uploaded files during the per-site bucket preview, download the published versions you want to bring forward from `SITE_PROJECT-lab-files` and upload them through **Lab files** after connecting the site. Each upload starts a new shared version history. The setup operation preserves earlier preview objects and records in their original project.
 
+### Troubleshoot stalled browser uploads
+
+Select **Check connection** under **Admins → Project Settings → Shared Lab files** and review **Browser upload origin**. This checks the configured site origin against the bucket's upload policy. The browser sends the file directly to Cloud Storage over the uploader's network, so check that connection separately. If the origin check fails, run **Configure Lab Files Bucket** for the affected site.
+
+For a repeated stall, use the browser's Network panel to check the Cloud Storage `OPTIONS` and `PUT` requests. An HTTP `308` indicates that the upload is incomplete. When Cloud Storage has saved bytes, its `Range` response header identifies the confirmed offset. A browser unable to read that header cannot determine where to resume. Share only the request method, status, whether the browser could read `Range`, and the error shown in Agoge. Keep the session URL private because it authorizes uploads. [Cloud Storage resumable uploads](https://cloud.google.com/storage/docs/performing-resumable-uploads)
+
 ### Optional administrator-published files
 
 A shared-project administrator can also publish files by placing a `catalog.json` manifest in the shared bucket. Instructors at connected sites can download or copy these entries. Agoge reads this manifest automatically when available.

@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import {cleanup, fireEvent, render, screen, waitFor, within} from '@testing-library/react';
+import {act, cleanup, fireEvent, render, screen, waitFor, within} from '@testing-library/react';
 import {MemoryRouter} from 'react-router-dom';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import HttpError from '../../../Common/Errors/HttpError';
 import {labFilesService, type LabFile} from '../../../../services/LabFiles/lab-files.service';
+import {LabFileUploadExpired} from '../../../../services/LabFiles/lab-files-upload';
 import LabFiles from './LabFiles';
 
 vi.mock('../../../../services/LabFiles/lab-files.service', () => ({
@@ -92,6 +94,82 @@ describe('Lab files', () => {
         });
         expect(labFilesService.uploadVersion).toHaveBeenCalledTimes(2);
         expect(labFilesService.uploadVersion).toHaveBeenLastCalledWith(newFile.id, file, '', expect.any(Object));
+    });
+
+    it('distinguishes sent and confirmed bytes and keeps recovery progress when paused', async () => {
+        vi.mocked(labFilesService.list).mockResolvedValue([{...piImage, checkout}]);
+        const file = new File([new Uint8Array(2048)], version.filename);
+        vi.mocked(labFilesService.uploadVersion).mockImplementationOnce((_id, _file, _note, options) => {
+            options?.onProgress?.({phase: 'preparing', loaded: 256, total: file.size});
+            return new Promise((_, reject) => {
+                options?.signal?.addEventListener('abort', () => reject(options.signal?.reason), {once: true});
+            });
+        }).mockResolvedValueOnce(piImage);
+        render(<LabFiles active userId="instructor" />);
+
+        fireEvent.click(await screen.findByRole('button', {name: 'Check in Flight controller'}));
+        const dialog = within(screen.getByRole('dialog'));
+        fireEvent.change(dialog.getByLabelText(/^File\s*\*?$/), {target: {files: [file]}});
+        fireEvent.change(dialog.getByRole('textbox', {name: /Change note/}), {target: {value: 'New version'}});
+        fireEvent.submit(dialog.getByRole('button', {name: 'Check in'}).closest('form')!);
+        expect(await dialog.findByText('256 B of 2 KiB checked · 12.5%')).toBeInTheDocument();
+
+        const progress = vi.mocked(labFilesService.uploadVersion).mock.calls[0][3]?.onProgress;
+        act(() => progress?.({phase: 'uploading', loaded: 512, total: file.size, sent: 768, bytesPerSecond: 1024}));
+        expect(dialog.getByText('512 B of 2 KiB confirmed by Cloud Storage · 25%')).toBeInTheDocument();
+        expect(dialog.getByText('768 B sent · 1 KiB/s')).toBeInTheDocument();
+        expect(dialog.getByRole('progressbar', {name: 'Cloud Storage confirmed progress'}))
+            .toHaveAttribute('aria-valuenow', '25');
+        act(() => progress?.({phase: 'offline', loaded: 512, total: file.size}));
+        expect(dialog.getByRole('status')).toHaveTextContent('Waiting for a connection');
+        act(() => progress?.({phase: 'retrying', loaded: 512, total: file.size, retryAt: Date.now() + 30_000,
+            message: 'Cloud Storage is busy.'}));
+        expect(dialog.getByText(/Next attempt in \d+ s/)).toBeInTheDocument();
+        expect(dialog.getByText('Cloud Storage is busy.')).toBeInTheDocument();
+
+        fireEvent.click(dialog.getByRole('button', {name: 'Pause upload'}));
+        expect(await dialog.findByRole('alert')).toHaveTextContent('Upload paused.');
+        expect(dialog.getByText('512 B of 2 KiB confirmed by Cloud Storage · 25%')).toBeInTheDocument();
+        expect(dialog.queryByText(/Next attempt in/)).not.toBeInTheDocument();
+        expect(dialog.getByLabelText(/^File\s*\*?$/)).toBeDisabled();
+        fireEvent.click(dialog.getByRole('button', {name: 'Resume upload'}));
+
+        expect(await screen.findByText('Flight controller was published for all connected sites.')).toBeInTheDocument();
+        expect(labFilesService.uploadVersion).toHaveBeenLastCalledWith(piImage.id, file, 'New version', expect.any(Object));
+    });
+
+    it('offers a new upload when the Cloud Storage session expires', async () => {
+        vi.mocked(labFilesService.list).mockResolvedValue([{...piImage, checkout}]);
+        vi.mocked(labFilesService.uploadVersion).mockRejectedValueOnce(new LabFileUploadExpired());
+        render(<LabFiles active userId="instructor" />);
+
+        fireEvent.click(await screen.findByRole('button', {name: 'Check in Flight controller'}));
+        const dialog = within(screen.getByRole('dialog'));
+        fireEvent.change(dialog.getByLabelText(/^File\s*\*?$/), {target: {files: [new File(['image'], version.filename)]}});
+        fireEvent.change(dialog.getByRole('textbox', {name: /Change note/}), {target: {value: 'New version'}});
+        fireEvent.submit(dialog.getByRole('button', {name: 'Check in'}).closest('form')!);
+
+        expect(await dialog.findByRole('alert')).toHaveTextContent(/upload session expired/i);
+        expect(dialog.getByRole('button', {name: 'Start new upload'})).toBeEnabled();
+    });
+
+    it('offers to retry verification after Cloud Storage confirms the complete file', async () => {
+        vi.mocked(labFilesService.list).mockResolvedValue([{...piImage, checkout}]);
+        vi.mocked(labFilesService.uploadVersion).mockImplementationOnce(async (_id, file, _note, options) => {
+            options?.onProgress?.({phase: 'verifying', loaded: file.size, total: file.size});
+            throw new HttpError(503, 'Agoge could not confirm publication.', 'lab_file_verify_retry');
+        });
+        render(<LabFiles active userId="instructor" />);
+
+        fireEvent.click(await screen.findByRole('button', {name: 'Check in Flight controller'}));
+        const dialog = within(screen.getByRole('dialog'));
+        fireEvent.change(dialog.getByLabelText(/^File\s*\*?$/), {target: {files: [new File(['image'], version.filename)]}});
+        fireEvent.change(dialog.getByRole('textbox', {name: /Change note/}), {target: {value: 'New version'}});
+        fireEvent.submit(dialog.getByRole('button', {name: 'Check in'}).closest('form')!);
+
+        expect(await dialog.findByRole('alert')).toHaveTextContent('Agoge could not confirm publication.');
+        expect(dialog.getByText('5 B of 5 B confirmed by Cloud Storage · 100%')).toBeInTheDocument();
+        expect(dialog.getByRole('button', {name: 'Retry verification'})).toBeEnabled();
     });
 
     it.each(['site', 'shared'] as const)('uses one copy request after an interrupted response for the %s source', async source => {
