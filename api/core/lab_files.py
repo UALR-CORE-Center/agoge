@@ -158,7 +158,7 @@ class LabFiles:
         can_edit = source == 'site' and owner_project == self.project
         checkout = _active_checkout(file, now) if can_edit else None
         version = file.get('current_version')
-        return {
+        item = {
             'id': file['id'],
             **{field: file[field] for field in FILE_FIELDS},
             'source': source,
@@ -171,6 +171,10 @@ class LabFiles:
             } if checkout else None,
             'current_version': _version_view(version) if version else None,
         }
+        pending = file.get('pending_upload')
+        if checkout and checkout['owner_uid'] == user.uid and pending and pending['checkout_id'] == checkout['id']:
+            item['pending_upload'] = {'id': pending['id'], 'filename': pending['filename']}
+        return item
 
     def _visible(self, file: dict, user: AgogeUser) -> bool:
         return bool(file.get('current_version') or (

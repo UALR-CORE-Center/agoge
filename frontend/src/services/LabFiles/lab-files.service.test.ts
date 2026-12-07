@@ -31,15 +31,17 @@ describe("lab file publishing", () => {
         delay.mockResolvedValue(undefined);
     });
 
-    it("retries a lost publish response for the same upload without uploading again", async () => {
-        const error = new HttpError(503, "Temporarily unavailable");
+    it.each([
+        new HttpError(503, "Temporarily unavailable"),
+        new HttpError(409, "Upload incomplete", "lab_file_upload_incomplete"),
+    ])("retries verification after HTTP $status for the same upload without uploading again", async error => {
         post.mockResolvedValueOnce(session).mockRejectedValueOnce(error)
             .mockRejectedValueOnce(error).mockRejectedValueOnce(error).mockResolvedValueOnce(item);
         const file = new File(["123456789"], "sample.img");
         const onProgress = vi.fn();
 
         await expect(labFilesService.uploadVersion(item.id, file, "", {onProgress}))
-            .rejects.toMatchObject({code: "lab_file_verify_retry", status: 503});
+            .rejects.toMatchObject({code: "lab_file_verify_retry", status: error.status});
         await expect(labFilesService.uploadVersion(item.id, file, "")).resolves.toEqual(item);
 
         expect(transfer).toHaveBeenCalledTimes(1);
@@ -71,6 +73,38 @@ describe("lab file publishing", () => {
         expect(transfer.mock.calls.map(([, uploadUrl, , resume, confirmed]) => [uploadUrl, resume, confirmed]))
             .toEqual([[session.upload_url, false, 0], [session.upload_url, true, 2]]);
         expect(post.mock.calls.map(([endpoint]) => endpoint)).toEqual([path, completePath]);
+    });
+
+    it("uses the same upload ID to publish a final write with a lost acknowledgment", async () => {
+        transfer.mockImplementationOnce(async (_file, _url, options) =>
+            options?.finishIfStored?.(new LabFileUploadError("network", "Response lost")));
+        post.mockResolvedValueOnce(session).mockResolvedValueOnce(item);
+        await expect(labFilesService.uploadVersion(item.id, new File(["data"], "sample.img"), ""))
+            .resolves.toEqual(item);
+        expect(post.mock.calls.map(([endpoint]) => endpoint)).toEqual([path, completePath]);
+    });
+
+    it("preserves the reservation when both the session and the server-side check are unavailable", async () => {
+        transfer.mockImplementation(async (_file, _url, options) => options?.finishIfStored?.(new LabFileUploadExpired(410)));
+        post.mockResolvedValueOnce(session).mockRejectedValueOnce(new HttpError(503, "Unavailable")).mockResolvedValueOnce(item);
+        const file = new File(["data"], "sample.img");
+        await expect(labFilesService.uploadVersion(item.id, file, "")).rejects.toMatchObject({status: 503});
+        await expect(labFilesService.uploadVersion(item.id, file, "")).resolves.toEqual(item);
+        expect(post.mock.calls.map(([endpoint]) => endpoint)).toEqual([path, completePath, completePath]);
+    });
+
+    it("continues the transfer only after a recoverable verification error", async () => {
+        transfer.mockImplementationOnce(async (_file, _url, options) => {
+            const lost = new LabFileUploadError("network", "Response lost");
+            expect(await options?.finishIfStored?.(lost)).toBeUndefined();
+            return options?.finishIfStored?.(lost);
+        });
+        const mismatch = new HttpError(400, "The checksum differs.");
+        post.mockResolvedValueOnce(session)
+            .mockRejectedValueOnce(new HttpError(409, "Upload incomplete", "lab_file_upload_incomplete"))
+            .mockRejectedValueOnce(mismatch);
+        await expect(labFilesService.uploadVersion(item.id, new File(["data"], "sample.img"), "")).rejects.toBe(mismatch);
+        expect(post.mock.calls.map(([endpoint]) => endpoint)).toEqual([path, completePath, completePath]);
     });
 
     it("surfaces a checkout conflict immediately without retrying publication", async () => {

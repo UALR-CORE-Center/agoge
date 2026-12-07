@@ -4,7 +4,7 @@ import type {AgogeImage, ImageOperation} from '../../../services/Server/image.mo
 import {ImageStates, ServerStates} from '../../../types/AgogeStates';
 import {isNestedBuildActive, nestedPhaseLabel} from './Forms/NestedImage/nestedImageStatus';
 
-export type ImageWorkflowAction = 'checkOut' | 'checkIn' | 'start' | 'stop' | 'cancel' | 'delete';
+export type ImageWorkflowAction = 'checkOut' | 'checkIn' | 'recheck' | 'start' | 'stop' | 'cancel' | 'delete';
 
 interface WorkflowStatus {
     label: string;
@@ -17,6 +17,7 @@ interface WorkflowStatus {
 const queuedLabels: Record<ImageWorkflowAction, string> = {
     checkOut: 'Checkout requested',
     checkIn: 'Check-in requested',
+    recheck: 'Rechecking the image in Google Cloud',
     start: 'Start requested',
     stop: 'Stop requested',
     cancel: 'Discard requested',
@@ -29,6 +30,7 @@ const phaseLabels: Record<Exclude<ImageOperation['phase'], 'failed'>, string> = 
     snapshotting: 'Taking a disk snapshot',
     replacing_image: 'Removing the previous image',
     imaging: 'Creating the reusable image',
+    waiting_for_image: 'Waiting for Google Cloud to finish the image',
     verifying: 'Verifying the new image',
     cleaning_up: 'Removing the working server',
     deleting: 'Deleting the server image',
@@ -57,6 +59,13 @@ const checkoutPulse = {
     '@media (prefers-reduced-motion: reduce)': {animation: 'none'},
 };
 
+export function canRestartCheckIn(image: AgogeImage): boolean {
+    const operation = image.image_operation;
+    return image.status === ImageStates.CHECKED_OUT && operation?.action === 'check_in'
+        && ['stopping', 'snapshotting', 'replacing_image'].includes(operation.phase)
+        && Date.now() - Date.parse(operation.updated_at) >= LONG_STAGE_MS;
+}
+
 export function canRetryImageCleanup(image: AgogeImage): boolean {
     const operation = image.image_operation;
     if (image.status !== ImageStates.CHECKED_IN || !operation) return false;
@@ -71,6 +80,7 @@ function inProgress(label: string, detail?: string): WorkflowStatus {
 
 export function describeImageWorkflow(image: AgogeImage, pendingAction?: ImageWorkflowAction): WorkflowStatus {
     const operation = image.image_operation;
+    if (pendingAction === 'recheck') return inProgress(queuedLabels.recheck);
     if (operation && canRetryImageCleanup(image)) {
         if (pendingAction === 'cancel') return inProgress('Cleanup requested');
         return {
@@ -83,7 +93,8 @@ export function describeImageWorkflow(image: AgogeImage, pendingAction?: ImageWo
         return {label: failureLabels[operation.action], detail: operation.message ?? undefined, busy: false, tone: 'error'};
     }
     if (operation && operation.phase !== 'failed') {
-        const step = operation.action === 'check_in' ? checkInPhases.indexOf(operation.phase) + 1 : 0;
+        const phase = operation.phase === 'waiting_for_image' ? 'imaging' : operation.phase;
+        const step = operation.action === 'check_in' ? checkInPhases.indexOf(phase) + 1 : 0;
         const stageHasNotUpdated = Date.now() - Date.parse(operation.updated_at) > LONG_STAGE_MS;
         const detail = operation.message || (stageHasNotUpdated ? 'This stage is taking longer than expected.' : undefined);
         const label = operation.action === 'check_out' && image.state === ServerStates.STARTING

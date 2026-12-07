@@ -15,6 +15,7 @@ export const transformToAgogeImage = (data: any): AgogeImage => {
         base_family: data.base_family,
         is_shared: data.is_shared === true,
         can_edit_shared: data.can_edit_shared === true,
+        can_recheck_image: data.can_recheck_image === true,
         source_project: data.source_project ?? null,
         image_operation: data.image_operation ?? null,
         in_use_by: data.in_use_by,

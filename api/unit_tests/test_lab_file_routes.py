@@ -5,7 +5,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from google.api_core.exceptions import PermissionDenied
 
-from common.exceptions.agoge import Conflict
+from common.exceptions.agoge import Conflict, NotReady
 from common.models.users import AgogeUser
 from dependencies import get_current_user
 from routers.lab_files import get_lab_files, lab_files_router
@@ -72,6 +72,21 @@ def test_invalid_upload_parameters_never_begin_cloud_upload(lab_files_api, chang
 
     assert response.status_code == 422
     service.begin_upload.assert_not_called()
+
+
+def test_upload_reconciliation_distinguishes_incomplete_from_superseded(lab_files_api):
+    client, _, service, _ = lab_files_api
+    path = f'/lab-files/{FILE_ID}/uploads/{VERSION_ID}/complete/'
+    service.finish_upload.side_effect = [NotReady('Still uploading.'), Conflict('Checkout replaced.')]
+
+    incomplete = client.post(path)
+    assert incomplete.status_code == 409
+    assert incomplete.headers['Cache-Control'] == 'no-store'
+    assert incomplete.json()['detail'] == {'code': 'lab_file_upload_incomplete', 'message': 'Still uploading.'}
+
+    replaced = client.post(path)
+    assert replaced.status_code == 409
+    assert replaced.json()['detail'] == 'Checkout replaced.'
 
 
 def test_shared_download_scope_does_not_accept_project_names(lab_files_api):

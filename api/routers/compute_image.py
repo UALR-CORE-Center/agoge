@@ -443,6 +443,8 @@ async def delete_image(
         logger.info(f'DELETE request for image {image_name} from user {current_user.uid}', **log_args)
         ComputeImage(env_dict).delete(image_name)
         return Response(status_code=200)
+    except Conflict as e:
+        raise HTTPException(status_code=409, detail=e.message)
     except BadRequest as e:
         raise HTTPException(status_code=400, detail=e.message)
     except NotFound as e:

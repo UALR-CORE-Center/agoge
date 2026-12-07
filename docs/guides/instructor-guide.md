@@ -389,6 +389,8 @@ To change only the description, machine type, or connection settings, open **Mor
 
 If Agoge times out waiting for the disk snapshot, the working server stays checked out and the previous image remains available for labs. The status text identifies the stage that failed.
 
+If the replacement image takes longer to create, choose **Recheck check-in** when it appears on the server row. Agoge checks the image in Compute Engine against the snapshot from that check-in. Once the image is ready and verified, Agoge finishes check-in and cleans up the working server. You can use the same action for an earlier image-creation failure.
+
 The **More** menu includes **Edit settings**, **Manage snapshots**, and **Stop server** where available. Choose **Discard changes** to delete the working server and keep the previous saved image, if one exists.
 
 ### Create a new image
@@ -472,7 +474,9 @@ Open **Teachers → Manage Servers → Lab files** for Raspberry Pi disk images,
 3. Choose **Check in**, select your updated file, and add a change note. Agoge verifies the file size and checksum before publishing the version to all connected sites. Choose **Cancel checkout** to release the checkout and keep the current version.
 4. Open **Version history** to download a previous version. Instructors at the managing site can also make a previous version current. You can copy a file managed elsewhere into a separate catalog entry that your site manages. Both the original and the published copy are available across connected sites.
 
-The upload dialog shows checksum preparation, bytes sent by the browser, bytes confirmed by Cloud Storage, and final verification. If the connection stalls, the dialog shows when Agoge will check where to resume. To stop temporarily, choose **Pause upload**. Keep the dialog open with the same file and change note, then choose **Resume upload**. Agoge checks how much Cloud Storage saved before sending more data. If you refresh the page or close the dialog, the next attempt starts a new upload.
+The upload dialog shows checksum preparation, bytes sent by the browser, bytes confirmed by Cloud Storage, and final verification. If the connection stalls, the dialog shows when Agoge will check where to resume. To stop temporarily, choose **Pause upload**. Keep the dialog open with the same file and change note, then choose **Resume upload**. Agoge checks how much Cloud Storage saved before sending more data.
+
+If the browser misses the response to the final chunk, Agoge checks the stored file's size and checksum and publishes it when both match. If you already closed the dialog, open **Lab files** while your checkout is active and choose **Verify and publish** beside the pending filename. This also works for a completed upload from before the update. If Cloud Storage still has only a partial file and the original dialog is closed, use **Check in** to select and send the file again.
 
 If the problem repeats, send your administrator the file size, the last confirmed amount, and the error shown in the dialog. For a storage setup message, ask them to open **Admins → Project Settings → Shared Lab files** and select **Check connection**. [Lab files setup](../operations/shared-project-setup.md#lab-files-storage)
 

@@ -11,7 +11,7 @@ import LabFiles from './LabFiles';
 vi.mock('../../../../services/LabFiles/lab-files.service', () => ({
     labFilesService: {
         list: vi.fn(), create: vi.fn(), checkout: vi.fn(), cancelCheckout: vi.fn(),
-        versions: vi.fn(), download: vi.fn(), restore: vi.fn(), copy: vi.fn(), uploadVersion: vi.fn(),
+        versions: vi.fn(), download: vi.fn(), restore: vi.fn(), copy: vi.fn(), uploadVersion: vi.fn(), verifyPendingUpload: vi.fn(),
     },
 }));
 
@@ -61,6 +61,27 @@ describe('Lab files', () => {
         fireEvent.click(screen.getByRole('button', {name: 'Download Flight controller'}));
 
         await waitFor(() => expect(labFilesService.download).toHaveBeenCalledWith(piImage.id, version.id, 'site'));
+    });
+
+    it('verifies a pending upload after reopening the page without selecting or transferring the file', async () => {
+        const pending = {id: 'upload-1', filename: 'updated.img'};
+        vi.mocked(labFilesService.list).mockResolvedValue([{...piImage, checkout, pending_upload: pending}]);
+        vi.mocked(labFilesService.verifyPendingUpload)
+            .mockRejectedValueOnce(new HttpError(409, 'Incomplete', 'lab_file_upload_incomplete'))
+            .mockResolvedValueOnce({...piImage, current_version: {...version, number: 2, filename: pending.filename}});
+        render(<LabFiles active userId="instructor" />);
+
+        const verify = await screen.findByRole('button', {name: 'Verify and publish updated.img'});
+        fireEvent.click(verify);
+        expect(await screen.findByRole('alert')).toHaveTextContent('no completed file');
+        expect(screen.getByText('Version 1')).toBeInTheDocument();
+        fireEvent.click(verify);
+
+        expect(await screen.findByText('updated.img was verified and published.')).toBeInTheDocument();
+        expect(screen.getByText('Version 2')).toBeInTheDocument();
+        expect(screen.queryByRole('button', {name: 'Verify and publish updated.img'})).not.toBeInTheDocument();
+        expect(labFilesService.verifyPendingUpload).toHaveBeenCalledWith(piImage.id, pending.id);
+        expect(labFilesService.uploadVersion).not.toHaveBeenCalled();
     });
 
     it('retains the initial checkout when a Raspberry Pi upload needs a retry', async () => {
@@ -120,6 +141,10 @@ describe('Lab files', () => {
         expect(dialog.getByText('768 B sent · 1 KiB/s')).toBeInTheDocument();
         expect(dialog.getByRole('progressbar', {name: 'Cloud Storage confirmed progress'}))
             .toHaveAttribute('aria-valuenow', '25');
+        const largeFileSize = 2868 * 1024 * 1024;
+        act(() => progress?.({phase: 'checking', loaded: largeFileSize - 5 * 1024 * 1024, total: largeFileSize}));
+        expect(dialog.getByText('2.8 GiB of 2.8 GiB confirmed by Cloud Storage · 99.8% · 5 MiB awaiting confirmation'))
+            .toBeInTheDocument();
         act(() => progress?.({phase: 'offline', loaded: 512, total: file.size}));
         expect(dialog.getByRole('status')).toHaveTextContent('Waiting for a connection');
         act(() => progress?.({phase: 'retrying', loaded: 512, total: file.size, retryAt: Date.now() + 30_000,

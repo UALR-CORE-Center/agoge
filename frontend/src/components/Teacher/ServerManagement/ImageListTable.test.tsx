@@ -41,7 +41,6 @@ vi.mock('../../Common/DataGrid/StyledDataGrid', () => ({
 vi.mock('../../Buttons/ConnectButton/ServerConnectButton', () => ({ServerConnectButton: () => <button>Connect</button>}));
 vi.mock('../../Common/Dialogs/SnapshotDialog/SnapshotDialog', () => ({default: () => null}));
 vi.mock('./ImageDetailsDialog/ImageDetailsDialog', () => ({ImageDetailsDialog: () => null}));
-vi.mock('./SharedImageWarningDialog', () => ({SharedImageWarningDialog: () => null}));
 
 const image = (patch: object = {}) => ({
     name: 'kali-template',
@@ -91,15 +90,78 @@ describe('Server image workflow', () => {
         vi.mocked(imageService.list).mockResolvedValueOnce([runningImage] as never).mockResolvedValue([image({
             status: ImageStates.CHECKED_OUT,
             state: ServerStates.STOPPED,
-            image_operation: {action: 'check_in', phase: 'snapshotting', updated_at: '2026-12-02T15:00:00Z'},
+            image_operation: {action: 'check_in', phase: 'snapshotting', updated_at: new Date().toISOString()},
         })] as never);
         render(<ImageListTable />);
         fireEvent.click(await screen.findByRole('button', {name: 'Check in'}));
         fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', {name: 'Check in'}));
 
         expect(await screen.findByRole('progressbar', {name: 'Taking a disk snapshot for kali-template'})).toBeInTheDocument();
+        expect(screen.queryByRole('button', {name: 'Check in'})).not.toBeInTheDocument();
         expect(screen.queryByRole('button', {name: 'Connect'})).not.toBeInTheDocument();
         expect(screen.queryByRole('button', {name: 'Start server'})).not.toBeInTheDocument();
+    });
+
+    it.each(['stopping', 'snapshotting', 'replacing_image'])('offers Check in after %s stalls', async phase => {
+        const updatedAt = new Date(Date.now() - 10 * 60_000).toISOString();
+        vi.mocked(imageService.list).mockResolvedValue([image({
+            state: ServerStates.STOPPING, status: ImageStates.CHECKED_OUT,
+            image_operation: {action: 'check_in', phase, updated_at: updatedAt},
+        })] as never);
+        render(<ImageListTable />);
+
+        const checkIn = await screen.findByRole('button', {name: 'Check in'});
+        expect(screen.queryByRole('button', {name: 'Recheck check-in'})).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', {name: /More actions/})).not.toBeInTheDocument();
+        fireEvent.click(checkIn);
+        expect(imageService.post_action).not.toHaveBeenCalled();
+        fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', {name: 'Check in'}));
+        expect(imageService.post_action).toHaveBeenCalledWith(
+            [expect.objectContaining({name: 'kali-template'})], String(PubSub.Actions.CHECK_IN), false,
+        );
+    });
+
+    it.each([
+        ['waiting_for_image', 0],
+        ['imaging', 11],
+        ['verifying', 11],
+        ['failed', 0],
+    ] as const)('rechecks a %s check-in and follows it through completion', async (phase, ageMinutes) => {
+        const operation = {action: 'check_in', phase, updated_at: new Date(Date.now() - ageMinutes * 60_000).toISOString()};
+        vi.mocked(imageService.list).mockResolvedValueOnce([image({
+            state: ServerStates.STOPPED, status: ImageStates.CHECKED_OUT, image_operation: operation, can_recheck_image: true,
+        })] as never).mockResolvedValue([image()] as never);
+        render(<ImageListTable />);
+
+        const recheck = await screen.findByRole('button', {name: 'Recheck check-in'});
+        if (phase !== 'failed') {
+            expect(screen.queryByRole('button', {name: 'Start server'})).not.toBeInTheDocument();
+            expect(screen.queryByRole('button', {name: 'Check in'})).not.toBeInTheDocument();
+            expect(screen.queryByRole('button', {name: /More actions/})).not.toBeInTheDocument();
+        }
+        fireEvent.click(recheck);
+        expect(imageService.post_action).toHaveBeenCalledWith(
+            [expect.objectContaining({name: 'kali-template'})], String(PubSub.Actions.RECHECK_CHECK_IN), false,
+        );
+        expect(await screen.findByText('Checked in')).toBeInTheDocument();
+    });
+
+    it('requires confirmation before an administrator rechecks a shared image', async () => {
+        vi.mocked(imageService.list).mockResolvedValue([image({
+            state: ServerStates.STOPPED, status: ImageStates.CHECKED_OUT, is_shared: true, can_edit_shared: true,
+            can_recheck_image: true, image_operation: {action: 'check_in', phase: 'waiting_for_image', updated_at: new Date().toISOString()},
+        })] as never);
+        render(<ImageListTable />);
+        fireEvent.click(await screen.findByRole('button', {name: 'Recheck check-in'}));
+        const dialog = await screen.findByRole('dialog', {name: 'Recheck shared image?'});
+        const confirm = within(dialog).getByRole('button', {name: 'Recheck shared image'});
+        expect(confirm).toBeDisabled();
+        expect(imageService.post_action).not.toHaveBeenCalled();
+        fireEvent.click(within(dialog).getByRole('checkbox'));
+        fireEvent.click(confirm);
+        expect(imageService.post_action).toHaveBeenCalledWith(
+            [expect.objectContaining({name: 'kali-template'})], String(PubSub.Actions.RECHECK_CHECK_IN), true,
+        );
     });
 
     it('copies a shared image and checks out only the local copy', async () => {

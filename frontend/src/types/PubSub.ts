@@ -15,6 +15,7 @@ export class PubSub {
         EXTEND_RUNTIME: 13,
         CHECK_IN: 16,
         CHECK_OUT: 17,
+        RECHECK_CHECK_IN: 22,
     };
 
     static CourseObjects = {

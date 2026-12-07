@@ -27,6 +27,7 @@ PUBLIC_SOURCE = (
 )
 CUSTOM_SOURCE = ComputeImageAPI.self_link('image-wireguard-server', 'test-dev-787001')
 SHARED_SOURCE = ComputeImageAPI.self_link('image-wireguard-server', 'agoge-shared-resources')
+SNAPSHOT = 'projects/test-dev-787001/global/snapshots/wireguard-server-auto-0'
 
 
 def test_template_retry_accepts_default_subnet_selected_by_compute_engine():
@@ -71,7 +72,7 @@ def template():
     manager.snapshot_manager = Mock()
     manager.snapshot_manager.create_snapshot.return_value = 'wireguard-server-auto-0'
     manager.compute_snapshot = Mock()
-    manager.compute_snapshot.get.return_value = SimpleNamespace(self_link='projects/test-dev-787001/global/snapshots/wireguard-server-auto-0', status='READY')
+    manager.compute_snapshot.get.return_value = SimpleNamespace(self_link=SNAPSHOT, id=123, status='READY')
     manager.server_spec = SimpleNamespace(description='WireGuard template server')
     manager._build_server = Mock()
     manager._start_server = Mock()
@@ -82,7 +83,7 @@ def template():
     manager.compute_image.self_link.side_effect = ComputeImageAPI.self_link
     manager.compute_image.create.return_value = True
     manager.compute_image.delete.return_value = True
-    manager.compute_image.get.return_value = Image(name=manager.image_name, self_link=CUSTOM_SOURCE, status='READY')
+    manager.compute_image.get.return_value = Image(name=manager.image_name, self_link=CUSTOM_SOURCE, status='READY', source_snapshot=SNAPSHOT, source_snapshot_id='123')
     manager._dns_record = Mock(return_value='wireguard-server.agoge-labs.com.')
     record = {
         'name': manager.server_name,
@@ -108,6 +109,11 @@ def template():
         record.update(deepcopy(data))
 
     manager.db.update.side_effect = update
+    reference = manager.db.db.collection.return_value.document.return_value
+    reference.get.return_value.to_dict.side_effect = lambda: deepcopy(record)
+    transaction = manager.db.db.transaction.return_value
+    transaction.update.side_effect = lambda _ref, fields: update(manager.collection, manager.server_name, fields)
+    manager.db.transaction.side_effect = lambda callback: callback(transaction)
     return manager, record
 
 
@@ -160,8 +166,8 @@ def test_check_in_switches_to_the_created_custom_image(template):
     assert record['image_operation'] is None
     assert [
         patch['image_operation']['phase']
-        for call in manager.db.update.call_args_list
-        if (patch := call.kwargs['data']).get('image_operation')
+        for call in manager.db.db.transaction.return_value.update.call_args_list
+        if (patch := call.args[1]).get('image_operation') and not patch['image_operation'].get('claimed')
     ] == ['stopping', 'snapshotting', 'replacing_image', 'imaging', 'verifying', 'cleaning_up']
 
     manager.compute_image.get.assert_called_once_with(
@@ -263,7 +269,7 @@ def test_shared_project_can_manage_its_own_image(template):
     assert record['self_link'] == SHARED_SOURCE
 
 
-@pytest.mark.parametrize('failure', ['delete', 'create', 'lookup', 'not-ready', 'wrong-project'])
+@pytest.mark.parametrize('failure', ['delete', 'create', 'lookup', 'failed-image', 'wrong-project', 'wrong-snapshot-id', 'wrong-snapshot-path'])
 def test_failed_check_in_keeps_server_reserved_and_source_unchanged(template, failure):
     manager, record = template
     manager._update_record_status(ImageStatus.CHECKED_OUT)
@@ -271,11 +277,15 @@ def test_failed_check_in_keeps_server_reserved_and_source_unchanged(template, fa
     if failure == 'delete':
         manager.compute_image.delete.return_value = False
     elif failure == 'create':
-        manager.compute_image.create.return_value = False
+        manager.compute_image.create.side_effect = OperationTimeout('Image insert failed')
     elif failure == 'lookup':
         manager.compute_image.get.side_effect = NotFound('No local image')
-    elif failure == 'not-ready':
-        manager.compute_image.get.return_value.status = 'PENDING'
+    elif failure == 'failed-image':
+        manager.compute_image.get.return_value.status = 'FAILED'
+    elif failure == 'wrong-snapshot-id':
+        manager.compute_image.get.return_value.source_snapshot_id = '321'
+    elif failure == 'wrong-snapshot-path':
+        manager.compute_image.get.return_value.source_snapshot = SNAPSHOT + '-other'
     else:
         manager.compute_image.get.return_value.self_link = SHARED_SOURCE
 
@@ -287,6 +297,141 @@ def test_failed_check_in_keeps_server_reserved_and_source_unchanged(template, fa
     manager.pubsub_manager.msg.assert_not_called()
     if failure == 'delete':
         manager.compute_image.create.assert_not_called()
+
+
+def test_insert_wait_expires_after_correct_image_is_already_ready(template):
+    manager, record = template
+    manager.compute_image.create.return_value = False
+    manager.check_in()
+    assert record['status'] == ImageStatus.CHECKED_IN.value
+    manager.compute_image.create.assert_called_once()
+
+
+def _stopped_edit_server(manager, record):
+    now = datetime.now(timezone.utc)
+    snapshot_at = now - timedelta(minutes=15)
+    stopped_at = (snapshot_at - timedelta(minutes=1)).isoformat()
+    disk_path = f'projects/{manager.env.project}/zones/{manager.env.zone}/disks/{manager.server_name}-disk'
+    record.update(state=ServerStates.STOPPED.value, state_timestamp=stopped_at)
+    manager.compute_snapshot.get.return_value = Snapshot(
+        status='READY', id=123, self_link=SNAPSHOT, creation_timestamp=snapshot_at.isoformat(),
+        source_disk=disk_path, source_disk_id='657',
+    )
+    manager.compute_instance.get.return_value = Instance(
+        status='TERMINATED', last_start_timestamp=stopped_at, disks=[{'source': disk_path, 'boot': True}])
+    manager.compute_disk = Mock()
+    manager.compute_disk.get.return_value = Disk(id=657)
+    return int(snapshot_at.timestamp())
+
+
+def test_recheck_pending_image_finishes_same_check_in_once(template):
+    manager, record = template
+    _stopped_edit_server(manager, record)
+    manager.compute_image.get.return_value.status = 'PENDING'
+    manager.compute_image.create.return_value = False
+    manager.check_in()
+
+    previous = record['image_operation']
+    assert previous['phase'] == 'waiting_for_image'
+    assert previous['snapshot_id'] == '123'
+    manager.check_in()  # duplicate delivery
+    manager.recheck_check_in(previous['token'])
+    pending = record['image_operation']
+    assert pending['phase'] == 'waiting_for_image'
+    assert record['status'] == ImageStatus.CHECKED_OUT.value
+    manager.compute_instance.delete.assert_not_called()
+    manager.compute_image.get.return_value.status = 'READY'
+    manager.recheck_check_in(previous['token'])  # redelivery from a previous recheck
+    assert record['image_operation'] == pending
+    manager.recheck_check_in(pending['token'])
+    manager.recheck_check_in(pending['token'])
+
+    manager.compute_image.create.assert_called_once()
+    manager.compute_image.delete.assert_called_once()
+    manager.snapshot_manager.create_snapshot.assert_called_once()
+    manager.compute_instance.delete.assert_called_once()
+    assert record['status'] == ImageStatus.CHECKED_IN.value
+    assert record['image_operation'] is None
+
+
+def test_missing_destination_can_be_rechecked_after_an_ambiguous_insert(template):
+    manager, record = template
+    _stopped_edit_server(manager, record)
+    ready_image = manager.compute_image.get.return_value
+    manager.compute_image.create.return_value = False
+    manager.compute_image.get.side_effect = [NotFound('not yet visible'), NotFound('not yet visible'), ready_image]
+
+    manager.check_in()
+    assert record['image_operation']['phase'] == 'waiting_for_image'
+    manager.recheck_check_in(record['image_operation']['token'])
+    assert record['image_operation']['phase'] == 'failed'
+    assert record['image_operation']['snapshot_id'] == '123'
+    manager.compute_instance.delete.assert_not_called()
+
+    manager.recheck_check_in(record['image_operation']['token'])
+    assert record['status'] == ImageStatus.CHECKED_IN.value
+    manager.snapshot_manager.create_snapshot.assert_called_once()
+    manager.compute_image.create.assert_called_once()
+
+
+@pytest.mark.parametrize('problem', [
+    None, 'restarted', 'recreated-disk', 'rotated-snapshot', 'old-image', 'wrong-project', 'vm-running', 'restart-during-recheck', 'new-attempt',
+])
+def test_recheck_legacy_failed_check_in_requires_continuous_stopped_boot_disk(template, problem):
+    manager, record = template
+    registered_at = _stopped_edit_server(manager, record)
+    registry = {'snapshots': [{'name': 'wireguard-server-auto-0', 'source': SNAPSHOT,
+                               'type_': 'auto', 'creation_timestamp': registered_at}]}
+    manager.db.get.side_effect = lambda collection_name, doc_id: deepcopy(
+        registry if collection_name == DbCollections.SNAPSHOTS else record)
+    failed_at = datetime.now(timezone.utc).isoformat()
+    record['image_operation'] = {
+        'action': 'check_in', 'phase': 'failed', 'updated_at': failed_at,
+        'message': 'Agoge could not create the replacement image. Try checking in again.',
+    }
+    if problem == 'restarted':
+        manager.compute_instance.get.return_value.last_start_timestamp = failed_at
+    elif problem == 'recreated-disk':
+        manager.compute_disk.get.return_value.id = 991
+    elif problem == 'rotated-snapshot':
+        manager.compute_snapshot.get.return_value.creation_timestamp = failed_at
+    elif problem == 'old-image':
+        manager.compute_image.get.return_value.source_snapshot_id = '456'
+    elif problem == 'wrong-project':
+        manager.compute_image.get.return_value.self_link = SHARED_SOURCE
+    elif problem == 'vm-running':
+        manager.compute_instance.get.return_value.status = 'RUNNING'
+    elif problem in ('new-attempt', 'restart-during-recheck'):
+        def begin_edit(*args, **kwargs):
+            if problem == 'new-attempt':
+                record['image_operation'] = None
+            record['state'] = ServerStates.RUNNING.value
+            return Image(name=manager.image_name, self_link=CUSTOM_SOURCE, status='READY',
+                         source_snapshot=SNAPSHOT, source_snapshot_id='123')
+        manager.compute_image.get.side_effect = begin_edit
+
+    manager.recheck_check_in(failed_at)
+    manager.snapshot_manager.create_snapshot.assert_not_called()
+    manager.compute_image.create.assert_not_called()
+    manager.compute_image.delete.assert_not_called()
+    if problem:
+        assert record['status'] == ImageStatus.CHECKED_OUT.value
+        manager.compute_instance.delete.assert_not_called()
+        if problem != 'new-attempt':
+            assert record['image_operation']['phase'] == 'failed'
+    else:
+        assert record['status'] == ImageStatus.CHECKED_IN.value
+        assert record['image_operation'] is None
+        manager.compute_instance.delete.assert_called_once()
+
+
+@pytest.mark.parametrize('minutes_old, retries', [(1, 0), (11, 1)])
+def test_pre_insert_check_in_only_retries_an_interrupted_attempt(template, minutes_old, retries):
+    manager, record = template
+    record['image_operation'] = {'phase': 'snapshotting', 'action': 'check_in', 'token': 'original',
+                                 'updated_at': (datetime.now(timezone.utc) - timedelta(minutes=minutes_old)).isoformat()}
+    manager.check_in()
+    assert manager.snapshot_manager.create_snapshot.call_count == retries
 
 
 @pytest.mark.parametrize('action', ['create_snapshot', 'restore_from_snapshot', 'delete_snapshot', 'delete_snapshots'])
@@ -322,7 +467,7 @@ def test_authorized_shared_check_in_saves_to_original_project_and_name(template,
     record.update(self_link=shared_source, image_exists=True)
     manager.shared_edit_authorized = True
     shared_client = Mock(project='agoge-shared-resources')
-    shared_client.get.return_value = Image(name=source_name, self_link=shared_source, status='READY')
+    shared_client.get.return_value = Image(name=source_name, self_link=shared_source, status='READY', source_snapshot=SNAPSHOT, source_snapshot_id='123')
     shared_client.create.return_value = True
     shared_client.delete.return_value = True
     image_client_factory = Mock(return_value=shared_client)
@@ -392,7 +537,7 @@ def test_check_in_cleanup_ignores_stale_and_duplicate_deliveries(template):
     manager.debug = False
     reference = manager.db.db.collection.return_value.document.return_value
     reference.get.return_value.to_dict.side_effect = lambda: deepcopy(record)
-    transaction = Mock()
+    transaction = manager.db.db.transaction.return_value
     transaction.update.side_effect = lambda _ref, data: record.update(data)
     manager.db.transaction.side_effect = lambda callback: callback(transaction)
     manager.check_in()
@@ -477,7 +622,7 @@ def test_shared_image_verification_failure_keeps_reservation_and_original_source
     shared_client.delete.return_value = True
     shared_client.create.return_value = True
     # A same-named local image cannot stand in for the shared image being saved.
-    shared_client.get.return_value = Image(name=manager.image_name, self_link=CUSTOM_SOURCE, status='READY')
+    shared_client.get.return_value = Image(name=manager.image_name, self_link=CUSTOM_SOURCE, status='READY', source_snapshot=SNAPSHOT, source_snapshot_id='123')
     manager._shared_image_api = shared_client
 
     with pytest.raises(OperationTimeout, match='not ready in project agoge-shared-resources'):
@@ -595,7 +740,7 @@ def test_check_in_continues_if_exact_boot_snapshot_becomes_ready_after_wait(temp
     snapshot_manager._update_snapshots_record = Mock()
     snapshot_manager.compute_snapshot = manager.compute_snapshot
     snapshot_manager.compute_snapshot.get.side_effect = lambda **_: Snapshot(
-        status='READY', self_link='projects/test-dev-787001/global/snapshots/wireguard-server-auto-0',
+        id=123, status='READY', self_link=SNAPSHOT,
         source_disk='https://www.googleapis.com/compute/v1/projects/test-dev-787001/zones/us-central1-a/disks/wireguard-server-disk',
         source_disk_id='123',
         creation_timestamp=datetime.now(timezone.utc).isoformat(),

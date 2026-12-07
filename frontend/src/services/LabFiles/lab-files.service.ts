@@ -34,6 +34,7 @@ export interface LabFile extends LabFileCreate {
     can_edit: boolean;
     owner_project: string | null;
     checkout: {by: string; expires_at: string; mine: boolean} | null;
+    pending_upload?: {id: string; filename: string} | null;
     current_version: LabFileVersion | null;
 }
 
@@ -41,6 +42,8 @@ export type LabFileCopyResult = {status: "copying"} | {status: "ready"; item: La
 
 const base = "lab-files/";
 const filePath = (id: string) => `${base}${encodeURIComponent(id)}/`;
+const completePath = (fileId: string, uploadId: string) =>
+    `${filePath(fileId)}uploads/${encodeURIComponent(uploadId)}/complete/`;
 const versionsPath = (id: string) => `${filePath(id)}versions/`;
 const versionPath = (id: string, versionId: string) => `${versionsPath(id)}${encodeURIComponent(versionId)}/`;
 
@@ -80,7 +83,7 @@ async function completeUpload(path: string, size: number, {signal, onProgress}: 
         try {
             return await postUpload<LabFile>(path, {}, signal);
         } catch (error) {
-            if (!(error instanceof HttpError) || !isTransientStatus(error.status)) throw error;
+            if (!(error instanceof HttpError) || (!isTransientStatus(error.status) && error.code !== "lab_file_upload_incomplete")) throw error;
             if (attempt === 3) {
                 throw new HttpError(
                     error.status,
@@ -128,28 +131,44 @@ async function uploadVersion(id: string, file: File, changeNote: string, options
         };
         pendingUploads.set(file, pending);
     }
+    const publicationPath = completePath(id, pending.uploadId);
     try {
         if (pending.uploadUrl) {
             const activeUpload = pending;
             const resume = pending.started;
             pending.started = true;
-            await sendLabFile(file, pending.uploadUrl, {
+            const recovered = await sendLabFile(file, pending.uploadUrl, {
                 signal,
                 onProgress: progress => {
                     activeUpload.lastConfirmed = progress.loaded;
                     onProgress?.(progress);
                 },
+                finishIfStored: async transferError => {
+                    try {
+                        return await postUpload<LabFile>(publicationPath, {}, signal);
+                    } catch (error) {
+                        if (error instanceof HttpError && error.code === "lab_file_upload_incomplete") return;
+                        // Another session probe may still work when Agoge is temporarily unreachable.
+                        // An expired session must stay recoverable until Agoge can check the object.
+                        if (error instanceof HttpError && isTransientStatus(error.status) && transferError.code !== "expired") return;
+                        throw error;
+                    }
+                },
             }, resume, pending.lastConfirmed);
+            if (recovered) {
+                pendingUploads.delete(file);
+                return recovered;
+            }
             pending.uploadUrl = undefined;
         }
         signal?.throwIfAborted();
         onProgress?.({phase: "verifying", loaded: file.size, total: file.size});
-        const item = await completeUpload(`${path}${encodeURIComponent(pending.uploadId)}/complete/`, file.size, options);
+        const item = await completeUpload(publicationPath, file.size, options);
         pendingUploads.delete(file);
         return item;
     } catch (error) {
         if ((error instanceof LabFileUploadError && (error.code === "expired" || error.code === "session"))
-            || (error instanceof HttpError && !isTransientStatus(error.status))) {
+            || (error instanceof HttpError && !isTransientStatus(error.status) && error.code !== "lab_file_verify_retry")) {
             pendingUploads.delete(file);
         }
         throw error;
@@ -161,6 +180,7 @@ export const labFilesService = {
     create: (body: LabFileCreate) => apiService.post<LabFile>(base, body),
     checkout: (id: string) => apiService.post<LabFile>(`${filePath(id)}checkout/`, {}),
     cancelCheckout: (id: string) => apiService.post<LabFile>(`${filePath(id)}cancel/`, {}),
+    verifyPendingUpload: (id: string, uploadId: string) => postUpload<LabFile>(completePath(id, uploadId), {}),
     versions: (id: string, source: LabFileSource = "site") => apiService.get<LabFileVersion[]>(versionsPath(id), {source}),
     download: (id: string, versionId: string, source: LabFileSource = "site") =>
         apiService.get<{url: string}>(`${versionPath(id, versionId)}download/`, {source}),

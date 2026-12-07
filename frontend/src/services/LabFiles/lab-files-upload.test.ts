@@ -166,6 +166,54 @@ describe("lab file transfers", () => {
         expect(throttling.retryAt).toBe(throttledAt + 3_000);
     });
 
+    it("publishes a multi-GiB upload through Agoge when the browser loses its final response", async () => {
+        const part = new Blob([new Uint8Array(eightMiB)]);
+        const file = new Blob(Array(358).fill(part));
+        const offset = file.size - 5 * 1024 * 1024;
+        const send = mockTransport()
+            .mockImplementationOnce(xhr => xhr.inProgress(offset - 1))
+            .mockImplementationOnce((xhr, body) => xhr.upload.onprogress?.({loaded: body.size}));
+        const finishIfStored = vi.fn().mockResolvedValue({id: "published"});
+        const onProgress = vi.fn();
+        const upload = sendLabFile(file, uploadUrl, {finishIfStored, onProgress}, true, offset);
+        await vi.advanceTimersByTimeAsync(90_000);
+        const [finalRequest, finalBody] = send.mock.calls[1];
+        expect(finalRequest.headers.get("Content-Range")).toBe(`bytes ${offset}-${file.size - 1}/${file.size}`);
+        expect(finalBody.size).toBe(file.size - offset);
+        expect(finalRequest.abort).not.toHaveBeenCalled();
+        expect(finishIfStored).not.toHaveBeenCalled();
+
+        finalRequest.onerror?.();
+        await expect(upload).resolves.toEqual({id: "published"});
+        expect(finishIfStored).toHaveBeenCalledOnce();
+        expect(send).toHaveBeenCalledTimes(2);
+        expect(onProgress).toHaveBeenLastCalledWith(expect.objectContaining({phase: "verifying", loaded: offset}));
+    });
+
+    it("resumes only missing bytes when the final request fails and Agoge finds no object yet", async () => {
+        const send = mockTransport()
+            .mockImplementationOnce(xhr => xhr.onerror?.())
+            .mockImplementationOnce(xhr => xhr.inProgress(1))
+            .mockImplementationOnce(xhr => xhr.respond(201));
+        const finishIfStored = vi.fn().mockResolvedValue(undefined);
+        const upload = sendLabFile(new Blob(["abcd"]), uploadUrl, {finishIfStored});
+        await vi.runAllTimersAsync();
+        await upload;
+        expect(finishIfStored).toHaveBeenCalledOnce();
+        expect(send.mock.calls.map(([xhr]) => xhr.headers.get("Content-Range"))).toEqual([
+            "bytes 0-3/4", "bytes */4", "bytes 2-3/4",
+        ]);
+    });
+
+    it("checks the object before abandoning an expired resumed session", async () => {
+        const send = mockTransport().mockImplementationOnce(xhr => xhr.respond(410));
+        const finishIfStored = vi.fn().mockResolvedValue({id: "published"});
+        await expect(sendLabFile(new Blob(["abcd"]), uploadUrl, {finishIfStored}, true, 2))
+            .resolves.toEqual({id: "published"});
+        expect(send.mock.calls[0][1].size).toBe(0);
+        expect(finishIfStored).toHaveBeenCalledWith(expect.objectContaining({code: "expired"}));
+    });
+
     it("retains the last confirmed offset while checking a resumed session", async () => {
         const send = mockTransport().mockImplementationOnce(xhr => xhr.inProgress());
         const onProgress = vi.fn();
