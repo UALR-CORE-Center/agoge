@@ -82,6 +82,7 @@ class ControlHandler:
             str(PubSub.Actions.RESTORE.value): self._snapshot_restore,
             str(PubSub.Actions.SYNC.value): self._sync,
             str(PubSub.Actions.CHECK_IN.value): self._check_in,
+            str(PubSub.Actions.RECHECK_CHECK_IN.value): self._check_in,
             str(PubSub.Actions.CHECK_OUT.value): self._check_out,
             str(PubSub.Actions.CANCEL.value): self._cancel_image_changes,
             str(PubSub.Actions.NESTED_FINALIZE.value): self._nested_finalize,
@@ -384,6 +385,8 @@ class ControlHandler:
             env_dict=self.env_dict
         )
         image_manager.load(server_name=self.image_name)
+        if self.action == str(PubSub.Actions.RECHECK_CHECK_IN.value):
+            return image_manager.recheck_check_in(self.event_attributes.get('image_check_in_id'))
         image_manager.check_in()
 
     def _nested_finalize(self) -> None:

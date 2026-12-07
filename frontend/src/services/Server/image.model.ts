@@ -15,7 +15,7 @@ export interface ImageDisk {
 
 export interface ImageOperation {
     action: 'check_out' | 'check_in' | 'discard' | 'delete';
-    phase: 'provisioning' | 'stopping' | 'snapshotting' | 'replacing_image' | 'imaging' | 'verifying' | 'cleaning_up' | 'deleting' | 'failed';
+    phase: 'provisioning' | 'stopping' | 'snapshotting' | 'replacing_image' | 'imaging' | 'waiting_for_image' | 'verifying' | 'cleaning_up' | 'deleting' | 'failed';
     updated_at: string;
     message?: string | null;
 }
@@ -43,6 +43,7 @@ export interface AgogeImage {
     architecture?: string | null;
     is_shared?: boolean;
     can_edit_shared?: boolean;
+    can_recheck_image?: boolean;
     source_project?: string | null;
     image_operation?: ImageOperation | null;
     // Present only on nested lab host images.

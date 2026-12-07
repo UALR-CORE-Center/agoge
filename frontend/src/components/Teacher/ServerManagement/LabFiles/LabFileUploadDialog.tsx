@@ -60,6 +60,7 @@ function UploadProgressFeedback({progress, busy}: {progress: LabFileUploadProgre
     const transferring = progress.phase !== 'starting' && !preparing;
     const rate = progress.bytesPerSecond ?? 0;
     const percentage = progress.total > 0 ? Math.min(100, 100 * progress.loaded / progress.total) : 0;
+    const remaining = progress.total - progress.loaded;
     const sent = busy && progress.phase === 'uploading' ? progress.sent : undefined;
     const sentPercentage = sent !== undefined && progress.total > 0
         ? Math.min(100, Math.max(percentage, 100 * sent / progress.total)) : undefined;
@@ -77,7 +78,8 @@ function UploadProgressFeedback({progress, busy}: {progress: LabFileUploadProgre
         ) : busy && <LinearProgress aria-label={uploadLabels[progress.phase]} />}
         {(preparing || transferring) && <Typography variant="body2">
             {formatLabFileSize(progress.loaded)} of {formatLabFileSize(progress.total)} {preparing ? 'checked' : 'confirmed by Cloud Storage'}
-            {' · '}{percentFormat.format(percentage / 100)}
+            {' · '}{percentFormat.format((remaining > 0 ? Math.min(99.9, percentage) : percentage) / 100)}
+            {transferring && percentage >= 99 && remaining > 0 && ` · ${formatLabFileSize(remaining)} awaiting confirmation`}
         </Typography>}
         {sent !== undefined && <Typography variant="body2" color="text.secondary">
             {formatLabFileSize(sent)} sent{rate > 0 && ` · ${formatLabFileSize(rate)}/s`}

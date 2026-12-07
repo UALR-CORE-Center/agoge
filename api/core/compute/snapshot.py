@@ -19,6 +19,7 @@ from common.constants.database import (
 from common.constants.states import ImageStatus
 from common.constants.pub_sub import PubSub
 from common.utilities.gcp.pubsub_manager import PubSubManager
+from common.utilities.image_operations import require_image_check_in_idle
 from common.utilities.gcp.compute.image_ownership import is_shared_image
 from common.document_database.factory import DocumentDatabaseFactory
 from common.exceptions import BadRequest, NotFound, AgogeValidationError
@@ -233,8 +234,10 @@ class ComputeSnapshot:
 
     def _require_local_template(self, server_name: str) -> None:
         image = self.db.get(collection_name=DbCollections.IMAGE, doc_id=server_name)
-        if image and is_shared_image(image, self.env.project):
-            raise BadRequest('Manage snapshots on a local copy. Save shared image changes through the shared image editor.')
+        if image:
+            if is_shared_image(image, self.env.project):
+                raise BadRequest('Manage snapshots on a local copy. Save shared image changes through the shared image editor.')
+            require_image_check_in_idle(image)
 
     def _get_workout_snapshots(
         self,

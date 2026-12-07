@@ -157,7 +157,8 @@ def test_response_ownership_comes_from_source_even_when_saved_flags_are_stale(ed
 
 
 @pytest.mark.parametrize('action', [PubSub.Actions.CHECK_OUT, PubSub.Actions.CHECK_IN,
-                                  PubSub.Actions.START, PubSub.Actions.STOP, PubSub.Actions.CANCEL])
+                                  PubSub.Actions.RECHECK_CHECK_IN, PubSub.Actions.START,
+                                  PubSub.Actions.STOP, PubSub.Actions.CANCEL])
 @pytest.mark.parametrize('image_exists', [True, False])
 def test_shared_actions_reject_tampered_client_ownership_before_queueing(editing, action, image_exists):
     editing.records['shared-router']['image_exists'] = image_exists
@@ -425,6 +426,56 @@ def test_local_checkin_can_retry_when_previous_image_creation_failed(editing):
     assert editing.service.pubsub_manager.msg.call_args.kwargs[PubSub.EventAttributes.IMAGE_NAME] == 'local-router'
 
 
+@pytest.mark.parametrize(('phase', 'token'), [('waiting_for_image', 'new-attempt'), ('failed', None)])
+def test_recheck_uses_current_stored_attempt_and_shared_authorization(editing, phase, token):
+    operation = {
+        'action': 'check_in', 'phase': phase, 'token': token, 'updated_at': '2026-12-02T15:00:00Z',
+        'message': 'Agoge could not create the replacement image. Try checking in again.',
+    }
+    editing.records['shared-router'].update(state=ServerStates.STOPPED.value, image_operation=operation)
+    assert editing.service.get('shared-router', requester=ADMIN).can_recheck_image
+    assert not editing.service.get('shared-router', requester=TEACHER).can_recheck_image
+    editing.service.process_action_on_list(ADMIN, {
+        'action': str(PubSub.Actions.RECHECK_CHECK_IN.value),
+        'images': [{'name': 'shared-router', 'image_operation': {'token': 'forged'}}],
+        'image_check_in_id': 'forged', 'shared_edit_confirmed': True,
+    })
+    message = editing.service.pubsub_manager.msg.call_args.kwargs
+    assert message['action'] == str(PubSub.Actions.RECHECK_CHECK_IN.value)
+    assert message['image_check_in_id'] == (token or operation['updated_at'])
+    assert message['shared_edit_authorized'] == 'true'
+
+
+def test_recheck_requires_stored_check_in_and_rejects_whole_batch(editing):
+    editing.records['local-router'] = {
+        **SOURCE_RECORD, 'name': 'local-router', 'self_link': LOCAL_URL, 'state': ServerStates.STOPPED.value,
+        'image_operation': {'action': 'check_in', 'phase': 'waiting_for_image', 'token': 'current',
+                            'updated_at': '2026-12-02T15:00:00Z'},
+    }
+    with pytest.raises(Conflict, match='no check-in to recheck'):
+        editing.service.process_action_on_list(ADMIN, {
+            'action': str(PubSub.Actions.RECHECK_CHECK_IN.value), 'shared_edit_confirmed': True,
+            'images': ['local-router', 'shared-router'],
+        })
+    editing.service.pubsub_manager.msg.assert_not_called()
+
+
+@pytest.mark.parametrize('action', [PubSub.Actions.CHECK_IN, PubSub.Actions.START, PubSub.Actions.CANCEL,
+                                    PubSub.Actions.DELETE])
+def test_pending_check_in_blocks_competing_working_server_mutations(editing, action):
+    editing.records['local-router'] = {
+        **SOURCE_RECORD, 'name': 'local-router', 'self_link': LOCAL_URL, 'state': ServerStates.STOPPED.value,
+        'image_operation': {'action': 'check_in', 'phase': 'waiting_for_image', 'token': 'current',
+                            'updated_at': '2026-12-02T15:00:00Z'},
+    }
+    with pytest.raises(Conflict, match='checking in'):
+        if action == PubSub.Actions.DELETE:
+            editing.service.delete('local-router')
+        else:
+            editing.service.process_action_on_list(TEACHER, {'action': str(action.value), 'images': ['local-router']})
+    editing.service.pubsub_manager.msg.assert_not_called()
+
+
 def test_compute_image_get_disabled_fallback_never_queries_shared_project():
     image_api = object.__new__(ComputeImageAPI)
     image_api.project = PROJECT
@@ -540,7 +591,7 @@ def test_admin_can_operate_shared_image_without_changing_its_destination(editing
     assert editing.records == original
 
 
-@pytest.mark.parametrize('action', [PubSub.Actions.CHECK_OUT, PubSub.Actions.CHECK_IN])
+@pytest.mark.parametrize('action', [PubSub.Actions.CHECK_OUT, PubSub.Actions.CHECK_IN, PubSub.Actions.RECHECK_CHECK_IN])
 @pytest.mark.parametrize('confirmed', [None, False, 'true', 1])
 def test_admin_shared_checkout_and_save_require_explicit_boolean_acknowledgment(editing, action, confirmed):
     with pytest.raises(BadRequest, match='affect multiple sites'):
@@ -578,8 +629,8 @@ def test_shared_settings_admin_confirmation_preserves_authoritative_source(editi
         'self_link': LOCAL_URL, 'is_shared': False, 'source_project': PROJECT,
     }, requester=ADMIN)
     saved = editing.service.db.update.call_args.kwargs['data']
-    assert saved['description'] == 'New description'
-    assert saved['self_link'] == SOURCE_URL
+    # Only settings were written; a concurrent check-in retains its source, status and operation.
+    assert saved == {'description': 'New description'}
 
 
 @pytest.mark.parametrize('entrypoint', ['create', 'put'])
@@ -600,21 +651,39 @@ def test_build_endpoints_cannot_overwrite_shared_record(editing, entrypoint):
     editing.service._check_out.assert_not_called()
 
 
-@pytest.mark.parametrize('course_object', [PubSub.CourseObjects.TEMPLATE_SERVER, PubSub.CourseObjects.LAB_SERVER])
-@pytest.mark.parametrize('action', [PubSub.Actions.SNAPSHOT, PubSub.Actions.RESTORE, PubSub.Actions.DELETE])
-def test_shared_snapshots_cannot_bypass_image_warning_flow(editing, course_object, action):
+@pytest.fixture
+def snapshots(editing):
     from api.core.compute.snapshot import ComputeSnapshot
     snapshots = object.__new__(ComputeSnapshot)
     snapshots.env = editing.service.env
     snapshots.db = editing.service.db
+    snapshots.access = Mock()
     snapshots.logger = Mock()
     snapshots.pubsub_keys = PubSub.EventAttributes
     snapshots.pubsub_manager = Mock()
+    return snapshots
+
+
+@pytest.mark.parametrize('course_object', [PubSub.CourseObjects.TEMPLATE_SERVER, PubSub.CourseObjects.LAB_SERVER])
+@pytest.mark.parametrize('action', [PubSub.Actions.SNAPSHOT, PubSub.Actions.RESTORE, PubSub.Actions.DELETE])
+def test_shared_snapshots_cannot_bypass_image_warning_flow(snapshots, course_object, action):
     with pytest.raises(BadRequest, match='Manage snapshots on a local copy'):
         snapshots.process_server_action('shared-router', {
             'action': action.value, 'course_object': course_object.value,
             'shared_edit_authorized': 'true', 'shared_edit_confirmed': True,
-        })
+        }, requester=ADMIN)
+    snapshots.pubsub_manager.msg.assert_not_called()
+
+
+def test_restore_cannot_replace_the_disk_while_check_in_verifies_it(editing, snapshots):
+    editing.records['local-router'] = {
+        **SOURCE_RECORD, 'name': 'local-router', 'self_link': LOCAL_URL,
+        'image_operation': {'action': 'check_in', 'phase': 'waiting_for_image'},
+    }
+    with pytest.raises(Conflict, match='checking in'):
+        snapshots.process_server_action('local-router', {
+            'action': PubSub.Actions.RESTORE.value, 'course_object': PubSub.CourseObjects.TEMPLATE_SERVER.value,
+        }, requester=TEACHER)
     snapshots.pubsub_manager.msg.assert_not_called()
 
 

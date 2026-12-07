@@ -31,7 +31,7 @@ import {
     withPolledBuildStatus,
 } from './Forms/NestedImage/nestedImageStatus';
 import {ImageDetailsDialog} from './ImageDetailsDialog/ImageDetailsDialog';
-import {canRetryImageCleanup, describeImageWorkflow, ImageWorkflowStatus} from './ImageWorkflowStatus';
+import {canRestartCheckIn, canRetryImageCleanup, describeImageWorkflow, ImageWorkflowStatus} from './ImageWorkflowStatus';
 import type {ImageWorkflowAction} from './ImageWorkflowStatus';
 import {SharedImageCopyDialog} from './SharedImageCopyDialog';
 import {SharedImageWarningDialog} from './SharedImageWarningDialog';
@@ -43,6 +43,7 @@ type CopyRequest = {image: AgogeImage; action: 'edit' | 'checkOut'};
 const ACTIONS = {
     checkOut: PubSub.Actions.CHECK_OUT,
     checkIn: PubSub.Actions.CHECK_IN,
+    recheck: PubSub.Actions.RECHECK_CHECK_IN,
     start: PubSub.Actions.START,
     stop: PubSub.Actions.STOP,
     cancel: PubSub.Actions.CANCEL,
@@ -78,7 +79,7 @@ const ImageListTable = () => {
     const [detailName, setDetailName] = useState<string | null>(null);
     const [confirmation, setConfirmation] = useState<ImageConfirmation | null>(null);
     const [copyRequest, setCopyRequest] = useState<CopyRequest | null>(null);
-    const [sharedCheckIn, setSharedCheckIn] = useState<string | null>(null);
+    const [sharedCheckIn, setSharedCheckIn] = useState<{name: string; action: 'checkIn' | 'recheck'} | null>(null);
     const [menu, setMenu] = useState<{anchor: HTMLElement; name: string} | null>(null);
     const menuId = useId();
     const [pendingRequests, setPendingRequests] = useState<Record<string, PendingRequest>>({});
@@ -144,7 +145,7 @@ const ImageListTable = () => {
     const detailImage = findImage(detailName) ?? null;
     const menuImage = findImage(menu?.name);
     const confirmImage = findImage(confirmation?.name);
-    const legacySharedImage = findImage(sharedCheckIn);
+    const sharedImage = findImage(sharedCheckIn?.name);
     const menuOpen = !!menuImage && !isHostBusy(menuImage, pendingRequests[menuImage.name]?.action);
     useEffect(() => {
         if (!menuOpen) setMenu(null);
@@ -155,7 +156,9 @@ const ImageListTable = () => {
     const canDelete = (image: AgogeImage) => !image.is_shared && !!agogeUser.user?.permissions?.admin;
 
     const canRun = (image: AgogeImage, action: ImageWorkflowAction) => {
-        if (inFlight.current.has(image.name) || isHostBusy(image) || !canManage(image)) return false;
+        if (inFlight.current.has(image.name) || !canManage(image)) return false;
+        if (action === 'recheck') return image.can_recheck_image === true;
+        if (isHostBusy(image)) return action === 'checkIn' && canRestartCheckIn(image);
         if (canRetryImageCleanup(image)) return action === 'cancel';
         if (action === 'delete') return canDelete(image) && !isNestedCheckInBlocked(image);
         if (action === 'checkOut') return !image.is_shared && !isCheckedOut(image);
@@ -170,8 +173,8 @@ const ImageListTable = () => {
 
     const runAction = async (image: AgogeImage, action: ImageWorkflowAction, sharedEditConfirmed = false) => {
         if (!canRun(image, action)) return;
-        if (image.is_shared && action === 'checkIn' && !sharedEditConfirmed) {
-            setSharedCheckIn(image.name);
+        if (image.is_shared && (action === 'checkIn' || action === 'recheck') && !sharedEditConfirmed) {
+            setSharedCheckIn({name: image.name, action});
             return;
         }
         const request = {action, before: image, startedAt: Date.now(), accepted: false};
@@ -209,7 +212,20 @@ const ImageListTable = () => {
 
     const primaryActions = (image: AgogeImage) => {
         const pending = pendingRequests[image.name]?.action;
-        if (isHostBusy(image, pending)) return null;
+        const recheck = !pending && canRun(image, 'recheck') && (
+            <Button variant="contained" size="small" onClick={() => void runAction(image, 'recheck')}>
+                Recheck check-in
+            </Button>
+        );
+        const checkIn = (
+            <Button variant="outlined" size="small" disabled={!canRun(image, 'checkIn')}
+                onClick={() => image.is_shared ? setSharedCheckIn({name: image.name, action: 'checkIn'}) : setConfirmation({name: image.name, action: 'checkIn'})}>
+                Check in
+            </Button>
+        );
+        if (isHostBusy(image, pending)) {
+            return !pending && canRun(image, 'checkIn') ? checkIn : recheck;
+        }
         if (!canManage(image)) {
             return canCopySavedImage(image) && <Button variant="outlined" size="small" onClick={() => setCopyRequest({image, action: 'checkOut'})}>
                 Copy and check out
@@ -228,13 +244,11 @@ const ImageListTable = () => {
         const canConnect = image.state === ServerStates.RUNNING
             && image.dns_record && image.human_interaction?.some(connection => connection.protocol);
         return <>
+            {recheck}
             {canConnect && <ServerConnectButton item={image} />}
             {isStopped(image) && <Button variant="contained" size="small"
                 onClick={() => void runAction(image, 'start')}>Start server</Button>}
-            <Button variant="outlined" size="small" disabled={!canRun(image, 'checkIn')}
-                onClick={() => image.is_shared ? setSharedCheckIn(image.name) : setConfirmation({name: image.name, action: 'checkIn'})}>
-                Check in
-            </Button>
+            {checkIn}
         </>;
     };
 
@@ -365,10 +379,10 @@ const ImageListTable = () => {
             loading={initialLoading} onEdit={editSettings} pendingAction={detailImage ? pendingRequests[detailImage.name]?.action : undefined} />
         <SharedImageCopyDialog image={copyRequest?.image ?? null} action={copyRequest?.action}
             existingNames={rows.map(image => image.name)} onClose={() => setCopyRequest(null)} onCopied={receiveCopy} />
-        <SharedImageWarningDialog open={!!legacySharedImage} imageName={legacySharedImage?.name ?? ''} action="checkIn"
+        <SharedImageWarningDialog open={!!sharedImage} imageName={sharedImage?.name ?? ''} action={sharedCheckIn?.action ?? 'checkIn'}
             onClose={() => setSharedCheckIn(null)} onConfirm={() => {
                 setSharedCheckIn(null);
-                if (legacySharedImage) return runAction(legacySharedImage, 'checkIn', true);
+                if (sharedImage && sharedCheckIn) return runAction(sharedImage, sharedCheckIn.action, true);
             }} />
     </>;
 };

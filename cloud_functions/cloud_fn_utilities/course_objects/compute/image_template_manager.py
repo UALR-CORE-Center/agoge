@@ -19,7 +19,9 @@ from common.utilities.gcp.compute.image_compatibility import compatible_boot_ima
 from common.utilities.gcp.compute.image_ownership import image_source, image_source_project, is_shared_image
 from common.utilities.gcp.compute.resources.network_interface_resource import NetworkInterfaceResource
 from common.utilities.gcp.compute.resources.image_resource import ImageResource
-from common.utilities.image_operations import current_image_cleanup
+from common.utilities.image_operations import (
+    can_recheck_image, current_image_cleanup, require_image_check_in_idle, stale_image_operation,
+)
 from common.utilities.nested_build_monitor import is_active_nested_build, is_stale_finalize
 from common.utilities.nested_manifest import render_manifest, render_secrets
 
@@ -53,6 +55,23 @@ CHECK_IN_FAILURE_MESSAGES = {
     'imaging': 'Agoge could not create the replacement image. Try checking in again.',
     'verifying': 'Agoge could not verify the replacement image. Try checking in again.',
 }
+
+
+MSG_WAITING_FOR_IMAGE = 'Google Cloud is still processing the image. Use Recheck check-in to check its status.'
+MSG_UNVERIFIED_IMAGE = ('Agoge could not match a ready replacement image to this stopped server and snapshot. '
+                        'The server remains checked out. Use Check in to create a new image.')
+
+
+class ImageStillBuilding(OperationTimeout):
+    """The insert outlasted its wait or Compute reports a nonterminal image."""
+
+
+class ReplacementImageMissing(NotFound):
+    """The destination lookup completed before a replacement was visible."""
+
+
+class CheckInSuperseded(Exception):
+    """Another operation now owns the template record."""
 
 
 class ImageTemplateManager(BaseComputeManager):
@@ -191,51 +210,169 @@ class ImageTemplateManager(BaseComputeManager):
         deleting the instance and associated DNS records.
         """
         self._require_image_management()
-        cleanup_id = token_hex(16)
-        self._image_check_in_id = cleanup_id
-        self._check_in_stage('stopping')
+        record = self.db.get(collection_name=self.collection, doc_id=self.server_name)
+        previous = record.get('image_operation')
+        if previous and previous.get('phase') != 'failed':
+            interrupted = (previous.get('action') == 'check_in'
+                           and previous.get('phase') in ('stopping', 'snapshotting', 'replacing_image')
+                           and stale_image_operation(previous))
+            if not interrupted:
+                return
+        token = token_hex(16)
+        operation = self._image_operation('check_in', 'stopping', token=token)
+        if not self._transition_check_in(previous, operation):
+            return
+        self._image_check_in_id = token
+        self._current_check_in = operation
+        self._image_check_in_phase = 'stopping'
+        self._image_check_in_snapshot = {}
         try:
             if not self.create_production_image():
                 raise OperationTimeout(f'Could not create image {self.image_name}. The server remains checked out.')
+        except CheckInSuperseded:
+            return
+        except ImageStillBuilding:
+            self._check_in_stage('waiting_for_image', message=MSG_WAITING_FOR_IMAGE)
+            return
         except Exception as error:
-            # The API refuses Check In while `finalizing`, so a failed image must not leave it there.
             self._reset_finalizing_phase()
             message = (MSG_SNAPSHOT_WAIT_TIMEOUT if isinstance(error, SnapshotWaitTimeout)
                        else CHECK_IN_FAILURE_MESSAGES[self._image_check_in_phase])
-            self._write_image_operation('check_in', 'failed', message=message)
+            self._check_in_stage('failed', message=message)
             raise
         finally:
             self._image_check_in_id = None
+        self._finish_verified_check_in(self._current_check_in)
 
-        tracked_cleanup = self._write_image_operation('check_in', 'cleaning_up', token=cleanup_id)
+    def _transition_check_in(self, previous, operation, *, complete=False, stopped_at=None) -> bool:
+        """Change this attempt only; an old delivery cannot finish or clean up a newer edit session."""
+        ref = self.db.db.collection(self.collection.value).document(self.server_name)
+
+        def update(transaction):
+            record = ref.get(transaction=transaction).to_dict() or {}
+            if (record.get('status') != ImageStatus.CHECKED_OUT.value
+                    or record.get('image_operation') != previous):
+                return False
+            if stopped_at is not None and (record.get('state') != self.s.STOPPED.value
+                                           or record.get('state_timestamp') != stopped_at):
+                # Keep a restarted VM editable if its state changes while Compute resources are being read.
+                failure = self._image_operation('check_in', 'failed', message=(
+                    'The working server changed during the recheck. Use Check in to save its current disk.'
+                ))
+                transaction.update(ref, {'image_operation': failure})
+                return False
+            fields = self._checked_in_fields(record, image_created=True) if complete else {}
+            transaction.update(ref, {**fields, 'image_operation': operation})
+            return True
+
+        return self.db.transaction(update)
+
+    def _finish_verified_check_in(self, previous, *, stopped_at=None):
+        token = token_hex(16)
+        cleaning = self._image_operation('check_in', 'cleaning_up', token=token)
+        if not self._transition_check_in(previous, cleaning, complete=True, stopped_at=stopped_at):
+            return
+        if self.debug:
+            return self.finish_check_in_cleanup(token)
         try:
-            if self.debug:
-                if not self.delete_server():
-                    raise OperationTimeout(MSG_CLEAN_UP_FAILED)
-
-            # The image is verified. Apply the new image metadata before a
-            # cleanup worker can report that the editing VM has been removed.
-            self._update_record_status(ImageStatus.CHECKED_IN, image_created=True)
-            if not self.debug:
-                self.pubsub_manager.msg(
-                    handler=str(PubSub.Handlers.CONTROL.value),
-                    image_name=str(self.image_name),
-                    course_object=str(PubSub.CourseObjects.TEMPLATE_SERVER.value),
-                    action=str(PubSub.Actions.DELETE.value),
-                    **({'image_cleanup_id': cleanup_id} if tracked_cleanup else {}),
-                    shared_edit_authorized=str(self.shared_edit_authorized).lower(),
-                ).result(timeout=30)
+            self.pubsub_manager.msg(
+                handler=str(PubSub.Handlers.CONTROL.value),
+                image_name=str(self.image_name),
+                course_object=str(PubSub.CourseObjects.TEMPLATE_SERVER.value),
+                action=str(PubSub.Actions.DELETE.value),
+                image_cleanup_id=token,
+                shared_edit_authorized=str(self.shared_edit_authorized).lower(),
+            ).result(timeout=30)
         except Exception:
-            self._reset_finalizing_phase()
             failure = self._image_operation('check_in', 'failed', message=MSG_CLEAN_UP_FAILED)
-            if tracked_cleanup and not self.debug:
-                if not self._update_check_in_cleanup(cleanup_id, failure, only_unclaimed=True):
-                    self.logger.warning('Check-in cleanup status was already updated.', image=self.server_name)
-            else:
-                self._write_image_operation('check_in', 'failed', message=MSG_CLEAN_UP_FAILED)
+            self._update_check_in_cleanup(token, failure, only_unclaimed=True)
             raise
-        if self.debug or not tracked_cleanup:
-            self._write_image_operation()
+
+    def recheck_check_in(self, attempt: str) -> None:
+        """Inspect Compute resources without stopping the VM or creating/deleting a snapshot or image."""
+        self._require_image_management()
+        record = self.db.get(collection_name=self.collection, doc_id=self.server_name)
+        previous = record.get('image_operation') or {}
+        previous_attempt = previous.get('token') or previous.get('updated_at')
+        if not attempt or attempt != previous_attempt or not can_recheck_image(record):
+            return
+        claimed = {**previous, **self._image_operation('check_in', 'verifying', token=token_hex(16))}
+        if not previous.get('snapshot_id'):
+            claimed['legacy_attempt_at'] = previous.get('legacy_attempt_at') or previous['updated_at']
+        stopped_at = record.get('state_timestamp')
+        if not self._transition_check_in(previous, claimed, stopped_at=stopped_at):
+            return
+        try:
+            snapshot = self._recheck_snapshot(claimed, record)
+            self._verify_replacement(snapshot)
+        except ImageStillBuilding:
+            result = {**claimed, **self._image_operation('check_in', 'waiting_for_image',
+                                                         token=claimed['token'], message=MSG_WAITING_FOR_IMAGE)}
+        except ReplacementImageMissing:
+            result = {**claimed, **self._image_operation(
+                'check_in', 'failed', token=claimed['token'],
+                message='Google Cloud has no replacement image yet. Recheck again, or use Check in to create an image.',
+            )}
+        except (NotFound, OperationTimeout):
+            result = self._image_operation('check_in', 'failed', token=claimed['token'], message=MSG_UNVERIFIED_IMAGE)
+        except Exception:
+            result = {**claimed, **self._image_operation('check_in', 'failed', token=claimed['token'],
+                      message='Agoge could not read the image status from Google Cloud. Use Recheck check-in to retry.')}
+            self._transition_check_in(claimed, result, stopped_at=stopped_at)
+            raise
+        else:
+            self._finish_verified_check_in(claimed, stopped_at=stopped_at)
+            return
+        self._transition_check_in(claimed, result, stopped_at=stopped_at)
+
+    def _recheck_snapshot(self, operation, record):
+        snapshot_name = operation.get('snapshot_name')
+        legacy_snapshot = None
+        if not snapshot_name:
+            # Older releases saved only a failure message. A rotating snapshot name alone is insufficient:
+            # require the latest recorded automatic snapshot, in the same continuous stopped interval.
+            snapshots = self.db.get(collection_name=DbCollections.SNAPSHOTS, doc_id=self.server_name) or {}
+            automatic = [s for s in snapshots.get('snapshots') or [] if s.get('type_') == 'auto']
+            latest = max(automatic, key=lambda s: s['creation_timestamp'], default=None)
+            attempt_at = self._timestamp(operation['legacy_attempt_at'])
+            if not latest or not attempt_at or latest['creation_timestamp'] > attempt_at.timestamp():
+                raise OperationTimeout(MSG_UNVERIFIED_IMAGE)
+            legacy_snapshot = latest
+            snapshot_name = latest['name']
+        snapshot = self.compute_snapshot.get(resource_name=snapshot_name, project=self.env.project)
+        snapshot_time = self._timestamp(snapshot.creation_timestamp)
+        stopped_at = self._timestamp(record.get('state_timestamp'))
+        expected_source = f'projects/{self.env.project}/global/snapshots/{snapshot_name}'
+        if (not snapshot_time or not stopped_at or stopped_at > snapshot_time or snapshot.status != 'READY'
+                or self._canonical_compute_resource(snapshot.self_link) != expected_source
+                or (legacy_snapshot and (self._canonical_compute_resource(legacy_snapshot.get('source')) != expected_source
+                                         or int(snapshot_time.timestamp()) > legacy_snapshot['creation_timestamp']))
+                or (operation.get('snapshot_id') and str(snapshot.id) != operation['snapshot_id'])):
+            raise OperationTimeout(MSG_UNVERIFIED_IMAGE)
+        try:
+            vm = self.compute_instance.get(resource_name=self.server_name)
+        except NotFound:
+            if operation.get('snapshot_id'):
+                # This attempt recorded the immutable snapshot before inserting the image. Cleanup is idempotent.
+                return snapshot
+            raise
+        boot = next((disk for disk in vm.disks if disk.boot), None)
+        last_start = self._timestamp(vm.last_start_timestamp or vm.creation_timestamp)
+        if (vm.status != 'TERMINATED' or not last_start or last_start > snapshot_time or not boot
+                or self._canonical_compute_resource(boot.source) != self._canonical_compute_resource(snapshot.source_disk)):
+            raise OperationTimeout(MSG_UNVERIFIED_IMAGE)
+        disk = self.compute_disk.get(resource_name=self._resource_tail(boot.source))
+        if not disk.id or str(disk.id) != snapshot.source_disk_id:
+            raise OperationTimeout(MSG_UNVERIFIED_IMAGE)
+        return snapshot
+
+    @staticmethod
+    def _timestamp(value):
+        try:
+            result = datetime.fromisoformat(value)
+            return result if result.tzinfo else None
+        except (TypeError, ValueError):
+            return None
 
     def finish_check_in_cleanup(self, cleanup_id: str) -> None:
         """Remove only the working VM associated with this check-in operation."""
@@ -287,10 +424,15 @@ class ImageTemplateManager(BaseComputeManager):
             return False
         return True
 
-    def _check_in_stage(self, phase: str) -> None:
+    def _check_in_stage(self, phase: str, *, message=None) -> None:
         if token := getattr(self, '_image_check_in_id', None):
             self._image_check_in_phase = phase
-            self._write_image_operation('check_in', phase, token=token)
+            operation = self._image_operation('check_in', phase, token=token, message=message)
+            operation.update(self._image_check_in_snapshot)
+            # Persist the snapshot identity before the image insert: a terminated invocation can be rechecked.
+            if not self._transition_check_in(self._current_check_in, operation):
+                raise CheckInSuperseded()
+            self._current_check_in = operation
 
     def finalize_nested(self) -> bool:
         """Have the nested host's finalize watcher snapshot its guests, then publish CHECK_IN.
@@ -399,7 +541,7 @@ class ImageTemplateManager(BaseComputeManager):
         Args:
             product_keys: guest -> Windows product key for a nested host's first build. Never persisted.
         """
-        self._require_image_management()
+        require_image_check_in_idle(self._require_image_management())
         nested_phase = self._prepare_nested_check_out(product_keys)
         self._write_image_operation('check_out', 'provisioning')
         try:
@@ -422,11 +564,11 @@ class ImageTemplateManager(BaseComputeManager):
         self._write_image_operation()
 
     def start_server(self) -> None:
-        self._require_image_management()
+        require_image_check_in_idle(self._require_image_management())
         self._start_server()
 
     def stop_server(self) -> None:
-        self._require_image_management()
+        require_image_check_in_idle(self._require_image_management())
         self._stop_server()
 
     def stop_all_running(self) -> None:
@@ -529,36 +671,50 @@ class ImageTemplateManager(BaseComputeManager):
         ):
             raise OperationTimeout(f'Snapshot {snapshot_name} is not ready. The existing image was retained.')
 
+        if not snapshot_source.id:
+            raise OperationTimeout(f'Snapshot {snapshot_name} has no immutable ID. The existing image was retained.')
         # Wait for previous image to delete first to avoid any insert conflicts
         self._check_in_stage('replacing_image')
         if not self.delete_image():
             raise OperationTimeout(f'Could not delete the existing image {self.image_name}. Retry check-in.')
 
-        # It is now safe to send image insert request
+        self._image_check_in_snapshot = {'snapshot_name': snapshot_name, 'snapshot_id': str(snapshot_source.id)}
         self._check_in_stage('imaging')
         self.logger.info(f"{self.class_name}:{self.server_name} - Beginning to image the server.")
-        if not self._create_image_from_snapshot(snapshot_source.self_link):
-            raise OperationTimeout(f'Could not create image {self.image_name}. The server remains checked out.')
+        insert_finished = self._create_image_from_snapshot(snapshot_source.self_link)
         self._check_in_stage('verifying')
-        image_project, image_name = self._production_image_target()
-        created_image = self._production_image_api(image_project).get(
-            image_name, project=image_project, fallback_to_shared=False,
-        )
-        expected_source = self.compute_image.self_link(image_name, image_project)
-        if (
-            created_image.status != 'READY'
-            or self._canonical_compute_resource(created_image.self_link)
-            != self._canonical_compute_resource(expected_source)
-        ):
-            raise OperationTimeout(f'Image {image_name} is not ready in project {image_project}. Retry check-in.')
+        try:
+            self._verify_replacement(snapshot_source)
+        except NotFound:
+            if not insert_finished:
+                raise ImageStillBuilding(MSG_WAITING_FOR_IMAGE)
+            raise
         self.logger.info(f"{self.class_name}:{self.server_name} - Completed imaging the server.")
         return True
+
+    def _verify_replacement(self, snapshot) -> None:
+        image_project, image_name = self._production_image_target()
+        try:
+            image = self._production_image_api(image_project).get(
+                image_name, project=image_project, fallback_to_shared=False,
+            )
+        except NotFound as error:
+            raise ReplacementImageMissing(str(error)) from error
+        expected = f'projects/{image_project}/global/images/{image_name}'
+        if self._canonical_compute_resource(image.self_link) == expected:
+            if image.status == 'PENDING':
+                raise ImageStillBuilding(MSG_WAITING_FOR_IMAGE)
+            if (image.status == 'READY' and snapshot.id and str(snapshot.id) == image.source_snapshot_id
+                    and self._canonical_compute_resource(image.source_snapshot)
+                    == self._canonical_compute_resource(snapshot.self_link)):
+                return
+        raise OperationTimeout(f'Image {image_name} is not ready in project {image_project} from the check-in snapshot.')
 
     def cancel(self) -> None:
         """
         Deletes instance and cancels image reservation
         """
-        self._require_image_management()
+        require_image_check_in_idle(self._require_image_management())
         self.logger.info(f'canceling image template {self.image_name} changes')
         self._write_image_operation('discard', 'cleaning_up')
         try:
@@ -574,7 +730,7 @@ class ImageTemplateManager(BaseComputeManager):
         """
         Delete production image, server, server snapshots, and image database records.
         """
-        self._require_image_management()
+        require_image_check_in_idle(self._require_image_management())
         self.logger.info(f'starting deletion process for image template {self.image_name}')
         self._write_image_operation('delete', 'deleting')
         try:
@@ -965,32 +1121,35 @@ class ImageTemplateManager(BaseComputeManager):
                     build['started_at'] = now
                 db_image['nested_build'] = build
         elif status == ImageStatus.CHECKED_IN:
-            db_image['status'] = status.value
-            db_image['state'] = ServerStates.START.value
-            db_image['in_use_by'] = None
-            db_image['dns_record'] = None
-            if image_created and db_image.get('nested') and \
-                    (db_image.get('nested_build') or {}).get('phase') == 'finalizing':
-                db_image['nested_build'] = {
-                    **db_image['nested_build'], 'phase': 'finalized', 'finalize_nonce': None, 'message': None,
-                    'updated_at': datetime.now(timezone.utc).isoformat(),
-                }
-            if image_created:
-                image_project, image_name = self._production_image_target(db_image)
-                db_image['image_exists'] = True
-                db_image['image'] = image_name
-                db_image['self_link'] = self.compute_image.self_link(image_name, image_project)
+            db_image.update(self._checked_in_fields(db_image, image_created))
 
         if ModelValidator(AgogeImageModel, log_location=self.log_name).load(db_image):
             self.db.update(collection_name=self.collection, doc_id=self.server_name, data=db_image)
 
-    def _require_image_management(self) -> None:
+    def _checked_in_fields(self, record, image_created):
+        fields = {'status': ImageStatus.CHECKED_IN.value, 'state': ServerStates.START.value,
+                  'in_use_by': None, 'dns_record': None}
+        if image_created:
+            image_project, image_name = self._production_image_target(record)
+            fields.update(image_exists=True, image=image_name,
+                          self_link=self.compute_image.self_link(image_name, image_project))
+            nested_build = record.get('nested_build') or {}
+            finalized_before_failure = (nested_build.get('phase') == 'ready'
+                                        and nested_build.get('message') == MSG_CHECK_IN_FAILED)
+            if record.get('nested') and (nested_build.get('phase') == 'finalizing' or finalized_before_failure):
+                fields['nested_build'] = {**nested_build, 'phase': 'finalized', 'finalize_nonce': None, 'message': None,
+                                          'updated_at': datetime.now(timezone.utc).isoformat()}
+        return fields
+
+    def _require_image_management(self) -> dict:
         """Shared mutations require authorization issued by the API."""
         image_record = self.db.get(collection_name=self.collection, doc_id=self.server_name)
         if not image_record:
             raise NotFound(f'No image template found with name {self.server_name}.')
         if is_shared_image(image_record, self.env.project) and not getattr(self, 'shared_edit_authorized', False):
             raise BadRequest('Shared images require administrator authorization. Copy to this site under a new name to edit.')
+
+        return image_record
 
     def _production_image_target(self, image_record: dict = None) -> tuple[str, str]:
         """Preserve an existing shared image's location; new templates save locally."""

@@ -5,6 +5,7 @@ import {
 import {FileUploadOutlined, RefreshOutlined} from '@mui/icons-material';
 import {useEffect, useRef, useState} from 'react';
 import {Link} from 'react-router-dom';
+import HttpError from '../../../Common/Errors/HttpError';
 import {labFilesService, type LabFile} from '../../../../services/LabFiles/lab-files.service';
 import {LabFileCopyDialog} from './LabFileCopyDialog';
 import {LabFileHistoryDialog} from './LabFileHistoryDialog';
@@ -51,7 +52,7 @@ const LabFiles = ({active, userId, adminSettingsPath}: {active: boolean; userId:
         setDialog(next);
     }
 
-    async function act(item: LabFile, operation: 'checkout' | 'cancel' | 'download') {
+    async function act(item: LabFile, operation: 'checkout' | 'cancel' | 'download' | 'verify') {
         if (working || loading) return;
         setWorking(fileKey(item));
         setActionError(undefined);
@@ -63,11 +64,18 @@ const LabFiles = ({active, userId, adminSettingsPath}: {active: boolean; userId:
                 if (checkedOut.current_version) await downloadLabFile(checkedOut, checkedOut.current_version);
             } else if (operation === 'cancel') {
                 updateFile(await labFilesService.cancelCheckout(item.id));
+            } else if (operation === 'verify' && item.pending_upload) {
+                updateFile(await labFilesService.verifyPendingUpload(item.id, item.pending_upload.id));
+                setNotice(`${item.pending_upload.filename} was verified and published.`);
             } else if (item.current_version) {
                 await downloadLabFile(item, item.current_version);
             }
         } catch (failure) {
-            setActionError(failure instanceof Error ? failure.message : 'Could not complete the file action. Try again.');
+            if (operation === 'verify' && failure instanceof HttpError && failure.code === 'lab_file_upload_incomplete') {
+                setActionError('Cloud Storage has no completed file for this upload yet. Resume it in the original upload dialog if it is still open. If you closed it, choose Check in to upload the file again.');
+            } else {
+                setActionError(failure instanceof Error ? failure.message : 'Could not complete the file action. Try again.');
+            }
         } finally {
             setWorking(undefined);
         }
@@ -154,6 +162,9 @@ const LabFiles = ({active, userId, adminSettingsPath}: {active: boolean; userId:
                                         {item.checkout && <Typography variant="body2" color="text.secondary">
                                             Until {formatLabFileDate(item.checkout.expires_at, true)}
                                         </Typography>}
+                                        {item.pending_upload && <Typography variant="body2" color="text.secondary">
+                                            Pending upload · {item.pending_upload.filename}
+                                        </Typography>}
                                     </TableCell>
                                     <TableCell sx={{minWidth: 230, maxWidth: 320}}>
                                         <Stack direction="row" gap={0.5} flexWrap="wrap">
@@ -167,6 +178,11 @@ const LabFiles = ({active, userId, adminSettingsPath}: {active: boolean; userId:
                                                     onClick={() => void act(item, 'checkout')}>Check out</Button>
                                             )}
                                             {item.can_edit && item.checkout?.mine && <>
+                                                {item.pending_upload && (
+                                                    <Button size="small" variant="outlined" disabled={busy}
+                                                        aria-label={`Verify and publish ${item.pending_upload.filename}`}
+                                                        onClick={() => void act(item, 'verify')}>Verify and publish</Button>
+                                                )}
                                                 <Button size="small" variant="outlined" disabled={busy}
                                                     aria-label={`Check in ${item.name}`}
                                                     onClick={() => openDialog({type: 'upload', item})}>Check in</Button>
@@ -190,7 +206,10 @@ const LabFiles = ({active, userId, adminSettingsPath}: {active: boolean; userId:
                 </TableContainer>
             )}
             {dialog?.type === 'upload' && <LabFileUploadDialog item={dialog.item} onDraft={updateFile}
-                onPublished={item => finish(item, `${item.name} was published for all connected sites.`)} onClose={() => setDialog(undefined)} />}
+                onPublished={item => finish(item, `${item.name} was published for all connected sites.`)} onClose={() => {
+                    setDialog(undefined);
+                    setReload(previous => previous + 1);
+                }} />}
             {dialog?.type === 'copy' && <LabFileCopyDialog item={dialog.item} userId={userId} copyRequests={copyRequests.current}
                 onClose={() => setDialog(undefined)}
                 onCopied={item => {

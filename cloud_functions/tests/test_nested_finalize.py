@@ -42,6 +42,14 @@ class FakeDb:
 
     def __init__(self, record):
         self.record = record
+        self.db = MagicMock()
+        self.ref = self.db.collection.return_value.document.return_value
+        self.ref.get.return_value.to_dict.side_effect = lambda: copy.deepcopy(self.record)
+
+    def transaction(self, callback):
+        tx = Mock()
+        tx.update.side_effect = lambda ref, data: self.record.update(copy.deepcopy(data))
+        return callback(tx)
 
     def get(self, collection_name, doc_id):
         assert collection_name == DbCollections.IMAGE and doc_id == 'nestlab'

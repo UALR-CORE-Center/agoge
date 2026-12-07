@@ -23,7 +23,7 @@ from common.constants.database import (
 )
 from common.constants.pub_sub import PubSub
 from common.constants.states import ImageStatus, ServerStates
-from common.utilities.image_operations import current_image_cleanup
+from common.utilities.image_operations import can_recheck_image, current_image_cleanup, require_image_check_in_idle
 from common.constants.google import ImageSource
 from common.constants.nested import ENABLE_VMX_LICENSE
 from common.constants.enumerators import ImageScopes, SnapshotTypes
@@ -139,6 +139,7 @@ class ComputeImage:
             'source_project': image_source_project(image),
             'is_shared': shared,
             'can_edit_shared': can_edit_shared,
+            'can_recheck_image': (not shared or can_edit_shared) and can_recheck_image(image),
         }
         if shared and not can_edit_shared:
             # A hidden Connect button must not leave working-server access
@@ -322,6 +323,7 @@ class ComputeImage:
     ) -> None:
         if image := self.db.get(collection_name=self.collection, doc_id=server_name):
             self._require_local_image(image)
+            require_image_check_in_idle(image)
             msg_args = {
                 self.pubsub_keys.HANDLER: str(PubSub.Handlers.CONTROL.value),
                 self.pubsub_keys.ACTION: str(PubSub.Actions.DELETE.value),
@@ -343,6 +345,7 @@ class ComputeImage:
             str(PubSub.Actions.START.value),
             str(PubSub.Actions.STOP.value),
             str(PubSub.Actions.CHECK_IN.value),
+            str(PubSub.Actions.RECHECK_CHECK_IN.value),
             str(PubSub.Actions.CHECK_OUT.value),
             str(PubSub.Actions.CANCEL.value)
         ]:
@@ -362,8 +365,18 @@ class ComputeImage:
                     image, requester,
                     confirmed=data.get('shared_edit_confirmed'),
                     require_confirmation=action in [str(PubSub.Actions.CHECK_OUT.value),
-                                                   str(PubSub.Actions.CHECK_IN.value)],
+                                                   str(PubSub.Actions.CHECK_IN.value),
+                                                   str(PubSub.Actions.RECHECK_CHECK_IN.value)],
                 )
+                if action == str(PubSub.Actions.RECHECK_CHECK_IN.value):
+                    if not can_recheck_image(image):
+                        raise Conflict(f'There is no check-in to recheck for {name}. Refresh the image status.')
+                    # Bind delayed deliveries to the attempt the API observed, including
+                    # failures written by releases that dropped the operation token.
+                    operation = image['image_operation']
+                    msg_args['image_check_in_id'] = operation.get('token') or operation['updated_at']
+                else:
+                    require_image_check_in_idle(image)
                 if (action == str(PubSub.Actions.CHECK_OUT.value)
                         and current_image_cleanup(image.get('image_operation') or {})):
                     raise Conflict(f'Agoge is still removing the editing server for {name}. Try again after cleanup.')
@@ -478,6 +491,7 @@ class ComputeImage:
         if image := self.db.get(collection_name=self.collection, doc_id=image_name):
             self._authorize_image_edit(image, requester, confirmed=json_data.get('shared_edit_confirmed'),
                                        require_confirmation=True)
+            updated_fields = set()
             for key in form_keys:
                 if new_value := json_data.get(key):
                     try:
@@ -505,6 +519,7 @@ class ComputeImage:
                             image[key] = self._sanitize_labels(new_value)
                         else:
                             image[key] = str(new_value)
+                        updated_fields.add('add_disk' if key == 'disk_size' else key)
                     except ValueError as e:
                         self.logger.error(
                             f"{self.class_name}:update_image - ignoring key {key} "
@@ -513,7 +528,11 @@ class ComputeImage:
                         )
             try:
                 validated = AgogeImageModel(**image)
-                self.db.update(collection_name=self.collection, doc_id=image_name, data=validated.firestore_dump())
+                # Check-in workers may complete while settings are being edited. Only
+                # write the fields supplied by this request so runtime state is preserved.
+                if updated_fields:
+                    self.db.update(collection_name=self.collection, doc_id=image_name,
+                                   data=validated.model_dump(include=updated_fields))
             except ValidationError as e:
                 raise AgogeValidationError(message=str(e))
         else:

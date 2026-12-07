@@ -943,7 +943,7 @@ class NestedImageCreateRequest(BaseModel):
 class ImageOperationModel(BaseModel):
     action: Literal['check_out', 'check_in', 'discard', 'delete']
     phase: Literal['provisioning', 'stopping', 'snapshotting', 'replacing_image', 'imaging',
-                   'verifying', 'cleaning_up', 'deleting', 'failed']
+                   'verifying', 'waiting_for_image', 'cleaning_up', 'deleting', 'failed']
     updated_at: str
     message: Optional[str] = None
 
@@ -985,10 +985,11 @@ class AgogeImageModel(BaseModel):
     is_shared: bool = False
     source_project: Optional[str] = None
     can_edit_shared: bool = False
+    can_recheck_image: bool = False
 
     def firestore_dump(self) -> dict:
         """model_dump() for writing the whole record: Firestore rejects nested.exposures' arrays of arrays."""
-        record = self.model_dump(exclude={'image_operation'})
+        record = self.model_dump(exclude={'image_operation', 'can_recheck_image'})
         if record.get('nested'):
             record['nested']['exposures'] = [{'guest': guest, 'nic': nic}
                                              for guest, nic in record['nested']['exposures']]

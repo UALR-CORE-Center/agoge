@@ -135,7 +135,14 @@ def begin_lab_file_upload(
 
 @lab_files_router.post('/{file_id}/uploads/{upload_id}/complete/')
 def complete_lab_file_upload(file_id: FileId, upload_id: FileId, user: Teacher, files: Files) -> AgogeResponse:
-    return AgogeResponse(data=files.finish_upload(file_id, upload_id, user))
+    try:
+        item = files.finish_upload(file_id, upload_id, user)
+    except NotReady as error:
+        # The browser can resume this same transfer when the object is still missing.
+        # Other conflicts, such as a replaced checkout, cannot safely resume.
+        raise HTTPException(409, detail={'code': 'lab_file_upload_incomplete', 'message': str(error)},
+                            headers=NO_STORE) from None
+    return AgogeResponse(data=item)
 
 
 @lab_files_router.get('/{file_id}/versions/')

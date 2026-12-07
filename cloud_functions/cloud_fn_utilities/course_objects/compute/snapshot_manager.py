@@ -18,6 +18,7 @@ from common.utilities.gcp.compute.compute_machine_type import disk_type_for
 from common.utilities.gcp.compute.image_ownership import is_shared_image
 from common.utilities.gcp.compute.resources.attached_disk_resource import AttachedDiskResource
 from common.utilities.id_generator import IdGenerator
+from common.utilities.image_operations import require_image_check_in_idle
 from common.utilities.timestamps import Timestamps
 
 
@@ -427,6 +428,7 @@ class SnapshotManager(BaseComputeManager):
             raise NotFound(f'No image template found with name {self.server_name}.')
         if is_shared_image(image_record, self.env.project) and not getattr(self, 'shared_edit_authorized', False):
             raise BadRequest('Shared images require administrator authorization. Copy to this site under a new name to edit.')
+        require_image_check_in_idle(image_record)
 
     def _get_attached_disk(
         self,

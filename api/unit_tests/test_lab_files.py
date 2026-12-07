@@ -218,6 +218,20 @@ def test_cancelled_first_upload_keeps_recoverable_draft(lab_files):
     assert publish(site, file_id)['current_version']['number'] == 1
 
 
+def test_only_active_checkout_owner_can_recover_pending_upload_from_catalog(lab_files):
+    site, _, clock = lab_files
+    file_id = site.create(OWNER, FILE_FIELDS)['id']
+    publish(site, file_id)
+    site.checkout(file_id, OWNER)
+    pending = start(site, file_id)
+
+    assert site.list_files(OWNER)[0]['pending_upload'] == {'id': pending, 'filename': UPLOAD_FIELDS['filename']}
+    assert 'pending_upload' not in site.list_files(OTHER)[0]
+    assert 'pending_upload' not in another_site(site).list_files(OWNER)[0]
+    clock.now += CHECKOUT_DURATION
+    assert 'pending_upload' not in site.list_files(OWNER)[0]
+
+
 def test_publish_rechecks_checkout_after_verifying_storage(lab_files):
     site, storage, _ = lab_files
     file_id = site.create(OWNER, FILE_FIELDS)['id']

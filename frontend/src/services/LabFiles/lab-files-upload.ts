@@ -33,6 +33,7 @@ const chunkAlignment = 256 * 1024;
 const largestChunk = 8 * 1024 * 1024;
 const targetChunkSeconds = 20;
 const inactivityMs = 45_000;
+const finalResponseMs = 2 * 60_000;
 const recoveryWindowMs = 10 * 60_000;
 const maxChunkFailures = 6;
 const maxProbeFailures = 10;
@@ -54,7 +55,7 @@ type StorageResponse = {status: number; range: string | null; retryAfter: string
 type TransferResult = StorageResponse | LabFileUploadError;
 
 function networkFailure(): LabFileUploadError {
-    return new LabFileUploadError("network", "The browser could not reach Cloud Storage. Check your connection or the site's browser upload configuration.");
+    return new LabFileUploadError("network", "The browser did not receive a response from Cloud Storage.");
 }
 
 function putUploadRange(
@@ -63,6 +64,7 @@ function putUploadRange(
     body: Blob,
     signal?: AbortSignal,
     onSent?: (bytes: number) => void,
+    finalChunk = false,
 ): Promise<TransferResult> {
     signal?.throwIfAborted();
     return new Promise((resolve, reject) => {
@@ -95,7 +97,7 @@ function putUploadRange(
             timer = setTimeout(() => {
                 finish(new LabFileUploadError("inactivity", "Cloud Storage stopped responding to the upload."));
                 xhr.abort();
-            }, inactivityMs);
+            }, finalChunk && sent === body.size ? finalResponseMs : inactivityMs);
         };
 
         try {
@@ -128,17 +130,10 @@ function putUploadRange(
     });
 }
 
-function confirmedOffset(response: StorageResponse, previous: number, attempted: number): number {
+function confirmedOffset(response: StorageResponse, previous: number, attempted: number): number | undefined {
     const match = response.range?.match(/^bytes=0-(\d+)$/i);
     const received = response.range === null ? 0 : Number(match?.[1]) + 1;
-    if (!Number.isSafeInteger(received) || received < previous || received > attempted) {
-        throw new LabFileUploadError(
-            "acknowledgment",
-            "The browser could not read a valid saved upload range from Cloud Storage. Check the site's browser upload configuration and retry.",
-            response.status,
-        );
-    }
-    return received;
+    if (Number.isSafeInteger(received) && received >= previous && received <= attempted) return received;
 }
 
 function backoffMs(attempt: number): number {
@@ -226,9 +221,17 @@ function chunkSizeForRate(bytesPerSecond: number): number {
     return Math.min(largestChunk, Math.max(chunkAlignment, aligned));
 }
 
-export async function sendLabFile(
-    blob: Blob, uploadUrl: string, {signal, onProgress}: LabFileUploadOptions = {}, resume = false, lastConfirmed = 0,
-): Promise<void> {
+interface TransferOptions<T> extends LabFileUploadOptions {
+    finishIfStored?: (transferError: LabFileUploadError) => Promise<T | undefined>;
+}
+
+export async function sendLabFile<T = never>(
+    blob: Blob,
+    uploadUrl: string,
+    {signal, onProgress, finishIfStored}: TransferOptions<T> = {},
+    resume = false,
+    lastConfirmed = 0,
+): Promise<T | undefined> {
     signal?.throwIfAborted();
     const url = validateSessionUrl(uploadUrl);
     let offset = resume ? lastConfirmed : 0;
@@ -263,12 +266,16 @@ export async function sendLabFile(
             report("uploading", {
                 sent: offset + sent,
                 bytesPerSecond: elapsedSeconds >= 0.25 ? sent / elapsedSeconds : bytesPerSecond,
+                message: offset + sent === blob.size ? "Waiting for Cloud Storage to confirm the final chunk." : undefined,
             });
-        });
+        }, !probe && end === blob.size);
         signal?.throwIfAborted();
 
         let error: LabFileUploadError;
         let retryAfter = 0;
+        let retryable = true;
+        const received = !(response instanceof LabFileUploadError) && response.status === 308
+            ? confirmedOffset(response, offset, attempted) : undefined;
         if (response instanceof LabFileUploadError) {
             error = response;
         } else if (response.status === 200 || response.status === 201) {
@@ -278,8 +285,7 @@ export async function sendLabFile(
             offset = blob.size;
             report("uploading", {sent: offset});
             return;
-        } else if (response.status === 308) {
-            const received = confirmedOffset(response, offset, attempted);
+        } else if (received !== undefined) {
             const advanced = received > offset;
             if (advanced) {
                 const seconds = (Date.now() - started) / 1_000;
@@ -297,11 +303,26 @@ export async function sendLabFile(
                 continue;
             }
             error = new LabFileUploadError("acknowledgment", "Cloud Storage has not confirmed more upload progress. If this repeats, check the site's browser upload configuration.", response.status);
+        } else if (response.status === 308) {
+            retryable = false;
+            error = new LabFileUploadError(
+                "acknowledgment",
+                "The browser could not read a valid saved upload range from Cloud Storage. Check the site's browser upload configuration and retry.",
+                response.status,
+            );
         } else {
             error = storageRejection(response.status);
-            if (response.status !== 408 && response.status !== 429 && (response.status < 500 || response.status >= 600)) throw error;
+            retryable = response.status === 408 || response.status === 429 || (response.status >= 500 && response.status < 600);
             retryAfter = retryAfterMs(response.retryAfter);
         }
+
+        // The final PUT can commit even when its acknowledgment and subsequent session probes fail.
+        if (attempted === blob.size && finishIfStored && (browserOnline() || !retryable)) {
+            report("verifying", {message: "Agoge is checking the stored file's size and checksum before publishing."});
+            const published = await finishIfStored(error);
+            if (published !== undefined) return published;
+        }
+        if (!retryable) throw error;
 
         recoveryDeadline ??= Date.now() + recoveryWindowMs;
         const attempt = probe ? ++probeFailures : ++chunkFailures;

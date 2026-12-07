@@ -6,7 +6,7 @@ from fastapi import (
     Response
 )
 
-from common.exceptions import NotFound, BadRequest, AgogeValidationError, Unauthorized
+from common.exceptions import NotFound, BadRequest, AgogeValidationError, Conflict, Unauthorized
 from common.models.response import SnapshotListResponse, AgogeResponse, SnapshotResponse
 from common.models.users import AgogeUser
 from common.utilities.gcp.cloud_logger import Logger, LoggerNames
@@ -86,6 +86,8 @@ async def process_snapshot_list_action(
         logger.info(f'POST request initiated by {current_user.uid}', **log_args)
         ComputeSnapshot(env_dict=env_dict).process_action_on_list(json_data, requester=current_user)
         return Response(status_code=200)
+    except Conflict as e:
+        raise HTTPException(status_code=409, detail=e.message)
     except BadRequest as e:
         logger.error(f'action on list failed with reason: {e.message}', **log_args)
         raise HTTPException(status_code=400, detail=e.message)
@@ -120,6 +122,8 @@ async def process_snapshot_action(
                 requester=current_user,
             )
             return Response(status_code=200)
+        except Conflict as e:
+            raise HTTPException(status_code=409, detail=e.message)
         except NotFound as e:
             logger.error(e.message, **log_args)
             raise HTTPException(status_code=404, detail=e.message)
