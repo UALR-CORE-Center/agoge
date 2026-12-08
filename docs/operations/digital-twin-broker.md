@@ -8,6 +8,8 @@ control. The Dynamic Security management identity administers accounts for
 every Agoge site on that broker. See the
 [Connected Lab architecture](connected-lab-architecture.md).
 
+An existing broker VM in the shared project can be registered in the [shared server manager](shared-server-manager.md) for maintenance checkout. Use the broker configuration below for MQTT listeners, TLS and session accounts.
+
 ## Configure Mosquitto
 
 1. Provide a native MQTT listener over TLS, typically on port 8883 with a DNS

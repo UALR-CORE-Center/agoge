@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block main %}
+  <div class="heading"><div>
+    <h1>Shared servers</h1>
+    <p>Project <code>{{ project }}</code></p>
+  </div><a class="button secondary" href="/">Refresh status</a></div>
+  <p class="intro">Check out a running server to maintain it. Changes take effect on the live server. Check in when you finish so another administrator can take over.</p>
+  <div class="servers">
+  {% for server in servers %}
+    <section id="{{ server.key }}" aria-labelledby="{{ server.key }}-title">
+      <div class="section-heading">
+        <h2 id="{{ server.key }}-title">{{ server.name }}</h2>
+        <span class="status {% if server.vm_status == 'RUNNING' %}running{% endif %}">{{ vm_status.get(server.vm_status, server.vm_status|capitalize) }}</span>
+      </div>
+      {% if server.configured %}
+        <dl><dt>Instance</dt><dd><code>{{ server.instance }}</code></dd>
+          <dt>Zone</dt><dd>{{ server.zone }}</dd>
+          <dt>Checkout</dt><dd>{% if server.mine %}Checked out by you{% elif server.owner %}Checked out by {{ server.owner }}{% elif server.vm_status == 'RUNNING' %}Available{% else %}No active checkout{% endif %}
+            {% if server.checked_out_at %}<small>{{ server.checked_out_at|utc_time }}</small>{% endif %}</dd>
+          {% if server.last_checkin_by %}
+          <dt>Last {{ 'release' if server.last_action == 'release' else 'check-in' }}</dt>
+          <dd>{{ server.last_checkin_by }}{% if server.last_action == 'release' and server.previous_owner %} released {{ server.previous_owner }}’s checkout{% endif %}
+            <small>{{ server.last_checkin_at|utc_time }}</small></dd>{% endif %}
+        </dl>
+      {% endif %}
+      {% if server.vm_status == 'NOT_CONFIGURED' %}
+      <p>Register this server in the shared project setup to enable maintenance.</p>
+      {% elif server.vm_status == 'MISSING' %}
+      <p>Check the registered instance name and zone in the shared project setup.</p>
+      {% elif server.vm_status == 'REPLACED' %}
+      <p>The instance changed during checkout. Release the old checkout and verify the replacement before editing.</p>
+      {% elif server.vm_status == 'UNVERIFIED' %}
+      <p>Verify the registered WireGuard instance and its <code>agoge-role=wireguard-hub</code> label in the shared project setup.</p>
+      {% elif server.vm_status == 'UNAVAILABLE' %}
+      <p>Refresh to retry the status check. Verify the manager can read the shared instance if the error persists.</p>
+      {% elif server.vm_status == 'TERMINATED' %}
+      <p>Start this server in Compute Engine before checking it out.</p>
+      {% endif %}
+      {% if server.mine and server.vm_status == 'RUNNING' %}
+        <div class="access"><h3>Connect through IAP</h3>
+        <p>Run this command in <a href="https://shell.cloud.google.com/" target="_blank" rel="noopener noreferrer">Cloud Shell</a> or your terminal using an account with SSH and IAP access.</p>
+        <pre tabindex="0"><code>{{ ssh_command(server) }}</code></pre></div>
+      {% endif %}
+      <div class="actions">
+        {% if server.mine or (server.vm_status == 'RUNNING' and not server.owner) %}
+          {% set action = 'checkin' if server.mine else 'checkout' %}
+          <form method="post" action="{{ url_for('update', key=server.key, action=action) }}">
+            <input type="hidden" name="revision" value="{{ server.revision }}">
+            <button type="submit">{{ 'Check in' if server.mine else 'Check out' }} {{ server.name }}</button>
+          </form>
+        {% elif server.owner %}
+          <a class="button secondary" href="{{ url_for('confirm_release', key=server.key) }}">Release checkout…</a>
+        {% endif %}
+      </div>
+    </section>
+  {% endfor %}
+  </div>
+{% endblock %}

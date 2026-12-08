@@ -36,6 +36,11 @@ def main():
       2. Managing gcloud account and environment selection.
       3. Displaying and processing menu options for various setup tasks.
     """
+    if sys.argv[1:2] == ['shared-servers']:
+        from cloud_deployment.operations.app_install_updates.shared_server_setup import cli
+        cli(sys.argv[2:])
+        return
+
     if sys.argv[1:2] == ['guacamole-tls']:
         from cloud_deployment.operations.guacamole_image_management.shared_tls_setup import cli
 
@@ -45,7 +50,8 @@ def main():
     # Parse arguments
     parser = ArgumentParser(
         formatter_class=ArgumentDefaultsHelpFormatter,
-        epilog='Run setup.py guacamole-tls --help for shared certificate deployment and migration.',
+        epilog='Run setup.py shared-servers --help to deploy the central management service, or '
+               'setup.py guacamole-tls --help for shared certificates.',
     )
     parser.add_argument(
         "-s",
@@ -114,8 +120,12 @@ def main():
         env_manager.display_menu()
         return
     env_manager.load_configurations()
-    env_manager.display_menu()
-    selected_env = env_manager.select_environment()
+    env_manager.display_menu(include_shared_servers=True)
+    selected_env = env_manager.select_environment(include_shared_servers=True)
+    if selected_env is None:
+        from cloud_deployment.operations.app_install_updates.shared_server_setup import interactive
+        interactive()
+        return
     project_id = env_manager.switch_environment(selected_env)
     ui.banner("Session", None, {
         "Environment": selected_env, "Project": project_id,

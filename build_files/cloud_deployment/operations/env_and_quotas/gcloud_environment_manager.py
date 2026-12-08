@@ -320,29 +320,33 @@ class GcloudEnvironmentManager:
                 "serviceusage.services.use on that project."
             )
 
-    def display_menu(self):
+    def display_menu(self, *, include_shared_servers=False):
         """Display a menu of environments for user selection."""
         if not self.configurations:
             self.load_configurations()
-        ui.menu("Environments", enumerate(self.configurations.keys(), start=1))
+        rows = list(enumerate(self.configurations.keys(), start=1))
+        if include_shared_servers:
+            rows.insert(0, (0, "Central shared servers (WireGuard and MQTT)"))
+        ui.menu("Environments", rows)
 
-    def select_environment(self):
+    def select_environment(self, *, include_shared_servers=False):
         """Prompt the user to select an environment by number."""
         if not self.configurations:
             self.load_configurations()
         keys = list(self.configurations.keys())
-        if not keys:
+        if not keys and not include_shared_servers:
             raise AgogeValidationError('No visible environments. Use --show-environment PROJECT_ID to restore one.')
+        options = f"{0 if include_shared_servers else 1}-{len(keys)}"
         while True:
             try:
                 choice = int(
-                    ui.prompt(f"Select an environment (1-{len(keys)}):")
+                    ui.prompt(f"Select an environment ({options}):")
                 ) - 1
+                if include_shared_servers and choice == -1:
+                    return None
                 if 0 <= choice < len(keys):
                     return keys[choice]
-                ui.error(
-                    f"Invalid choice. Pick 1-{len(keys)}."
-                )
+                ui.error(f"Invalid choice. Pick {options}.")
             except ValueError:
                 ui.error(f"Invalid input. Enter a number.")
 

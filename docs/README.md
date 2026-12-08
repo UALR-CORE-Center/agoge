@@ -17,6 +17,7 @@ These pages describe the interface and workflows in the matching deployed revisi
 - [Register existing GCP server images](operations/import-server-images.md)
 - [Optional rubric support and troubleshooting](troubleshooting/rubric-generation.md)
 - [Project overview and deployment](../README.md)
+- [Set up the shared server manager and WireGuard hub](operations/shared-server-manager.md)
 - [Shared project setup and API secrets](operations/shared-project-setup.md)
 - [Firebase authentication setup and troubleshooting](operations/firebase-authentication.md)
 - [Community WireGuard example](examples/community-wireguard.md)

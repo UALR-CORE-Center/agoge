@@ -1,0 +1,182 @@
+from unittest.mock import Mock, patch
+
+import pytest
+from google.auth.exceptions import TransportError
+
+from shared_manager import main
+from shared_manager.lifecycle import LifecycleConflict
+
+ORIGIN = "https://agoge-shared-manager-123.us-central1.run.app"
+ENTRY = "https://app.example.org"
+AUDIENCE = "/projects/123/locations/us-central1/services/agoge-shared-manager"
+ASSERTION = {"X-Goog-IAP-JWT-Assertion": "signed"}
+FORM = {**ASSERTION, "Origin": ORIGIN}
+PATH = "/_shared/servers/wireguard/checkout"
+
+
+def record(key="wireguard", **overrides):
+    return {
+        "key": key, "name": "WireGuard hub" if key == "wireguard" else "MQTT broker",
+        "instance": "test-vm", "zone": "us-central1-a", "project": "central",
+        "configured": True, "vm_status": "RUNNING", "owner": "", "mine": False,
+        "revision": 2, "checked_out_at": None, "last_checkin_by": "",
+        **overrides,
+    }
+
+
+@pytest.fixture
+def setup(monkeypatch):
+    for key, value in {
+        "AGOGE_SHARED_PROJECT": "central", "AGOGE_IAP_AUDIENCE": AUDIENCE,
+        "AGOGE_PUBLIC_ORIGIN": ORIGIN, "AGOGE_APP_ORIGIN": ENTRY,
+    }.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(main, "runtime_project", lambda: "central")
+    manager = Mock()
+    manager.list_servers.return_value = [record("mqtt"), record()]
+    monkeypatch.setattr(main.SharedServers, "from_env", lambda: manager)
+    return manager
+
+
+@pytest.fixture
+def web(setup, monkeypatch):
+    verifier = Mock(return_value={"sub": "id-1", "email": "user@example.org", "iss": main.IAP_ISSUER})
+    monkeypatch.setattr(main.id_token, "verify_token", verifier)
+    app = main.create_app()
+    app.config.update(TESTING=True)
+    return app.test_client(), setup, verifier
+
+
+def test_manager_rejects_all_requests_to_tenant_or_unknown_hosts(web):
+    client, manager, _ = web
+    page = client.get("/?next=https://evil.example", base_url=ENTRY)
+    assert page.status_code == 404
+    assert "Location" not in page.headers
+    assert client.get("/_shared/servers/wireguard/release", base_url=ENTRY, headers=ASSERTION).status_code == 404
+    assert client.post(PATH, base_url=ENTRY, headers=FORM, data={"revision": 2}).status_code == 404
+    assert client.get("/", base_url="https://attacker.example", headers={
+        **ASSERTION, "X-Forwarded-Host": ORIGIN.split("//")[1],
+    }).status_code == 404
+    manager.list_servers.assert_not_called()
+    manager.checkout.assert_not_called()
+
+
+def test_dashboard_checks_signed_identity_for_exact_service_and_displays_two_targets(web):
+    client, manager, verifier = web
+    page = client.get("/", base_url=ORIGIN, headers=ASSERTION)
+    assert page.status_code == 200
+    for text in ("Shared servers", "MQTT broker", "WireGuard hub", "Check out WireGuard hub"):
+        assert text in page.text
+    assert "gcloud compute ssh" not in page.text
+    manager.list_servers.assert_called_once_with("id-1")
+    assert verifier.call_args.kwargs == {"audience": AUDIENCE, "certs_url": main.IAP_CERTS_URL}
+    assert page.headers["Referrer-Policy"] == "same-origin"
+    assert page.headers["Cache-Control"] == "no-store"
+
+
+def test_plain_headers_wrong_issuer_or_failed_signature_do_not_authenticate(web):
+    client, manager, verifier = web
+    assert client.get("/", base_url=ORIGIN, headers={"X-Goog-Authenticated-User-Email": "admin"}).status_code == 403
+    for change in ({"iss": "another-issuer"}, {"sub": ""}, {"email": ""}):
+        verifier.return_value = {"sub": "id-1", "email": "ok@example.org", "iss": main.IAP_ISSUER, **change}
+        assert client.get("/", base_url=ORIGIN, headers=ASSERTION).status_code == 403
+    verifier.side_effect = ValueError("bad signature or audience")
+    assert client.get("/", base_url=ORIGIN, headers=ASSERTION).status_code == 403
+    verifier.side_effect = TransportError("key service unavailable")
+    assert client.get("/", base_url=ORIGIN, headers=ASSERTION).status_code == 503
+    manager.list_servers.assert_not_called()
+
+
+def test_own_checkout_exposes_iap_command_and_external_shell_link(web):
+    client, manager, _ = web
+    manager.list_servers.return_value = [record(mine=True, owner="user@example.org")]
+    page = client.get("/", base_url=ORIGIN, headers=ASSERTION)
+    assert "Checked out by you" in page.text
+    assert "gcloud compute ssh test-vm --tunnel-through-iap --project=central --zone=us-central1-a" in page.text
+    assert "Check in WireGuard hub" in page.text
+    manager.list_servers.return_value = [record(owner="other@example.org")]
+    assert "gcloud compute ssh" not in client.get("/", base_url=ORIGIN, headers=ASSERTION).text
+
+
+def test_form_rejects_cross_origin_missing_null_and_unexpected_fields(web):
+    client, manager, _ = web
+    for origin in (None, "null", ENTRY, "https://evil.example"):
+        headers = {**ASSERTION, **({"Origin": origin} if origin is not None else {})}
+        assert client.post(PATH, base_url=ORIGIN, headers=headers, data={"revision": "2"}).status_code == 403
+    for bad in ({}, {"revision": "-1"}, {"revision": "abc"}, {"revision": ["2", "3"]},
+                {"revision": "2", "project": "tenant"}):
+        assert client.post(PATH, base_url=ORIGIN, headers=FORM, data=bad).status_code == 400
+    assert client.post(PATH, base_url=ORIGIN, headers=FORM, json={"revision": 2}).status_code == 400
+    assert client.post("/_shared/servers/tenant/checkout", base_url=ORIGIN, headers=FORM).status_code == 404
+    assert client.post("/_shared/servers/wireguard/delete", base_url=ORIGIN, headers=FORM).status_code == 404
+    manager.checkout.assert_not_called()
+
+
+def test_checkout_redirects_and_uses_only_verified_actor(web):
+    client, manager, _ = web
+    result = client.post(PATH, base_url=ORIGIN, data={"revision": 2}, headers={
+        **FORM, "X-Goog-Authenticated-User-Email": "spoofed@example.com",
+    })
+    assert result.status_code == 303 and result.location == "/#wireguard"
+    manager.checkout.assert_called_once_with("wireguard", "id-1", "user@example.org", 2)
+    manager.checkout.side_effect = LifecycleConflict("stale")
+    assert client.post(PATH, base_url=ORIGIN, data={"revision": 2}, headers=FORM).status_code == 409
+
+
+def test_release_confirmation_is_bound_to_revision_and_allows_stopped_owner_checkin(web):
+    client, manager, _ = web
+    target = "/_shared/servers/wireguard/release"
+    manager.list_servers.return_value = [record(owner="old@example.org", revision=4)]
+    page = client.get(target, base_url=ORIGIN, headers=ASSERTION)
+    assert page.status_code == 200 and "old@example.org" in page.text and 'value="4"' in page.text
+    manager.release.assert_not_called()
+    assert client.post(target, base_url=ORIGIN, data={"revision": 4}, headers=FORM).status_code == 400
+    assert client.post(target, base_url=ORIGIN, data={"revision": 4, "confirm": "release"}, headers=FORM).status_code == 303
+    manager.release.assert_called_once_with("wireguard", "id-1", "user@example.org", 4)
+    manager.list_servers.return_value = [record(mine=True, owner="user@example.org", vm_status="TERMINATED")]
+    page = client.get("/", base_url=ORIGIN, headers=ASSERTION)
+    assert "Check in WireGuard hub" in page.text and "gcloud compute ssh" not in page.text
+    assert client.get(target, base_url=ORIGIN, headers=ASSERTION).status_code == 409
+
+
+def test_service_fails_closed_if_project_origin_or_audience_is_wrong(setup, monkeypatch):
+    with patch.object(main, "runtime_project", return_value="tenant"):
+        with pytest.raises(RuntimeError, match="shared project"):
+            main.create_app()
+    monkeypatch.setenv("AGOGE_PUBLIC_ORIGIN", ENTRY + ":443")
+    with pytest.raises(RuntimeError, match="separate origins"):
+        main.create_app()
+    monkeypatch.setenv("AGOGE_PUBLIC_ORIGIN", ORIGIN)
+    monkeypatch.setenv("AGOGE_IAP_AUDIENCE", "")
+    with pytest.raises(RuntimeError, match="audience"):
+        main.create_app()
+
+
+def test_google_verifier_requires_a_signed_iap_token_for_this_service():
+    import json
+    import time
+
+    from google.auth import crypt, jwt
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    private_key = ec.generate_private_key(ec.SECP256R1())
+    pem = private_key.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo,
+    ).decode()
+    transport = Mock(return_value=Mock(status=200, data=json.dumps({"test-key": pem}).encode()))
+    now = int(time.time())
+    claims = {"iss": main.IAP_ISSUER, "sub": "id-1", "email": "user@example.org",
+              "iat": now - 10, "exp": now + 120, "aud": AUDIENCE}
+
+    def sign(payload, key=private_key):
+        return jwt.encode(crypt.ES256Signer(key, key_id="test-key"), payload)
+
+    assert main.signed_identity(sign(claims), AUDIENCE, transport) == ("id-1", "user@example.org")
+    for token in (
+        sign({**claims, "aud": "/projects/123/locations/us-central1/services/tenant"}),
+        sign({**claims, "exp": now - 1}),
+        sign(claims, key=ec.generate_private_key(ec.SECP256R1())),
+    ):
+        with pytest.raises((ValueError, main.auth_errors.GoogleAuthError)):
+            main.signed_identity(token, AUDIENCE, transport)

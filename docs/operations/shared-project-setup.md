@@ -2,6 +2,8 @@
 
 Run `python setup.py`, select the tenant project, and open **Environment & Quotas → Synchronize Environment Variables**. Choose **All** for a new installation or **Specific** to change one setting.
 
+To deploy the administrator interface at the app hostname’s root and provision the central WireGuard VM, follow [Shared server manager and WireGuard hub](shared-server-manager.md).
+
 ## Shared hosting settings
 
 The normal setup flow asks for `parent_project`, `parent_dnszone`, `parent_dns_suffix`, and `project_path`. It no longer asks for `dns_suffix`, `dnszone` (sometimes called `dns_zone`), `app_sub_domain`, `main_app_url`, or `firebase_auth_domain`. The old `firebase_auth_subdomain` name is not used by the application.

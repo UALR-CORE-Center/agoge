@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}Release checkout{% endblock %}
+{% block main %}
+  <h1>Release checkout?</h1>
+  <p><strong>{{ server.owner }}</strong> holds the checkout on <strong>{{ server.name }}</strong> in <code>{{ project }}</code>.</p>
+  <p>Confirm that maintenance has finished. Releasing the checkout allows another administrator to take over. Existing SSH sessions can remain connected.</p>
+  <form class="actions" method="post" action="{{ url_for('update', key=server.key, action='release') }}">
+    <input type="hidden" name="revision" value="{{ server.revision }}">
+    <input type="hidden" name="confirm" value="release">
+    <button type="submit">Release {{ server.name }} checkout</button>
+    <a class="button secondary" href="{{ url_for('dashboard', _anchor=server.key) }}">Cancel</a>
+  </form>
+{% endblock %}
