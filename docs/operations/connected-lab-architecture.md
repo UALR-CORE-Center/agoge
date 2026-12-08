@@ -34,20 +34,19 @@ gateway provisioning, and readiness checks.
 
 The instructor starts a digital twin session for the external environment. The
 publisher on the equipment or simulator sends telemetry to a shared MQTT broker.
-Multiple authorized VR headsets can subscribe to the same session and each receive
+Multiple VR headsets can join with the site's active code and each receive
 its telemetry. The Digital Twin Only session uses zero per-lab cloud VMs,
 WireGuard gateways, and Guacamole proxies. The Agoge application and shared
 broker serve all sessions.
 
-[![Agoge provisions MQTT access. The instructor shares the Lab Connection ID and authorized headsets subscribe to the lab publisher’s telemetry.](../assets/connected-lab-architecture/digital-twin-only.png)](../assets/connected-lab-architecture/digital-twin-only.png)
+[![Agoge provisions MQTT access. The instructor shares the headset join link and Lab Connection ID, and headsets subscribe to the publisher’s telemetry.](../assets/connected-lab-architecture/digital-twin-only.png)](../assets/connected-lab-architecture/digital-twin-only.png)
 
 [Mermaid source for the Digital Twin Only diagram](../assets/connected-lab-architecture/digital-twin-only.mmd)
 
 Agoge displays the Digital Twin Only **Lab Connection ID** only on the
-instructor page. The instructor shares that ID with students to enter in their
-headset. A compatible headset client joins through the configured Agoge site
-using an approved viewer account. The publisher can send telemetry for the
-session and authorized headsets can subscribe to it.
+instructor page. Students open the site's `/digital-twins/join/` link in their
+headset browsers and enter the code. The API exchanges the active code for
+MQTT credentials scoped to receiving that session's telemetry.
 
 ## Connected cloud lab with digital twin
 
@@ -125,8 +124,8 @@ namespace even when the five-digit number is reused.
 
 The deployment administrator configures the shared TLS broker once for the site.
 The instructor can retrieve the publisher settings from the active session in
-**Connected Labs** and give them to the lab operator. Students receive the ID
-and use their own approved viewer account.
+**Connected Labs** and give them to the lab operator. Students receive the
+headset join link and enter the five-digit code without signing in.
 
 A standalone session ends at its scheduled expiration or when the instructor
 ends it. A hybrid session can run through the expiration of its associated

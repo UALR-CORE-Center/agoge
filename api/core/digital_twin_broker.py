@@ -80,6 +80,11 @@ class DigitalTwinBroker:
         password = hmac.new(self._credential_key, username.encode(), hashlib.sha256).hexdigest()
         return BrokerCredentials(username, password)
 
+    def receipt_token(self, project: str, session_id: str, device_id: str) -> str:
+        # Separate headset reporting credentials from every MQTT role.
+        message = f'agoge-headset-receipt:{project}:{session_id}:{device_id}'.encode()
+        return hmac.new(self._credential_key, message, hashlib.sha256).hexdigest()
+
     def provision(self, session_id: str, topic_root: str) -> None:
         if not TOPIC_ROOT.fullmatch(topic_root) or not topic_root.endswith(f"/{session_id}"):
             raise ValueError("Invalid digital twin topic root.")

@@ -1,3 +1,5 @@
+import secrets
+
 from common.constants.database import DbCollections
 from common.exceptions import BadRequest
 
@@ -20,6 +22,22 @@ class LabConnectionNumberPool:
     def twin_claim(self, number):
         return self.client.collection(DbCollections.DIGITAL_TWIN_CONNECTION.value).document(number)
 
+    def wrap(self, number):
+        return self.minimum + (number - self.minimum) % (self.maximum - self.minimum + 1)
+
+    def random_start(self):
+        return self.minimum + secrets.randbelow(self.maximum - self.minimum + 1)
+
+    def scan_from(self, transaction, start, limit):
+        endpoints = self.client.collection(DbCollections.WIREGUARD_ENDPOINT.value)
+        for offset in range(limit):
+            candidate = str(self.wrap(start + offset))
+            if endpoints.document(candidate).get(transaction=transaction).exists:
+                continue
+            if not self.twin_claim(candidate).get(transaction=transaction).exists:
+                return candidate
+        return None
+
     def scan(self, transaction, limit):
         """Find a free number and advance the cursor in the caller's transaction.
 
@@ -33,17 +51,7 @@ class LabConnectionNumberPool:
         if not self.minimum <= next_number <= self.maximum:
             next_number = self.minimum
 
-        endpoints = self.client.collection(DbCollections.WIREGUARD_ENDPOINT.value)
-        available = None
-        for _ in range(limit):
-            candidate = str(next_number)
-            next_number = self.minimum if next_number == self.maximum else next_number + 1
-            if endpoints.document(candidate).get(transaction=transaction).exists:
-                continue
-            if self.twin_claim(candidate).get(transaction=transaction).exists:
-                continue
-            available = candidate
-            break
-
-        transaction.set(self.cursor, {'next_number': next_number})
+        available = self.scan_from(transaction, next_number, limit)
+        next_number = int(available) + 1 if available else next_number + limit
+        transaction.set(self.cursor, {'next_number': self.wrap(next_number)})
         return available

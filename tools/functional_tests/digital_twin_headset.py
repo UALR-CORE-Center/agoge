@@ -1,7 +1,6 @@
 """Connect a test viewer to a deployed Digital Twin session."""
 
 import argparse
-import getpass
 import ssl
 from time import monotonic
 from urllib.parse import urlsplit
@@ -14,10 +13,10 @@ from paho.mqtt import client as mqtt
 RECEIPT_INTERVAL_SECONDS = 15
 
 
-def post(api_url, path, token, body):
+def post(api_url, path, body, *, receipt_token=None):
     response = requests.post(
         f'{api_url}/digital-twins/{path}/',
-        headers={'Authorization': f'Bearer {token}'},
+        headers={'Authorization': f'Bearer {receipt_token}'} if receipt_token else {},
         json=body,
         timeout=5,
         allow_redirects=False,
@@ -27,9 +26,9 @@ def post(api_url, path, token, body):
     return response.json().get('data')
 
 
-def run_viewer(api_url, connection_id, token):
+def run_viewer(api_url, connection_id):
     device = {'device_id': uuid4().hex}
-    settings = post(api_url, 'join', token, {'connection_id': connection_id, **device})
+    settings = post(api_url, 'join', {'connection_id': connection_id, **device})
     broker = urlsplit(settings['broker_url'])
     if broker.scheme not in {'mqtts', 'wss'} or not broker.hostname:
         raise RuntimeError('Agoge returned an invalid TLS broker URL.')
@@ -53,9 +52,10 @@ def run_viewer(api_url, connection_id, token):
     subscribed_to_telemetry = False
     next_report = 0.0
     receipt_path = f'{settings["session_id"]}/receipt'
+    receipt_token = settings['receipt_token']
 
     def report(state):
-        post(api_url, receipt_path, token, {**device, 'state': state})
+        post(api_url, receipt_path, {**device, 'state': state}, receipt_token=receipt_token)
 
     def connected(client, _userdata, _flags, reason, _properties):
         if reason.is_failure:
@@ -105,17 +105,14 @@ def main():
     if (api_url.scheme != 'https' or not api_url.hostname or api_url.username or api_url.password
             or api_url.query or api_url.fragment):
         parser.error('--api-url must be an HTTPS URL without embedded credentials')
-    token = getpass.getpass('Approved viewer Firebase ID token: ').strip()
-    if not token:
-        parser.error('a Firebase ID token is required')
     try:
-        run_viewer(args.api_url.rstrip('/'), args.connection_id, token)
+        run_viewer(args.api_url.rstrip('/'), args.connection_id)
     except KeyboardInterrupt:
         print('\nViewer disconnected.')
     except RuntimeError as error:
         parser.exit(1, f'{error}\n')
     except (OSError, ValueError, KeyError, TypeError, requests.RequestException):
-        parser.exit(1, 'Could not connect to the current Agoge session. Check the API URL, token, and broker.\n')
+        parser.exit(1, 'Could not connect to the current Agoge session. Check the site API URL, Lab Connection ID, and broker.\n')
 
 
 if __name__ == '__main__':
