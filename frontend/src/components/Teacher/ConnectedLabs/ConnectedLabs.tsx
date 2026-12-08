@@ -13,6 +13,7 @@ import {
 } from "../../../services/DigitalTwin/digital-twin.service";
 import DigitalTwinMonitor from "./DigitalTwinMonitor";
 import StartDigitalTwinDialog from "./StartDigitalTwinDialog";
+import HeadsetJoinInstructions from "./HeadsetJoinInstructions";
 
 const statusLabels: Record<DigitalTwinSession["status"], string> = {
     active: "Session active",
@@ -157,21 +158,7 @@ export default function ConnectedLabs() {
                                     {session.unit_id ? "Cloud Network Connection and Digital Twin" : "Digital Twin Only"}
                                     {` · Expires ${new Date(session.expires_at).toLocaleString()}`}
                                 </Typography>
-                                {available && (
-                                    <>
-                                        <Box sx={{display: "flex", flexWrap: "wrap", alignItems: "center", columnGap: 1}}>
-                                            <Typography component="p" fontWeight={700}>Lab Connection ID</Typography>
-                                            <Typography component="code" sx={{fontSize: "1.1rem"}}>
-                                                {session.connection_id}
-                                            </Typography>
-                                            <IconButton aria-label="Copy Lab Connection ID" size="small"
-                                                onClick={() => copy(session.connection_id)}><ContentCopy fontSize="small" /></IconButton>
-                                        </Box>
-                                        <Typography variant="body2">
-                                            Share this ID with authorized students to enter in the headset app.
-                                        </Typography>
-                                    </>
-                                )}
+                                {available && <HeadsetJoinInstructions connectionId={session.connection_id} />}
                                 <Stack direction={{xs: "column", sm: "row"}} alignItems={{sm: "center"}} spacing={1}>
                                     {available && (
                                         <Button variant="outlined" startIcon={<MonitorHeartOutlined />}

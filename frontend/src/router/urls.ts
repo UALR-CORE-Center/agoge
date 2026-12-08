@@ -4,6 +4,7 @@ export const
     // Main URLs
     URL_BASE: string = '/',
     URL_ERROR: string = '/error',
+    URL_DIGITAL_TWIN_JOIN: string = '/digital-twins/join/',
     URL_LOGIN: string = '/login',
     URL_LOGOUT: string = '/logout',
     URL_PRIVACY: string = '/privacy',

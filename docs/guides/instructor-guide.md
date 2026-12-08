@@ -51,16 +51,20 @@ For Canvas, configure the **API Key (Canvas)** and **URL (Canvas)** under **Sett
 Select **Build** on a **Digital Twin Only** specification in the Lab Catalog
 to open the session form with its name filled in. To start a session directly,
 open **Teachers → Connected Labs** and choose **Start digital twin**. Set the
-duration, enter the students' Agoge sign-in emails under **Viewer emails**, and
-choose **Start session**. Share the **Lab Connection ID** from the instructor
-page with students so they can enter it in their headsets. Give the publisher
-configuration to the person who operates the equipment or simulator.
+duration and choose **Start session**. Give the publisher configuration to the
+person who operates the equipment or simulator.
 
 For a cloud-connected lab with a digital twin, build the cloud lab first.
 Open **Manage digital twin** on its instructor details page and choose
-**Enable digital twin** to set the duration and viewers. The digital twin uses
+**Enable digital twin** to set the duration. The digital twin uses
 the cloud lab's gateway number as its Lab Connection ID. You can also use
 these steps to add a digital twin to an existing WireGuard cloud lab.
+
+### Have students join on a VR headset
+
+1. Share the headset join link shown for the session and its five-digit **Lab Connection ID** with your class.
+2. On each headset, open the link in the browser, enter the code and join. Students can use the same code on several headsets without signing in. For UALR, the join page is `https://app.agoge-labs.com/ualr/digital-twins/join/`.
+3. Open **Monitor connections** in **Connected Labs** to check headset connections and telemetry. Anyone with the site link and active code can view the session. End the session when the class finishes.
 
 See the [Connected Lab architecture](../operations/connected-lab-architecture.md)
 for the connectivity and resource requirements of each lab configuration.
@@ -252,7 +256,7 @@ For cloud-connected specifications, choose the student workstation image in the
 editor and select the remote lab when you build. A **Digital Twin Only**
 specification contains summary and instruction fields. The editor describes
 the connection and telemetry settings for the selected lab type. You set the
-digital twin session duration and viewers when you [start the session](#start-a-digital-twin).
+digital twin session duration when you [start the session](#start-a-digital-twin).
 Use **Editor drafts** to resume an earlier edit. See the
 [Connected Lab architecture](../operations/connected-lab-architecture.md)
 for the resources each configuration uses.

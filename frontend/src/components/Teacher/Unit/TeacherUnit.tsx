@@ -1,11 +1,10 @@
-import {SettingsInputAntenna} from '@mui/icons-material';
-import { Box, Button, Skeleton } from '@mui/material';
+import { Box, Skeleton } from '@mui/material';
 import React, { useEffect, useState, useRef, useMemo } from 'react';
-import { Link, useParams, useNavigate } from "react-router-dom";
+import { useParams, useNavigate } from "react-router-dom";
 import {useAuthContext} from "../../../context/AuthContext";
 import {useDigitalTwinEnabled} from "../../../hooks/useDigitalTwinEnabled";
 import {usePolling} from "../../../hooks/usePolling";
-import { URL_ERROR, URL_TEACHER_CONNECTED_LABS } from "../../../router/urls";
+import { URL_ERROR } from "../../../router/urls";
 import { UnitFull, UnitRoster } from "../../../services/Unit/unit.model";
 import { unitService } from "../../../services/Unit/unit.service";
 import { Workout } from "../../../services/Workout/workout.model";
@@ -17,6 +16,7 @@ import TimerBox from "../../Common/Timer";
 import UnitBuildIncidents from "./UnitBuildIncidents";
 import UnitRubricEditor from "./UnitRubricEditor";
 import UnitTable from "./UnitTable";
+import UnitDigitalTwin from "./UnitDigitalTwin";
 
 const TeacherUnit: React.FC = () => {
     const { firebaseUser } = useAuthContext();
@@ -199,12 +199,7 @@ const TeacherUnit: React.FC = () => {
                             onRemoteLabSettingsSaved={() => fetchData()}
                         />
                         {digitalTwinEnabled && unit.wireguard_endpoint && !isExpired && (
-                            <Button component={Link} variant="outlined" startIcon={<SettingsInputAntenna />}
-                                to={{pathname: URL_TEACHER_CONNECTED_LABS,
-                                    search: new URLSearchParams({unit: String(build_id)}).toString()}}
-                                state={{unitName: unit.summary?.name}} sx={{alignSelf: 'flex-start'}}>
-                                Manage digital twin
-                            </Button>
+                            <UnitDigitalTwin key={build_id} unitId={String(build_id)} unitName={unit.summary?.name} />
                         )}
                         <Box sx={{ mt: 2, width: '100%' }}>
                             <UnitTable

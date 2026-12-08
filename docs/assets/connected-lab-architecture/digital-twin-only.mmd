@@ -4,11 +4,11 @@ sequenceDiagram
     participant P as Lab publisher
     participant M as Shared MQTT broker
     participant H as VR headsets
-    I->>A: Start session and approve viewers
+    I->>A: Start digital twin session
     A->>M: Provision session access
     I-->>P: Share publisher settings
-    I-->>H: Share Lab Connection ID
-    H->>A: Join with Agoge sign-in and ID
+    I-->>H: Share headset link and five-digit code
+    H->>A: Join with session code
     A-->>H: Return subscriber credentials
     H->>M: Subscribe to session topic
     P->>M: Publish telemetry over TLS

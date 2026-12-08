@@ -16,7 +16,6 @@ export interface DigitalTwinRequest {
     name: string;
     duration_hours: number;
     unit_id?: string;
-    viewer_emails: string[];
     request_id: string;
 }
 

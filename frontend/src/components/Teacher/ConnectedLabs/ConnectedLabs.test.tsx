@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
+// @vitest-environment-options {"url":"https://app.agoge-labs.com/ualr/teacher/connected-labs"}
 import {cleanup, fireEvent, render, screen, waitFor, within} from "@testing-library/react";
 import {MemoryRouter} from "react-router-dom";
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 import {URL_TEACHER_CONNECTED_LABS} from "../../../router/urls";
 import {DigitalTwinConnectionStatus, DigitalTwinSession} from "../../../services/DigitalTwin/digital-twin.service";
 import ConnectedLabs from "./ConnectedLabs";
+import UnitDigitalTwin from "../Unit/UnitDigitalTwin";
 
 const {service, copy} = vi.hoisted(() => ({
     service: {list: vi.fn(), create: vi.fn(), end: vi.fn(), publisher: vi.fn(), retry: vi.fn(), monitor: vi.fn()},
@@ -15,7 +17,7 @@ vi.mock("../../../hooks/useClipboard", () => ({useClipboard: () => ({copy})}));
 
 const session: DigitalTwinSession = {
     id: "twin-01", name: "Factory twin", unit_id: null, connection_id: "14021", status: "active",
-    expires_at: new Date(Date.now() + 3600000).toISOString(), viewer_emails: ["student@example.edu"],
+    expires_at: new Date(Date.now() + 3600000).toISOString(), viewer_emails: [],
     broker_url: "mqtts://mqtt.example.edu:8883", topic_root: "agoge/twins/site/twin-01",
 };
 
@@ -38,14 +40,41 @@ describe("instructor digital twin sessions", () => {
         renderPage();
         fireEvent.click(await screen.findByRole("button", {name: "Start digital twin"}));
         fireEvent.change(screen.getByRole("textbox", {name: "Session name"}), {target: {value: "Factory twin"}});
-        fireEvent.change(screen.getByRole("textbox", {name: "Viewer emails"}), {target: {value: "student@example.edu"}});
+        expect(screen.queryByRole("textbox", {name: "Viewer emails"})).toBeNull();
         fireEvent.click(screen.getByRole("button", {name: "Start session"}));
 
         expect(await screen.findByText("14021")).toBeTruthy();
         expect(service.create).toHaveBeenCalledWith({name: "Factory twin", duration_hours: 2,
-            viewer_emails: ["student@example.edu"], request_id: expect.stringMatching(/^[a-f0-9]{32}$/)});
+            request_id: expect.stringMatching(/^[a-f0-9]{32}$/)});
         fireEvent.click(screen.getByRole("button", {name: "Copy Lab Connection ID"}));
         expect(copy).toHaveBeenCalledWith("14021");
+        const joinUrl = "https://app.agoge-labs.com/ualr/digital-twins/join/";
+        expect(screen.getByRole("link", {name: joinUrl}).getAttribute("href")).toBe(joinUrl);
+        expect(screen.getByText(/join without signing in/)).toBeTruthy();
+        fireEvent.click(screen.getByRole("button", {name: "Copy headset instructions"}));
+        expect(copy).toHaveBeenCalledWith(expect.stringContaining(`${joinUrl} in your VR headset browser, enter 14021`));
+    });
+
+    it("shows only the active twin's headset instructions on the instructor's cloud lab page", async () => {
+        service.list.mockResolvedValue({enabled: true, sessions: [
+            {...session, unit_id: "other-unit", connection_id: "23456"},
+            {...session, unit_id: "cloud-01", connection_id: "34567", status: "provisioning"},
+            {...session, unit_id: "cloud-01"},
+        ]});
+        render(<MemoryRouter><UnitDigitalTwin unitId="cloud-01" /></MemoryRouter>);
+        expect(await screen.findByText("14021")).toBeTruthy();
+        expect(screen.queryByText("23456")).toBeNull();
+        expect(screen.queryByText("34567")).toBeNull();
+        expect(screen.getByRole("link", {name: "Manage digital twin"}).getAttribute("href")).toContain("unit=cloud-01");
+    });
+
+    it("hides expired headset instructions even if other labs still accept the code", async () => {
+        const expired = {...session, expires_at: new Date(Date.now() - 1000).toISOString(), unit_id: "cloud-01"};
+        service.list.mockResolvedValue({enabled: true, sessions: [expired]});
+        renderPage("?unit=cloud-01");
+        expect(await screen.findByText("Expired")).toBeTruthy();
+        expect(screen.queryByText(session.connection_id)).toBeNull();
+        expect(screen.queryByRole("button", {name: "Copy headset instructions"})).toBeNull();
     });
 
     it("opens standalone session settings with the catalog specification name", async () => {
