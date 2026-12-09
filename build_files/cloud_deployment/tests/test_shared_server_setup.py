@@ -71,7 +71,6 @@ def cloud(monkeypatch):
     gcloud = Mock(side_effect=result)
     monkeypatch.setattr(setup, '_gcloud', gcloud)
     monkeypatch.setattr(setup, 'ensure_hub_databases', Mock())
-    monkeypatch.setattr(setup, 'ensure_hub_firebase', Mock())
     provision = Mock()
     monkeypatch.setattr(shared_wireguard_hub, 'provision_shared_wireguard_hub', provision)
     monkeypatch.setattr(setup, '_ensure_runtime_rights', Mock(return_value='runtime@example.com'))
@@ -93,7 +92,6 @@ def test_wrong_project_or_partial_mqtt_stops_before_mutations(cloud):
             setup.deploy(setup._parser().parse_args(argv), 'admin@example.edu')
     cloud[2].assert_not_called()
     setup.ensure_hub_databases.assert_not_called()
-    setup.ensure_hub_firebase.assert_not_called()
 
 
 def test_first_install_builds_scoped_service_after_validating_route(cloud, tmp_path):
@@ -188,17 +186,25 @@ def test_interrupted_initial_deploy_preserves_intended_group_and_resumes_grant(c
     assert any('--remove-labels=agoge-initial-access' in call.args for call in gcloud.call_args_list)
 
 
-@pytest.mark.parametrize('firebase', [False, True])
-def test_prepare_only_works_before_a_tenant_network_or_server_exists(cloud, monkeypatch, firebase):
+def test_firebase_setup_flag_is_rejected_before_auth_or_mutations(cloud, monkeypatch):
+    monkeypatch.setattr(setup, 'GcloudEnvironmentManager', Mock())
+    assert 'firebase' not in setup._parser().format_help().lower()
+    with pytest.raises(SystemExit) as error:
+        setup.cli(['--prepare-only', '--initialize-firebase'])
+    assert error.value.code == 2
+    setup.GcloudEnvironmentManager.assert_not_called()
+    cloud[2].assert_not_called()
+    setup.ensure_hub_databases.assert_not_called()
+
+
+def test_prepare_only_works_before_a_tenant_network_or_server_exists(cloud, monkeypatch):
     routing, prior, gcloud, provision, _ = cloud
     auth = Mock()
     monkeypatch.setattr(setup, 'GcloudEnvironmentManager', Mock(return_value=auth))
     events = Mock()
     events.attach_mock(gcloud, 'gcloud')
     events.attach_mock(setup.ensure_hub_databases, 'firestore')
-    events.attach_mock(setup.ensure_hub_firebase, 'firebase')
-    argv = ['--prepare-only', '--zone', 'us-west1-b']
-    setup.cli(argv + (['--initialize-firebase'] if firebase else []))
+    setup.cli(['--prepare-only', '--zone', 'us-west1-b'])
 
     setup.GcloudEnvironmentManager.assert_called_once_with(load_configurations=False)
     auth.ensure_credentials.assert_called_once_with(quota_project='shared-project')
@@ -208,12 +214,8 @@ def test_prepare_only_works_before_a_tenant_network_or_server_exists(cloud, monk
     assert {'firestore.googleapis.com', 'run.googleapis.com', 'iap.googleapis.com',
             'cloudbuild.googleapis.com', 'iam.googleapis.com', 'compute.googleapis.com',
             'dns.googleapis.com', 'artifactregistry.googleapis.com'} <= set(services)
-    for name in ('firebase.googleapis.com', 'identitytoolkit.googleapis.com'):
-        assert (name in services) is firebase
-    expected = [call.gcloud(*services), call.firestore('shared-project', 'us-west1')]
-    if firebase:
-        expected.append(call.firebase('shared-project'))
-    assert events.mock_calls == expected
+    assert {'firebase.googleapis.com', 'identitytoolkit.googleapis.com'}.isdisjoint(services)
+    assert events.mock_calls == [call.gcloud(*services), call.firestore('shared-project', 'us-west1')]
     for operation in (prior, setup.SharedRootRouting, routing.preflight, setup._public_zone,
                       provision, setup._ensure_service_account, setup._ensure_runtime_rights):
         operation.assert_not_called()
@@ -235,7 +237,6 @@ def test_default_deployment_prepares_databases_before_dns_and_routing_without_fi
         setup.deploy(setup._parser().parse_args([]), 'admin@example.edu')
     assert gcloud.call_args_list[0].args[:2] == ('services', 'enable')
     setup.ensure_hub_databases.assert_called_once_with('shared-project', 'us-central1')
-    setup.ensure_hub_firebase.assert_not_called()
     prior.assert_not_called()
     routing.preflight.assert_not_called()
     provision.assert_not_called()
@@ -255,14 +256,13 @@ def test_setup_reaches_fresh_hub_then_reloads_registry_without_switching_to_hub(
                                  {'Child': {'project_id': 'child-project'}}])
     monkeypatch.setattr(setup.ProjectMenu, 'configurations', registry)
     monkeypatch.setattr(setup.ProjectMenu, '__init__', lambda self: None)
-    # Hub only → prepare → default region → opt in → back → new child → exit.
-    monkeypatch.setattr(setup.ui, 'prompt', Mock(side_effect=['1', '1', '', 'y', '0', '1', '99']))
+    # Hub only → prepare → default region → back → new child → exit.
+    monkeypatch.setattr(setup.ui, 'prompt', Mock(side_effect=['1', '1', '', '0', '1', '99']))
     monkeypatch.setattr('sys.argv', ['setup.py'])
     cli.main()
     manager.ensure_credentials.assert_called_once_with(account='operator@example.edu',
                                                         quota_project='shared-project', force=False)
     setup.ensure_hub_databases.assert_called_once_with('shared-project', 'us-central1')
-    setup.ensure_hub_firebase.assert_called_once_with('shared-project')
     assert registry.call_count == 2
     manager.switch_environment.assert_called_once_with('Child')
     assert all('Shared Lab' not in cli.category_menu[c]['label'] for c in cli.get_main_menu_categories())
@@ -283,12 +283,11 @@ def test_manage_shared_labs_or_create_first_tenant_from_hub(monkeypatch, cloud):
 
 
 def test_failed_preparation_returns_to_hub_menu_and_skips_deployment(monkeypatch, cloud):
-    monkeypatch.setattr(setup.ui, 'prompt', Mock(side_effect=['1', '', '', '0']))
+    monkeypatch.setattr(setup.ui, 'prompt', Mock(side_effect=['1', '', '0']))
     monkeypatch.setattr(setup.ui, 'error', Mock())
     setup.ensure_hub_databases.side_effect = AgogeValidationError('No access')
     assert setup.interactive('operator@example.edu') is True
     assert 'No access' in str(setup.ui.error.call_args.args[0])
-    setup.ensure_hub_firebase.assert_not_called()
     cloud[3].assert_not_called()
 
 
@@ -313,6 +312,7 @@ def test_legacy_launcher_never_prompts_for_a_tenant_as_the_hub(monkeypatch, argv
         legacy.SharedLabManager.assert_called_once_with(parent_project_id='custom-hub')
         legacy.DefaultServerImage.assert_called_once_with(project='custom-hub')
         legacy.EnvironmentVariables.assert_called_once_with(project='custom-hub')
+        legacy.EnvironmentVariables.return_value.run.assert_called_once_with(application_hub=True)
     else:
         legacy.interactive.assert_called_once_with('admin@example.edu', standalone=True)
         legacy.EnvironmentVariables.assert_not_called()
@@ -338,8 +338,41 @@ def test_interactive_deploy_and_update_use_the_authenticated_hub_account(cloud, 
     assert setup.interactive('operator@example.edu') is False
     routing, _, gcloud, provision, _ = cloud
     setup.ensure_hub_databases.assert_called_once_with('shared-project', 'us-central1')
-    setup.ensure_hub_firebase.assert_not_called()
+    services = gcloud.call_args_list[0].args
+    assert 'iap.googleapis.com' in services
+    assert {'firebase.googleapis.com', 'identitytoolkit.googleapis.com'}.isdisjoint(services)
+    run = next(c.args for c in gcloud.call_args_list if c.args[:2] == ('run', 'deploy'))
+    assert '--iap' in run and '--no-allow-unauthenticated' in run
     assert provision.call_count == (1 if action == '2' else 0)
     assert any('user:operator@example.edu' in c.args for c in gcloud.call_args_list)
     assert any('broker-vm' in c.args for c in gcloud.call_args_list)
     routing.publish.assert_called_once()
+
+
+@pytest.mark.parametrize('hub', [True, False])
+def test_legacy_settings_only_prompt_tenants_for_application_sign_in(hub, monkeypatch, capsys):
+    from cloud_deployment.operations.env_and_quotas.environment_variables import EnvironmentVariables
+
+    settings = Mock(spec=EnvironmentVariables, project='project')
+    settings.VARIABLES = EnvironmentVariables.VARIABLES
+    settings.SECRET_VARIABLES = EnvironmentVariables.SECRET_VARIABLES
+    monkeypatch.setattr('builtins.input', lambda _: 'all')
+    EnvironmentVariables.run(settings, application_hub=hub)
+    output = capsys.readouterr().out
+    variables = [c.args[0] for c in settings.set_variable.call_args_list]
+    assert 'project_number' in variables
+    assert ('Google IAP' in output) is hub
+    assert ('Firebase' in output) is not hub
+    for key in ('admin_email', 'api_key', 'jwt_private_key', 'jwt_public_key'):
+        assert (key in variables) is not hub
+
+
+@pytest.mark.parametrize('key', ['api_key', 'firebase_auth_domain', 'admin_email'])
+def test_legacy_hub_editor_leaves_existing_sign_in_settings_alone(key, monkeypatch):
+    from cloud_deployment.operations.env_and_quotas.environment_variables import EnvironmentVariables
+
+    settings = Mock(spec=EnvironmentVariables, project='custom-hub', db=Mock())
+    monkeypatch.setattr('builtins.input', Mock(side_effect=['specific', key]))
+    EnvironmentVariables.run(settings, application_hub=True)
+    settings.set_variable.assert_not_called()
+    settings.db.update.assert_not_called()

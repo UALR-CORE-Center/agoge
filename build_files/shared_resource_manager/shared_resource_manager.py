@@ -40,7 +40,7 @@ def main() -> None:
     if task in (0, 2):
         DefaultServerImage(project=project).run()
     if task in (0, 3):
-        EnvironmentVariables(project=project).run()
+        EnvironmentVariables(project=project).run(application_hub=True)
 
 
 if __name__ == '__main__':

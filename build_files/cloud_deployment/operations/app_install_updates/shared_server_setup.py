@@ -18,7 +18,6 @@ from cloud_deployment.operations.lab_management.shared_lab_manager import Shared
 from cloud_deployment.operations.project_manager import ProjectManager
 from cloud_deployment.utilities.menu_options import get_user_selection
 from cloud_deployment.utilities import console as ui
-from .hub_firebase import ensure_hub_firebase
 from .hub_firestore import MANAGEMENT_DATABASE, ensure_hub_databases
 from .shared_load_balancer import SharedLoadBalancer
 from .shared_root_routing import MANAGER_SERVICE, SharedRootRouting
@@ -33,7 +32,6 @@ HUB_APIS = (
     'compute.googleapis.com', 'dns.googleapis.com', 'run.googleapis.com', 'iap.googleapis.com',
     'cloudbuild.googleapis.com', 'artifactregistry.googleapis.com', 'storage.googleapis.com',
 )
-FIREBASE_APIS = ('firebase.googleapis.com', 'identitytoolkit.googleapis.com')
 READ_ROLE = 'agogeSharedServerReader'
 RESOURCE = r'[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?'
 DNS_HOST = r'(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}'
@@ -61,7 +59,7 @@ def _maybe(request):
 def _parser():
     parser = argparse.ArgumentParser(
         prog='python setup.py shared-servers',
-        description='Prepare the application hub or deploy the shared server manager at the app root '
+        description='Prepare the application hub or deploy the IAP-protected manager at the app root '
                     'and install the WireGuard hub. '
                     'This operation runs in the central project independently of the tenant menu.',
         formatter_class=argparse.ArgumentDefaultsHelpFormatter)
@@ -70,9 +68,6 @@ def _parser():
     parser.add_argument('--zone', help='Zone for the WireGuard VM and region for new databases (initially us-central1-a).')
     parser.add_argument('--prepare-only', action='store_true',
                         help='Enable hub APIs and initialize Firestore without deploying servers, DNS or routing.')
-    parser.add_argument('--initialize-firebase', action='store_true',
-                        help='Add Firebase and initialize missing Auth with Identity Platform (requires billing). '
-                             'The manager uses IAP and does not require Firebase.')
     parser.add_argument('--app-host', help='Existing shared app hostname (initial default app.agoge-labs.com).')
     parser.add_argument('--hostname', help='Public WireGuard hostname (initial default wg.agoge-labs.com).')
     parser.add_argument('--dns-zone', help='Public Cloud DNS zone in the shared project; normally discovered.')
@@ -155,7 +150,7 @@ def _validate(args):
     if args.prepare_only and any((args.manager_only, args.app_host, args.hostname, args.dns_zone,
                                   args.url_map, args.network, args.subnet, args.first_start_script,
                                   args.admin, args.mqtt_instance, args.mqtt_zone)):
-        raise AgogeValidationError('--prepare-only accepts only --project, --zone and --initialize-firebase.')
+        raise AgogeValidationError('--prepare-only accepts only --project and --zone.')
     for host in (args.app_host, args.hostname):
         if host and not re.fullmatch(DNS_HOST, host):
             raise AgogeValidationError('Specify lowercase DNS hostnames without scheme, port or path.')
@@ -194,15 +189,12 @@ def deploy(args, account_email):
     hook = args.first_start_script.read_text(encoding='utf-8') if args.first_start_script else None
     project = args.project
     ui.section(f'Prepare the application hub in {project}')
-    apis = HUB_APIS + (FIREBASE_APIS if args.initialize_firebase else ())
-    _gcloud('services', 'enable', *apis, '--project', project)
+    _gcloud('services', 'enable', *HUB_APIS, '--project', project)
     # Preparation also works before there is a VM, a DNS zone or a shared HTTPS load balancer.
     zone = (args.zone or DEFAULT_ZONE) if args.prepare_only else _deployment_zone(args)
     region = zone.rsplit('-', 1)[0]
     ui.info(f'Checking Firestore databases in {project}. New databases will use {region}.')
     ensure_hub_databases(project, region)
-    if args.initialize_firebase:
-        ensure_hub_firebase(project)
     ui.success(f'Application hub prerequisites are ready in {project}.')
     if args.prepare_only:
         return
@@ -323,10 +315,6 @@ def _prompt_options(action):
         zone = ui.prompt(f'Planned VM zone [{DEFAULT_ZONE}]. New databases use its region:').strip()
         if zone:
             argv.extend(['--zone', zone])
-        ui.info('The manager uses IAP. Optional Firebase setup adds Firebase and initializes missing '
-                'Authentication with Identity Platform, which requires billing.')
-        if ui.prompt('Initialize Firebase Authentication too? [y/N]').strip().lower() in ('y', 'yes'):
-            argv.append('--initialize-firebase')
         return argv
 
     argv = ['--manager-only'] if action == 3 else []
@@ -334,7 +322,7 @@ def _prompt_options(action):
     zone = ui.prompt(f'WireGuard zone [Enter keeps current zone, initially {DEFAULT_ZONE}]:').strip()
     if zone:
         argv.extend(['--zone', zone])
-    admin = ui.prompt('Manager administrator email [current account on first install]:').strip()
+    admin = ui.prompt('IAP administrator email [current account on first install]:').strip()
     if admin:
         argv.extend(['--admin', admin if ':' in admin else 'user:' + admin])
     mqtt = ui.prompt('Existing shared MQTT instance [Enter keeps current setting]:').strip()
@@ -351,7 +339,7 @@ def interactive(account_email, *, standalone=False):
     """Run hub operations with the authenticated operator. Return True to reload the tenant picker."""
     project = configured_shared_project()
     options = {
-        1: 'Prepare APIs and Firestore, with optional Firebase Authentication',
+        1: 'Prepare APIs and Firestore',
         2: 'Deploy the shared manager and WireGuard hub',
         3: 'Update the manager or register an existing MQTT server',
         4: 'Manage shared labs and server images',

@@ -40,12 +40,43 @@ def test_fresh_hub_creates_both_named_databases_and_waits(admin):
     assert admin.create_database.return_value.result.call_args_list == [call(timeout=300)] * 2
 
 
-def test_existing_hub_preserves_database_locations_and_contents(admin):
+def test_existing_hub_preserves_database_locations_and_contents(admin, monkeypatch):
     admin.get_database.return_value = EXISTING
+    info = Mock()
+    monkeypatch.setattr(hub_firestore.ui, 'info', info)
 
     hub_firestore.ensure_hub_databases(PROJECT, REGION)
 
     assert admin.method_calls == [call.get_database(name=REGISTRY), call.get_database(name=CHECKOUT)]
+    assert info.call_args_list == [
+        call(f'Keeping existing database {resource} in nam5 unchanged.') for resource in (REGISTRY, CHECKOUT)
+    ]
+
+
+@pytest.mark.parametrize('missing', [REGISTRY, CHECKOUT])
+def test_partial_hub_creates_only_the_missing_database_and_rerun_is_read_only(admin, missing):
+    initial = [NotFound('missing') if name == missing else EXISTING for name in (REGISTRY, CHECKOUT)]
+    complete = [NATIVE if name == missing else EXISTING for name in (REGISTRY, CHECKOUT)]
+    admin.get_database.side_effect = initial + complete
+    admin.create_database.return_value.result.return_value = NATIVE
+
+    hub_firestore.ensure_hub_databases(PROJECT, REGION)
+    hub_firestore.ensure_hub_databases(PROJECT, 'europe-west1')
+
+    reads = [call.get_database(name=REGISTRY), call.get_database(name=CHECKOUT)]
+    assert admin.method_calls == reads + [
+        call.create_database(parent=PARENT, database_id=missing.rsplit('/', 1)[1], database=NATIVE),
+    ] + reads
+
+
+@pytest.mark.parametrize('failure', [PermissionDenied('no access'), DATASTORE])
+def test_unreadable_or_incompatible_registry_is_never_replaced(admin, failure):
+    admin.get_database.side_effect = [failure]
+
+    with pytest.raises(AgogeValidationError, match=PROJECT):
+        hub_firestore.ensure_hub_databases(PROJECT, REGION)
+
+    assert admin.method_calls == [call.get_database(name=REGISTRY)]
 
 
 @pytest.mark.parametrize('winner', [EXISTING, DATASTORE])

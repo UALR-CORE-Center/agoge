@@ -14,10 +14,14 @@ Start with an existing Google Cloud project with billing enabled. Setup defaults
 
 1. Activate the [setup virtual environment](../../README.md#2--run-the-setup-script) and run `python setup.py`. Choose a Google account with permission to use the project for quota, enable APIs, and inspect and create Firestore databases.
 2. Select **Manage the application hub** at the end of the environment list. It is the only option when Firestore is disabled, the database is missing, or no tenants are visible. The shared project itself never appears as a tenant.
-3. Choose **Prepare APIs and Firestore, with optional Firebase Authentication**. Enter the planned VM zone or press Enter for `us-central1-a`. New databases use the zone’s region. Existing database locations and documents stay unchanged.
-4. Press Enter to skip Firebase for the IAP-protected manager. Choose **y** only if you also need Firebase Authentication in the shared project.
+3. Choose **Prepare APIs and Firestore**. Enter the planned VM zone or press Enter for `us-central1-a`. New databases use the zone’s region. Existing database locations and documents stay unchanged.
 
-Preparation enables the hub APIs, checks for Firestore Native mode, and creates any missing databases. The `agoge-v1` database holds the tenant registry and shared labs. The separate `agoge-shared-management` database holds maintenance checkouts. The manager’s runtime access stays scoped to the checkout database. Preparation does not create a tenant, VM, DNS record, or load balancer. You can safely repeat it after a partial installation.
+Setup checks the metadata for both Firestore databases before creating either one. It reports each existing database and its location, creates only missing databases, and stops if it cannot inspect a database or finds an incompatible mode. It never replaces a database, changes its location, or writes documents during preparation. A partial installation can be resumed by running preparation again.
+
+| Firestore Native database | Purpose |
+| --- | --- |
+| `agoge-v1` | Shared tenant registry and lab catalog |
+| `agoge-shared-management` | Server maintenance checkouts. The manager’s Firestore permissions are scoped to this database. |
 
 To prepare without opening the environment list, run the following command. Add `--zone us-west1-b` to use a different region for new databases.
 
@@ -25,13 +29,15 @@ To prepare without opening the environment list, run the following command. Add 
 python setup.py shared-servers --prepare-only
 ```
 
-### Optional Firebase Authentication
+### Administrator access
 
-```sh
-python setup.py shared-servers --prepare-only --initialize-firebase
-```
+The manager uses Google IAP on Cloud Run for all administrator sign-ins. On the first deployment, setup grants access to the signed-in operator unless you supply `--admin user:EMAIL` or `--admin group:EMAIL`. Repeat the flag for multiple administrators. Hub setup leaves existing identity services and [tenant sign-in settings](firebase-authentication.md) alone.
 
-This enables the Firebase Management and Identity Toolkit APIs, [adds Firebase to the existing project](https://firebase.google.com/docs/projects/use-firebase-with-existing-cloud-project), and [initializes Auth with Identity Platform](https://docs.cloud.google.com/identity-platform/docs/reference/rest/v2/projects.identityPlatform/initializeAuth) only when no Auth configuration exists. The operator may need to accept the Firebase terms in the console. Existing providers, authorized domains and Auth settings are preserved. If a separate app needs a sign-in provider, configure its provider and authorized domains in the Firebase console. Each tenant still uses its own [Firebase configuration](firebase-authentication.md).
+### What the shared HTTPS load balancer does
+
+Agoge reuses the existing load balancer for `app.agoge-labs.com`. The installer adds one redirect for the exact path `/`. A browser visiting that path receives an HTTP 302 redirect to the manager’s dedicated `run.app` address, where IAP checks access. Existing routes such as `/ualr/` and `/test-dev/` continue to serve the corresponding tenant sites. Setup stops if another route already owns the root.
+
+Both deployment options check the existing URL map so administrators can use the app root. Preparation alone requires no load balancer. [IAP protects the Cloud Run service directly](https://docs.cloud.google.com/run/docs/securing/identity-aware-proxy-cloud-run). WireGuard clients connect directly to the hub VM’s reserved IP at `wg.agoge-labs.com` on UDP port 51820.
 
 ### Add or manage tenants
 

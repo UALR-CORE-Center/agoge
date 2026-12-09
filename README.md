@@ -131,7 +131,7 @@ the environment list. Choose **Prepare APIs and Firestore** before adding
 tenants, or run `python setup.py shared-servers --prepare-only` directly.
 The hub menu is available even before the registry exists. See the
 [application hub setup guide](docs/operations/shared-server-manager.md)
-for optional Firebase Authentication and WireGuard deployment.
+for Google IAP administrator access and WireGuard deployment.
 
 If setup reports missing/expired credentials, appears to wait for an invisible
 authentication prompt, or you changed Google accounts, run a complete local
