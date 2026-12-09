@@ -352,7 +352,9 @@ class EnvironmentVariables:
                           f"run the project's database? Default is {self.DEFAULT_REGION}")
             region = region_options[int(reply)] if reply.isnumeric() else self.DEFAULT_REGION
 
-            command = ShellCommands.FireStore.CREATE_FIRESTORE.value.format(region=region, database=DATABASE_NAME)
+            command = ShellCommands.FireStore.CREATE_FIRESTORE.value.format(
+                project=self.project, region=region, database=DATABASE_NAME,
+            )
             print(f"Running: {command}")
             ret = subprocess.run(command, capture_output=True, shell=True)
             print(ret.stderr.decode())

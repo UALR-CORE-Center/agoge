@@ -1,6 +1,7 @@
 """Maintain setup menu labels without changing tenant or GCP project identities."""
 
 from collections import Counter
+import os
 
 from common.constants.build_constants import BuildConstants
 from common.constants.database import DATABASE_NAME, DbCollections, DatabaseTypes
@@ -8,17 +9,28 @@ from common.document_database.factory import DocumentDatabaseFactory
 from common.exceptions import AgogeValidationError
 
 
+def configured_shared_project() -> str:
+    return (os.environ.get('AGOGE_SHARED_SERVICES_PROJECT') or
+            BuildConstants.SharedResourceProjects.MAIN_SHARED_RESOURCE_PROJECT)
+
+
 class ProjectMenu:
     def __init__(self):
+        self.shared_project = configured_shared_project()
         self.db = DocumentDatabaseFactory.create_db_object(
             db_type=DatabaseTypes.firestore,
             database_name=DATABASE_NAME,
-            project_id=BuildConstants.SharedResourceProjects.MAIN_SHARED_RESOURCE_PROJECT,
+            project_id=self.shared_project,
         )
 
-    def configurations(self) -> dict:
+    def _tenant_records(self) -> list[dict]:
+        # Filter by identity before resolving aliases, counting duplicate labels or editing entries.
+        hub_ids = {self.shared_project, BuildConstants.SharedResourceProjects.MAIN_SHARED_RESOURCE_PROJECT}
         records = self.db.query(collection_name=DbCollections.PROJECT_INFO)
-        visible = [record for record in records if not record.get('setup_menu_hidden', False)]
+        return [record for record in records if record['project_name'] not in hub_ids]
+
+    def configurations(self) -> dict:
+        visible = [record for record in self._tenant_records() if not record.get('setup_menu_hidden', False)]
         labels = [self._label(record) for record in visible]
         counts = Counter(label.casefold() for label in labels)
         projects = {}
@@ -56,7 +68,7 @@ class ProjectMenu:
         return matches[0]
 
     def update(self, *, hide=(), show=(), rename=()) -> None:
-        records = self.db.query(collection_name=DbCollections.PROJECT_INFO)
+        records = self._tenant_records()
         patches = {}
         for selector, hidden in [(name, True) for name in hide] + [(name, False) for name in show]:
             record = self._resolve(records, selector)

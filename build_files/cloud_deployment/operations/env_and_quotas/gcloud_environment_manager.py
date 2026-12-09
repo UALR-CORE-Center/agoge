@@ -7,6 +7,7 @@ from typing import Sequence
 
 import requests
 from dotenv import load_dotenv
+from google.api_core.exceptions import Forbidden, NotFound
 
 from common.exceptions import AgogeValidationError
 from cloud_deployment.utilities import console as ui
@@ -14,12 +15,24 @@ from .project_menu import ProjectMenu
 
 ENV_FILE = Path("main_app/api/.env")
 GOOGLE_USERINFO_URL = "https://openidconnect.googleapis.com/v1/userinfo"
-SHARED_RESOURCE_PROJECT = {
-    "agoge-shared-resources": {
-        "impersonation_account": "agoge-service@agoge-shared-resources.iam.gserviceaccount.com",
-        "project_id": "agoge-shared-resources"
-    }
-}
+
+
+def _registry_needs_setup(error: Exception) -> bool:
+    # FirestoreDatabase may wrap errors raised while creating the client.
+    if isinstance(error, RuntimeError):
+        error = error.__cause__
+    if isinstance(error, NotFound):
+        return 'database' in str(error).casefold()
+    if not isinstance(error, Forbidden):
+        return False
+    if error.reason:
+        return error.reason == 'SERVICE_DISABLED' and (error.metadata or {}).get(
+            'service', 'firestore.googleapis.com'
+        ) == 'firestore.googleapis.com'
+    # Older gRPC clients may only include the API name and status in the message.
+    message = str(error).casefold()
+    firestore_api = 'firestore api' in message or 'firestore.googleapis.com' in message
+    return firestore_api and ('is disabled' in message or 'has not been used' in message)
 
 
 class GcloudEnvironmentManager:
@@ -29,7 +42,7 @@ class GcloudEnvironmentManager:
 
     def __init__(self, env_file=ENV_FILE, *, load_configurations: bool = True) -> None:
         self.env_file = env_file
-        self.configurations = {}
+        self.configurations = None  # An empty registry is a valid, loaded result.
         self._validated_account = None
         self._gcloud = shutil.which("gcloud") or shutil.which("gcloud.cmd")
         if load_configurations:
@@ -40,6 +53,10 @@ class GcloudEnvironmentManager:
         projects = ProjectMenu().configurations()
         self.configurations = projects
         return projects
+
+    def invalidate_configurations(self) -> None:
+        """Read the registry again on the next menu display after hub administration."""
+        self.configurations = None
 
     def _run_gcloud(
         self,
@@ -320,32 +337,40 @@ class GcloudEnvironmentManager:
                 "serviceusage.services.use on that project."
             )
 
+    def _menu_choices(self, include_shared_servers: bool) -> list[str | None]:
+        if self.configurations is None:
+            try:
+                self.load_configurations()
+            except (NotFound, Forbidden, RuntimeError) as exc:
+                if not include_shared_servers or not _registry_needs_setup(exc):
+                    raise
+                ui.warning("The Firestore registry is not initialized. Choose Manage the application hub to set it up.")
+                self.configurations = {}
+        choices = list(self.configurations)
+        if include_shared_servers:
+            choices.append(None)
+        return choices
+
     def display_menu(self, *, include_shared_servers=False):
         """Display a menu of environments for user selection."""
-        if not self.configurations:
-            self.load_configurations()
-        rows = list(enumerate(self.configurations.keys(), start=1))
-        if include_shared_servers:
-            rows.insert(0, (0, "Central shared servers (WireGuard and MQTT)"))
+        choices = self._menu_choices(include_shared_servers)
+        rows = [(index, name if name is not None else "Manage the application hub")
+                for index, name in enumerate(choices, start=1)]
         ui.menu("Environments", rows)
 
     def select_environment(self, *, include_shared_servers=False):
         """Prompt the user to select an environment by number."""
-        if not self.configurations:
-            self.load_configurations()
-        keys = list(self.configurations.keys())
-        if not keys and not include_shared_servers:
+        choices = self._menu_choices(include_shared_servers)
+        if not choices:
             raise AgogeValidationError('No visible environments. Use --show-environment PROJECT_ID to restore one.')
-        options = f"{0 if include_shared_servers else 1}-{len(keys)}"
+        options = "1" if len(choices) == 1 else f"1-{len(choices)}"
         while True:
             try:
                 choice = int(
                     ui.prompt(f"Select an environment ({options}):")
                 ) - 1
-                if include_shared_servers and choice == -1:
-                    return None
-                if 0 <= choice < len(keys):
-                    return keys[choice]
+                if 0 <= choice < len(choices):
+                    return choices[choice]
                 ui.error(f"Invalid choice. Pick {options}.")
             except ValueError:
                 ui.error(f"Invalid input. Enter a number.")
@@ -379,7 +404,7 @@ class GcloudEnvironmentManager:
 
     def get_project_id(self, env_name) -> str:
         """Use when you just need the project_id and don't need to switch projects."""
-        if not self.configurations:
+        if self.configurations is None:
             self.load_configurations()
         env_config = self.configurations.get(env_name)
         return env_config["project_id"]
@@ -387,7 +412,7 @@ class GcloudEnvironmentManager:
 
     def switch_environment(self, env_name) -> str:
         """Switch to the selected environment by configuring gcloud and updating .env."""
-        env_config = self.configurations.get(env_name)
+        env_config = (self.configurations or {}).get(env_name)
         if not env_config:
             ui.error(f"Configuration for environment '{env_name}' not found.")
             sys.exit(1)

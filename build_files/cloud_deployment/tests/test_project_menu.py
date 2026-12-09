@@ -4,10 +4,15 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from google.api_core.exceptions import NotFound, PermissionDenied
+from google.rpc.error_details_pb2 import ErrorInfo
 
+from cloud_deployment.operations.app_install_updates.install_update_manager import InstallUpdateManager
 from cloud_deployment.operations.env_and_quotas import project_menu as menu_module
 from cloud_deployment.operations.env_and_quotas.gcloud_environment_manager import GcloudEnvironmentManager
 from cloud_deployment.operations.env_and_quotas.project_menu import ProjectMenu
+from cloud_deployment.operations.project_manager import ProjectManager
+from cloud_deployment.utilities import console as ui
 from common.constants.build_constants import BuildConstants
 from common.constants.database import DATABASE_NAME, DatabaseTypes, DbCollections
 from common.exceptions import AgogeValidationError
@@ -15,6 +20,7 @@ from common.exceptions import AgogeValidationError
 
 @pytest.fixture
 def registry(monkeypatch):
+    monkeypatch.delenv('AGOGE_SHARED_SERVICES_PROJECT', raising=False)
     records = {
         'old-test-project': {'tenant_name': 'Agoge Test'},
         'test-dev-787001': {'tenant_name': 'Test'},
@@ -93,6 +99,118 @@ def test_empty_menu_does_not_prompt_forever(registry, monkeypatch):
     monkeypatch.setattr('builtins.input', lambda _: pytest.fail('No menu to select'))
     with pytest.raises(AgogeValidationError, match='No visible environments'):
         GcloudEnvironmentManager().select_environment()
+
+
+def test_hub_is_a_final_action_and_never_a_tenant_even_if_renamed(registry, monkeypatch):
+    records, db, factory = registry
+    monkeypatch.setenv('AGOGE_SHARED_SERVICES_PROJECT', 'custom-hub')
+    for project in ('agoge-shared-resources', 'custom-hub'):
+        records[project] = {'project_name': project, 'tenant_name': 'Hub', 'setup_menu_name': 'Test'}
+    menu = MagicMock()
+    monkeypatch.setattr(ui, 'menu', menu)
+    prompt = MagicMock(side_effect=['0', '2', '4'])
+    monkeypatch.setattr(ui, 'prompt', prompt)
+    manager = GcloudEnvironmentManager(load_configurations=False)
+    manager.display_menu(include_shared_servers=True)
+    factory.assert_called_once_with(
+        db_type=DatabaseTypes.firestore, database_name=DATABASE_NAME, project_id='custom-hub')
+    tenants = [(1, 'Agoge Test'), (2, 'Test'), (3, 'Other')]
+    menu.assert_called_once_with('Environments', tenants + [(4, 'Manage the application hub')])
+    assert manager.select_environment(include_shared_servers=True) == 'Test'
+    assert manager.select_environment(include_shared_servers=True) is None
+    manager.display_menu()
+    menu.assert_called_with('Environments', tenants)
+    db.query.assert_called_once()
+    with pytest.raises(AgogeValidationError, match='matched 0'):
+        ProjectMenu().update(show=['custom-hub'])
+    db.update.assert_not_called()
+
+
+def test_tenant_creation_and_update_use_the_same_configured_registry(registry, monkeypatch):
+    _, hub, factory = registry
+    monkeypatch.setenv('AGOGE_SHARED_SERVICES_PROJECT', 'custom-hub')
+    clients = dict(resource_client=MagicMock(), folder_client=MagicMock(), billing_client=MagicMock())
+    ProjectManager(**clients)
+    assert factory.call_args.kwargs['project_id'] == 'custom-hub'
+    ProjectManager(db_project='explicit-registry', **clients)
+    assert factory.call_args.kwargs['project_id'] == 'explicit-registry'
+
+    factory.reset_mock()
+    tenant = MagicMock()
+    factory.side_effect = [tenant, hub]
+    manager = InstallUpdateManager('other-project')
+    monkeypatch.setattr(manager, '_get_git_commit', lambda: 'test-commit')
+    manager._create_update_record('update')
+    assert [call.kwargs['project_id'] for call in factory.call_args_list] == ['other-project', 'custom-hub']
+    hub.get.assert_called_once_with(collection_name=DbCollections.PROJECT_INFO, doc_id='other-project')
+    hub.update.assert_called_once()
+    assert hub.update.call_args.kwargs['data']['git_commit'] == 'test-commit'
+
+
+def test_registry_is_refreshed_after_returning_from_hub(registry, monkeypatch):
+    _, db, _ = registry
+    db.query.side_effect = [NotFound('Database does not exist'), [
+        {'tenant_name': 'New', 'project_name': 'new-project', 'impersonation_account': 'service-account'},
+    ]]
+    monkeypatch.setattr(ui, 'prompt', lambda _: '1')
+    manager = GcloudEnvironmentManager(load_configurations=False)
+    assert manager.select_environment(include_shared_servers=True) is None
+    manager.invalidate_configurations()
+    manager.display_menu(include_shared_servers=True)
+    assert manager.select_environment(include_shared_servers=True) == 'New'
+    assert db.query.call_count == 2
+
+
+@pytest.mark.parametrize('error', [
+    None,
+    NotFound('The database agoge-v1 does not exist for project agoge-shared-resources.'),
+    PermissionDenied('Cloud Firestore API has not been used in project 42 before or it is disabled.'),
+    PermissionDenied('API unavailable', error_info=ErrorInfo(
+        reason='SERVICE_DISABLED', metadata={'service': 'firestore.googleapis.com'})),
+])
+def test_new_hub_can_be_selected_without_repeated_registry_reads(registry, monkeypatch, error):
+    records, db, _ = registry
+    records.clear()
+    if error:
+        db.query.side_effect = error
+    menu, warning = MagicMock(), MagicMock()
+    monkeypatch.setattr(ui, 'menu', menu)
+    monkeypatch.setattr(ui, 'warning', warning)
+    monkeypatch.setattr(ui, 'prompt', lambda _: '1')
+    manager = GcloudEnvironmentManager(load_configurations=False)
+    manager.display_menu(include_shared_servers=True)
+    menu.assert_called_once_with('Environments', [(1, 'Manage the application hub')])
+    assert manager.select_environment(include_shared_servers=True) is None
+    assert warning.call_count == int(error is not None)
+    db.query.assert_called_once()
+
+
+@pytest.mark.parametrize('error', [
+    PermissionDenied('Missing or insufficient permissions.'),
+    PermissionDenied('Your Firestore account is disabled.'),
+    PermissionDenied('API unavailable', error_info=ErrorInfo(
+        reason='SERVICE_DISABLED', metadata={'service': 'other.googleapis.com'})),
+    NotFound('Project does not exist.'),
+    RuntimeError('unrelated error'),
+])
+def test_hub_menu_does_not_mask_unrelated_errors(registry, error):
+    _, db, _ = registry
+    db.query.side_effect = error
+    with pytest.raises(type(error)) as raised:
+        GcloudEnvironmentManager(load_configurations=False).display_menu(include_shared_servers=True)
+    assert raised.value is error
+
+
+def test_only_hub_menu_handles_uninitialized_registry(registry):
+    _, _, factory = registry
+    wrapped = RuntimeError('Cannot access Firestore')
+    wrapped.__cause__ = NotFound('Database does not exist')
+    factory.side_effect = wrapped
+    manager = GcloudEnvironmentManager(load_configurations=False)
+    with pytest.raises(RuntimeError, match='Cannot access Firestore'):
+        manager.display_menu()
+    manager.display_menu(include_shared_servers=True)
+    assert manager.configurations == {}
 
 
 def test_setup_flags_authenticate_apply_edits_and_exit_without_deployment(registry, monkeypatch):

@@ -126,6 +126,13 @@ the system Python lacks the dependencies. On Windows PowerShell:
 
 Run with `--help` to list the command-line flags.
 
+For a new shared project, choose **Manage the application hub** at the end of
+the environment list. Choose **Prepare APIs and Firestore** before adding
+tenants, or run `python setup.py shared-servers --prepare-only` directly.
+The hub menu is available even before the registry exists. See the
+[application hub setup guide](docs/operations/shared-server-manager.md)
+for optional Firebase Authentication and WireGuard deployment.
+
 If setup reports missing/expired credentials, appears to wait for an invisible
 authentication prompt, or you changed Google accounts, run a complete local
 credential refresh first:

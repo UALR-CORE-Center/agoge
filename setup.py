@@ -15,6 +15,7 @@ from cloud_deployment.utilities import console as ui
 from cloud_deployment.operations.env_and_quotas.gcloud_environment_manager import GcloudEnvironmentManager
 from cloud_deployment.utilities.menu_options import (
     SetupCategories,
+    SetupOptions,
     display_main_menu,
     display_sub_menu,
     get_main_menu_categories,
@@ -22,10 +23,8 @@ from cloud_deployment.utilities.menu_options import (
     category_menu
 )
 from cloud_deployment.setup_manager import SetupManager
-from cloud_deployment.operations.lab_management.shared_lab_manager import SharedLabManager
-from common.constants.build_constants import BuildConstants
 from common.exceptions import AgogeValidationError
-from cloud_deployment.operations.env_and_quotas.project_menu import ProjectMenu
+from cloud_deployment.operations.env_and_quotas.project_menu import ProjectMenu, configured_shared_project
 
 
 def main():
@@ -50,7 +49,7 @@ def main():
     # Parse arguments
     parser = ArgumentParser(
         formatter_class=ArgumentDefaultsHelpFormatter,
-        epilog='Run setup.py shared-servers --help to deploy the central management service, or '
+        epilog='Run setup.py shared-servers --help to prepare or deploy the application hub, or '
                'setup.py guacamole-tls --help for shared certificates.',
     )
     parser.add_argument(
@@ -108,7 +107,7 @@ def main():
     selected_account = env_manager.set_account()
     env_manager.ensure_credentials(
         account=selected_account,
-        quota_project=BuildConstants.SharedResourceProjects.MAIN_SHARED_RESOURCE_PROJECT,
+        quota_project=configured_shared_project(),
         force=args["reauthenticate"],
     )
     if args['hide_environment'] or args['show_environment'] or args['rename_environment']:
@@ -119,13 +118,17 @@ def main():
         env_manager.load_configurations()
         env_manager.display_menu()
         return
-    env_manager.load_configurations()
-    env_manager.display_menu(include_shared_servers=True)
-    selected_env = env_manager.select_environment(include_shared_servers=True)
-    if selected_env is None:
+    while True:
+        env_manager.display_menu(include_shared_servers=True)
+        selected_env = env_manager.select_environment(include_shared_servers=True)
+        if selected_env is not None:
+            break
         from cloud_deployment.operations.app_install_updates.shared_server_setup import interactive
-        interactive()
-        return
+        if not interactive(env_manager.get_current_account()):
+            return
+        # The hub may have just created the registry or added a tenant.
+        env_manager.invalidate_configurations()
+
     project_id = env_manager.switch_environment(selected_env)
     ui.banner("Session", None, {
         "Environment": selected_env, "Project": project_id,
@@ -144,10 +147,6 @@ def main():
         if selected_category == SetupCategories.EXIT:
             ui.info("Exiting the setup script. Goodbye!")
             break
-        elif selected_category == SetupCategories.SHARED_LAB_MANAGEMENT:
-            SharedLabManager().run()    # This has a separate menu system. Process this and continue the next selection.
-            continue
-
 
         # 2. Display the sub-menu for the chosen category
         display_sub_menu(selected_category)
@@ -157,7 +156,7 @@ def main():
         sub_choice = get_user_selection(len(sub_options))
         chosen_option, _ = sub_options[sub_choice - 1]  # (SetupOptions, description)
 
-        if chosen_option == SetupCategories.BACK:
+        if chosen_option == SetupOptions.BACK:
             continue
 
         # 4. Run the selected setup operation

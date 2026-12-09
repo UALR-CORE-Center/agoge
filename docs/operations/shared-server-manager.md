@@ -8,15 +8,40 @@ Shared-project administrators open `https://app.agoge-labs.com/` to manage the W
 | WireGuard hub VM | Accepts WireGuard handshakes at `wg.agoge-labs.com:51820/UDP` on a reserved regional IPv4 address. The VM runs its own peer-management service. |
 | Existing MQTT VM | Runs the shared Mosquitto broker. Register its actual instance name and zone to enable maintenance checkout. See [broker setup](digital-twin-broker.md) for TLS, Dynamic Security and tenant credentials. |
 
-## Deploy from central setup
+## Prepare the application hub
 
-Use the repository's setup virtual environment and an administrator account for the shared Google Cloud project. The operator needs permission to build and deploy Cloud Run, configure IAP and IAM, and manage Compute Engine, Firestore, the shared HTTPS URL map and the public Cloud DNS zone. The environment must already have the shared app host, a matching URL map, and a public managed DNS zone for the hub hostname. If your administrators use Google accounts outside the project's organization, configure an external OAuth client for IAP. [Google Cloud IAP setup](https://docs.cloud.google.com/run/docs/securing/identity-aware-proxy-cloud-run#configure_a_custom_oauth_client)
+Start with an existing Google Cloud project with billing enabled. Setup defaults to `agoge-shared-resources`. To use a different hub, set `AGOGE_SHARED_SERVICES_PROJECT` to its project ID before launching setup. Check the project ID in the hub menu before proceeding.
 
-For guided setup, run `python setup.py` and choose **0 · Central shared servers (WireGuard and MQTT)** at the environment menu. The standalone command below also works independently of the tenant environment list.
+1. Activate the [setup virtual environment](../../README.md#2--run-the-setup-script) and run `python setup.py`. Choose a Google account with permission to use the project for quota, enable APIs, and inspect and create Firestore databases.
+2. Select **Manage the application hub** at the end of the environment list. It is the only option when Firestore is disabled, the database is missing, or no tenants are visible. The shared project itself never appears as a tenant.
+3. Choose **Prepare APIs and Firestore, with optional Firebase Authentication**. Enter the planned VM zone or press Enter for `us-central1-a`. New databases use the zone’s region. Existing database locations and documents stay unchanged.
+4. Press Enter to skip Firebase for the IAP-protected manager. Choose **y** only if you also need Firebase Authentication in the shared project.
+
+Preparation enables the hub APIs, checks for Firestore Native mode, and creates any missing databases. The `agoge-v1` database holds the tenant registry and shared labs. The separate `agoge-shared-management` database holds maintenance checkouts. The manager’s runtime access stays scoped to the checkout database. Preparation does not create a tenant, VM, DNS record, or load balancer. You can safely repeat it after a partial installation.
+
+To prepare without opening the environment list, run the following command. Add `--zone us-west1-b` to use a different region for new databases.
 
 ```sh
-python setup.py shared-servers --help
+python setup.py shared-servers --prepare-only
 ```
+
+### Optional Firebase Authentication
+
+```sh
+python setup.py shared-servers --prepare-only --initialize-firebase
+```
+
+This enables the Firebase Management and Identity Toolkit APIs, [adds Firebase to the existing project](https://firebase.google.com/docs/projects/use-firebase-with-existing-cloud-project), and [initializes Auth with Identity Platform](https://docs.cloud.google.com/identity-platform/docs/reference/rest/v2/projects.identityPlatform/initializeAuth) only when no Auth configuration exists. The operator may need to accept the Firebase terms in the console. Existing providers, authorized domains and Auth settings are preserved. If a separate app needs a sign-in provider, configure its provider and authorized domains in the Firebase console. Each tenant still uses its own [Firebase configuration](firebase-authentication.md).
+
+### Add or manage tenants
+
+An empty registry is valid. To install a first tenant, choose **Create and install a new tenant project** from the hub menu. This starts the normal project creation and full tenant installation flow, which requires folder and billing permissions. Use **Back to environments** to reload the registry. **Manage shared labs and server images** prompts for a tenant to synchronize with the hub.
+
+## Deploy from central setup
+
+Choose **Deploy the shared manager and WireGuard hub** in the hub menu. Deployment includes API and database preparation. For later changes, choose **Update the manager or register an existing MQTT server**. The standalone commands remain available via `python setup.py shared-servers --help`.
+
+Deployment needs a VPC and subnet in the VM region, a public managed DNS zone for the hub hostname and a shared HTTPS load balancer with a matching app host rule. The operator needs permission to build and deploy Cloud Run, configure IAP and IAM, and manage Compute Engine, Firestore, the shared HTTPS URL map and Cloud DNS. If your administrators use Google accounts outside the project's organization, configure an [external OAuth client for IAP](https://docs.cloud.google.com/run/docs/securing/identity-aware-proxy-cloud-run#configure_a_custom_oauth_client).
 
 To register the broker during initial deployment, substitute your managed zone name, existing MQTT VM and zone, and administrator group in this example.
 
@@ -24,7 +49,7 @@ To register the broker during initial deployment, substitute your managed zone n
 python setup.py shared-servers --zone us-central1-a --dns-zone YOUR_MANAGED_ZONE --mqtt-instance YOUR_BROKER_VM --mqtt-zone YOUR_BROKER_ZONE --admin group:YOUR_ADMIN_GROUP
 ```
 
-Central setup defaults to `agoge-shared-resources`. If the central deployment lives in a different project, set `AGOGE_SHARED_SERVICES_PROJECT` to its actual project ID before running setup. The broker VM must be in the central project. Supply `--network` and `--subnet` for a custom VPC, and `--url-map` if more than one URL map serves the shared app hostname.
+The broker VM must be in the central project. Supply `--network` and `--subnet` for a custom VPC, and `--url-map` if more than one URL map serves the shared app hostname.
 
 Setup creates a source-build service account (`agoge-shared-build`) and a runtime service account (`agoge-shared-manager`). The operator must be able to act as both. The build account receives the Cloud Run Builder role. The running manager reads the registered VMs and stores checkout records in the `agoge-shared-management` Firestore database. [Google Cloud source deployment roles](https://docs.cloud.google.com/run/docs/deploying-source-code)
 

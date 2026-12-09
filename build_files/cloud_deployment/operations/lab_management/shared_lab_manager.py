@@ -9,6 +9,7 @@ from cloud_deployment.utilities.globals import ShellCommands
 from cloud_deployment.operations.env_and_quotas.gcloud_environment_manager import (
     GcloudEnvironmentManager,
 )
+from cloud_deployment.operations.env_and_quotas.project_menu import configured_shared_project
 
 CYAN = "\033[0;36m"
 GREEN = "\033[0;32m"
@@ -33,14 +34,13 @@ class SharedLabManager:
     """
 
     DEFAULT_REGION = "us-central1"
-    DEFAULT_PARENT = "agoge-shared-resources"
 
     def __init__(
         self,
-        parent_project_id: str = DEFAULT_PARENT,
+        parent_project_id: str | None = None,
         child_project_id: str | None = None,
     ) -> None:
-        self.parent_project_id = parent_project_id
+        self.parent_project_id = parent_project_id or configured_shared_project()
         self.parent_db: DocumentDatabase = DocumentDatabaseFactory.create_db_object(
             db_type=DatabaseTypes.firestore,
             database_name=DATABASE_NAME,

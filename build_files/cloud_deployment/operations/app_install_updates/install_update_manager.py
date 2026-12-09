@@ -4,12 +4,12 @@ import subprocess
 import pathlib
 
 from common.constants.database import DatabaseTypes, DATABASE_NAME, DbCollections
-from common.constants.build_constants import BuildConstants
 from common.constants.project_constants import CURRENT_VERSION
 from common.document_database import DocumentDatabaseFactory
 from cloud_deployment.operations.app_install_updates.base_build import BaseBuild
 from cloud_deployment.operations.app_install_updates.agoge_app import AgogeApp
 from cloud_deployment.operations.app_install_updates.shared_load_balancer import SharedLoadBalancer
+from cloud_deployment.operations.env_and_quotas.project_menu import configured_shared_project
 from cloud_deployment.operations.guacamole_image_management.guacamole_image_manager import GuacamoleImageManager
 from cloud_deployment.operations.lab_management.shared_lab_manager import SharedLabManager
 from cloud_deployment.operations.images_and_specs.public_image_catalog import PublicImageCatalog
@@ -115,7 +115,7 @@ class InstallUpdateManager:
         db_shared_resource_project = DocumentDatabaseFactory.create_db_object(
             db_type=DatabaseTypes.firestore,
             database_name=DATABASE_NAME,
-            project_id=BuildConstants.SharedResourceProjects.MAIN_SHARED_RESOURCE_PROJECT
+            project_id=configured_shared_project(),
         )
 
         project_info = db_shared_resource_project.get(collection_name=DbCollections.PROJECT_INFO, doc_id=self.project_id)

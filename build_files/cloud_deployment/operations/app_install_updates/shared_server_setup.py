@@ -1,27 +1,39 @@
 """Deploy the shared servers independently of an Agoge tenant installation."""
 
 import argparse
-import os
 import re
 import shutil
 import subprocess
 from pathlib import Path
 
+from google.api_core.exceptions import GoogleAPIError
 from googleapiclient import discovery
 from googleapiclient.errors import HttpError
 
-from common.constants.build_constants import BuildConstants
 from common.exceptions import AgogeValidationError
 from cloud_deployment.operations.env_and_quotas.gcloud_environment_manager import GcloudEnvironmentManager
+from cloud_deployment.operations.env_and_quotas.project_menu import ProjectMenu, configured_shared_project
 from cloud_deployment.operations.guacamole_image_management.shared_tls_setup import _ensure_service_account
+from cloud_deployment.operations.lab_management.shared_lab_manager import SharedLabManager
+from cloud_deployment.operations.project_manager import ProjectManager
+from cloud_deployment.utilities.menu_options import get_user_selection
 from cloud_deployment.utilities import console as ui
+from .hub_firebase import ensure_hub_firebase
+from .hub_firestore import MANAGEMENT_DATABASE, ensure_hub_databases
 from .shared_load_balancer import SharedLoadBalancer
 from .shared_root_routing import MANAGER_SERVICE, SharedRootRouting
 from .shared_wireguard_hub import HUB_NAME as INSTANCE
 
 
 SOURCE = Path(__file__).resolve().parents[4] / 'shared_manager'
-DATABASE = 'agoge-shared-management'
+DEFAULT_ZONE = 'us-central1-a'
+HUB_APIS = (
+    'cloudresourcemanager.googleapis.com', 'cloudbilling.googleapis.com', 'iam.googleapis.com',
+    'firestore.googleapis.com',
+    'compute.googleapis.com', 'dns.googleapis.com', 'run.googleapis.com', 'iap.googleapis.com',
+    'cloudbuild.googleapis.com', 'artifactregistry.googleapis.com', 'storage.googleapis.com',
+)
+FIREBASE_APIS = ('firebase.googleapis.com', 'identitytoolkit.googleapis.com')
 READ_ROLE = 'agogeSharedServerReader'
 RESOURCE = r'[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?'
 DNS_HOST = r'(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}'
@@ -46,20 +58,21 @@ def _maybe(request):
     return None
 
 
-def _configured_project():
-    return (os.environ.get('AGOGE_SHARED_SERVICES_PROJECT') or
-            BuildConstants.SharedResourceProjects.MAIN_SHARED_RESOURCE_PROJECT)
-
-
 def _parser():
     parser = argparse.ArgumentParser(
         prog='python setup.py shared-servers',
-        description='Deploy the shared server manager at the app root and install the WireGuard hub. '
+        description='Prepare the application hub or deploy the shared server manager at the app root '
+                    'and install the WireGuard hub. '
                     'This operation runs in the central project independently of the tenant menu.',
         formatter_class=argparse.ArgumentDefaultsHelpFormatter)
-    parser.add_argument('--project', default=_configured_project(),
+    parser.add_argument('--project', default=configured_shared_project(),
                         help='Must match the configured shared project (AGOGE_SHARED_SERVICES_PROJECT).')
-    parser.add_argument('--zone', help='WireGuard VM zone (initial default us-central1-a).')
+    parser.add_argument('--zone', help='Zone for the WireGuard VM and region for new databases (initially us-central1-a).')
+    parser.add_argument('--prepare-only', action='store_true',
+                        help='Enable hub APIs and initialize Firestore without deploying servers, DNS or routing.')
+    parser.add_argument('--initialize-firebase', action='store_true',
+                        help='Add Firebase and initialize missing Auth with Identity Platform (requires billing). '
+                             'The manager uses IAP and does not require Firebase.')
     parser.add_argument('--app-host', help='Existing shared app hostname (initial default app.agoge-labs.com).')
     parser.add_argument('--hostname', help='Public WireGuard hostname (initial default wg.agoge-labs.com).')
     parser.add_argument('--dns-zone', help='Public Cloud DNS zone in the shared project; normally discovered.')
@@ -113,18 +126,7 @@ def _prior_settings(project, region):
     return settings
 
 
-def _ensure_database(project, region):
-    api = discovery.build('firestore', 'v1', cache_discovery=False)
-    name = f'projects/{project}/databases/{DATABASE}'
-    database = _maybe(api.projects().databases().get(name=name))
-    if database is None:
-        _gcloud('firestore', 'databases', 'create', '--database', DATABASE, '--type', 'firestore-native',
-                '--location', region, '--project', project)
-    elif database.get('type') != 'FIRESTORE_NATIVE':
-        raise AgogeValidationError(f'{name} must use Firestore Native mode.')
-
-
-def _ensure_runtime_rights(project, region, vms):
+def _ensure_runtime_rights(project, vms):
     account = _ensure_service_account(project, MANAGER_SERVICE, 'Agoge shared server manager')
     member = 'serviceAccount:' + account
     iam = discovery.build('iam', 'v1', cache_discovery=False)
@@ -139,17 +141,21 @@ def _ensure_runtime_rights(project, region, vms):
     for name, zone in vms:
         _gcloud('compute', 'instances', 'add-iam-policy-binding', name, '--project', project,
                 '--zone', zone, '--role', resource, '--member', member)
-    _ensure_database(project, region)
     _gcloud('projects', 'add-iam-policy-binding', project, '--role', 'roles/datastore.user', '--member', member,
-            '--condition', f"title=agoge-shared-management,expression=resource.name == 'projects/{project}/databases/{DATABASE}'")
+            '--condition', f"title={MANAGEMENT_DATABASE},expression=resource.name == "
+                           f"'projects/{project}/databases/{MANAGEMENT_DATABASE}'")
     return account
 
 
 def _validate(args):
-    if (args.project != _configured_project() or
+    if (args.project != configured_shared_project() or
             not re.fullmatch(r'[a-z][a-z0-9-]{4,28}[a-z0-9]', args.project)):
         raise AgogeValidationError('Choose the central project using AGOGE_SHARED_SERVICES_PROJECT; '
                                    '--project must match it. Tenant project selection is not used.')
+    if args.prepare_only and any((args.manager_only, args.app_host, args.hostname, args.dns_zone,
+                                  args.url_map, args.network, args.subnet, args.first_start_script,
+                                  args.admin, args.mqtt_instance, args.mqtt_zone)):
+        raise AgogeValidationError('--prepare-only accepts only --project, --zone and --initialize-firebase.')
     for host in (args.app_host, args.hostname):
         if host and not re.fullmatch(DNS_HOST, host):
             raise AgogeValidationError('Specify lowercase DNS hostnames without scheme, port or path.')
@@ -170,26 +176,38 @@ def _validate(args):
             raise AgogeValidationError('--admin requires user:EMAIL or group:EMAIL.')
 
 
-def deploy(args, account_email):
-    from .shared_wireguard_hub import provision_shared_wireguard_hub
-
-    _validate(args)
-    hook = None
-    if args.first_start_script:
-        hook = args.first_start_script.read_text(encoding='utf-8')
+def _deployment_zone(args):
     project = args.project
-    ui.section(f'Deploy shared servers in {project}')
-    _gcloud('services', 'enable', 'run.googleapis.com', 'cloudbuild.googleapis.com',
-            'artifactregistry.googleapis.com', 'compute.googleapis.com', 'dns.googleapis.com',
-            'firestore.googleapis.com', 'iap.googleapis.com', 'iam.googleapis.com', '--project', project)
     # A zone cannot be changed in place. Resolve the existing instance before choosing the Run region.
     saved_zones = _gcloud('compute', 'instances', 'list', '--project', project, '--filter',
                           f'name=({INSTANCE})', '--format=value(zone.basename())').splitlines()
     if len(saved_zones) > 1 or (saved_zones and args.zone and saved_zones[0] != args.zone):
         raise AgogeValidationError(f'{INSTANCE} already exists in {", ".join(saved_zones)}. '
                                    'Use its current zone or migrate the shared server separately.')
-    zone = args.zone or (saved_zones[0] if saved_zones else 'us-central1-a')
+    return args.zone or (saved_zones[0] if saved_zones else DEFAULT_ZONE)
+
+
+def deploy(args, account_email):
+    from .shared_wireguard_hub import provision_shared_wireguard_hub
+
+    _validate(args)
+    hook = args.first_start_script.read_text(encoding='utf-8') if args.first_start_script else None
+    project = args.project
+    ui.section(f'Prepare the application hub in {project}')
+    apis = HUB_APIS + (FIREBASE_APIS if args.initialize_firebase else ())
+    _gcloud('services', 'enable', *apis, '--project', project)
+    # Preparation also works before there is a VM, a DNS zone or a shared HTTPS load balancer.
+    zone = (args.zone or DEFAULT_ZONE) if args.prepare_only else _deployment_zone(args)
     region = zone.rsplit('-', 1)[0]
+    ui.info(f'Checking Firestore databases in {project}. New databases will use {region}.')
+    ensure_hub_databases(project, region)
+    if args.initialize_firebase:
+        ensure_hub_firebase(project)
+    ui.success(f'Application hub prerequisites are ready in {project}.')
+    if args.prepare_only:
+        return
+
+    ui.section(f'Deploy shared servers in {project}')
     prior = _prior_settings(project, region)
     app_host = args.app_host or prior.get('AGOGE_APP_ORIGIN', '').removeprefix('https://') or 'app.agoge-labs.com'
     hostname = args.hostname or prior.get('AGOGE_WIREGUARD_HOSTNAME') or 'wg.agoge-labs.com'
@@ -234,7 +252,7 @@ def deploy(args, account_email):
     vms = [(INSTANCE, zone)]
     if mqtt:
         vms.append((mqtt, mqtt_zone))
-    runtime = _ensure_runtime_rights(project, region, vms)
+    runtime = _ensure_runtime_rights(project, vms)
     env = {
         'AGOGE_SHARED_PROJECT': project,
         'AGOGE_PUBLIC_ORIGIN': 'https://' + manager_host,
@@ -289,22 +307,31 @@ def cli(argv=None):
     _validate(args)
     auth = GcloudEnvironmentManager(load_configurations=False)
     auth.ensure_credentials(quota_project=args.project)
+    _run(args, auth.get_current_account())
+
+
+def _run(args, account_email):
     try:
-        deploy(args, auth.get_current_account())
-    except (HttpError, ValueError, OSError, RuntimeError, TimeoutError) as exc:
-        raise AgogeValidationError(f'Shared server setup did not finish: {exc}') from exc
+        deploy(args, account_email)
+    except (HttpError, GoogleAPIError, ValueError, OSError, RuntimeError, TimeoutError) as exc:
+        raise AgogeValidationError(f'Application hub setup did not finish: {exc}') from exc
 
 
-def interactive():
-    project = _configured_project()
-    ui.section(f'Shared server setup · {project}')
-    ui.info('Deploy the shared manager and WireGuard hub, or use a manager-only update. '
-            'Use setup.py shared-servers --help for custom DNS, networks and startup scripts.')
-    action = ui.prompt('Deploy [a]ll / [m]anager only / [Enter] return:').strip().lower()
-    if action not in ('a', 'm'):
-        return
-    argv = ['--manager-only'] if action == 'm' else []
-    zone = ui.prompt('WireGuard zone [Enter keeps current zone, initially us-central1-a]:').strip()
+def _prompt_options(action):
+    if action == 1:
+        argv = ['--prepare-only']
+        zone = ui.prompt(f'Planned VM zone [{DEFAULT_ZONE}]. New databases use its region:').strip()
+        if zone:
+            argv.extend(['--zone', zone])
+        ui.info('The manager uses IAP. Optional Firebase setup adds Firebase and initializes missing '
+                'Authentication with Identity Platform, which requires billing.')
+        if ui.prompt('Initialize Firebase Authentication too? [y/N]').strip().lower() in ('y', 'yes'):
+            argv.append('--initialize-firebase')
+        return argv
+
+    argv = ['--manager-only'] if action == 3 else []
+    ui.info('Use setup.py shared-servers --help for custom DNS and network settings.')
+    zone = ui.prompt(f'WireGuard zone [Enter keeps current zone, initially {DEFAULT_ZONE}]:').strip()
     if zone:
         argv.extend(['--zone', zone])
     admin = ui.prompt('Manager administrator email [current account on first install]:').strip()
@@ -313,8 +340,41 @@ def interactive():
     mqtt = ui.prompt('Existing shared MQTT instance [Enter keeps current setting]:').strip()
     if mqtt:
         argv.extend(['--mqtt-instance', mqtt, '--mqtt-zone', ui.prompt('MQTT zone:').strip()])
-    if action == 'a':
+    if action == 2:
         hook = ui.prompt('Optional WireGuard first-start Bash file [Enter for built-in bootstrap only]:').strip()
         if hook:
             argv.extend(['--first-start-script', hook])
-    cli(argv)
+    return argv
+
+
+def interactive(account_email, *, standalone=False):
+    """Run hub operations with the authenticated operator. Return True to reload the tenant picker."""
+    project = configured_shared_project()
+    options = {
+        1: 'Prepare APIs and Firestore, with optional Firebase Authentication',
+        2: 'Deploy the shared manager and WireGuard hub',
+        3: 'Update the manager or register an existing MQTT server',
+        4: 'Manage shared labs and server images',
+        5: 'Create and install a new tenant project',
+    }
+    if not standalone:
+        options[0] = 'Back to environments'
+    options[99] = 'Exit'
+    while True:
+        ui.menu(f'Manage the application hub · {project}', options.items())
+        action = get_user_selection(valid_choices=list(options))
+        if action in (0, 99):
+            return action == 0
+        try:
+            if action == 4:
+                SharedLabManager(parent_project_id=project).run()
+            elif action == 5:
+                # Check the registry before creating a billable tenant project.
+                ProjectMenu().configurations()
+                ProjectManager(db_project=project).create()
+            else:
+                _run(_parser().parse_args(_prompt_options(action)), account_email)
+        except AgogeValidationError as exc:
+            ui.error(exc)
+        except (GoogleAPIError, RuntimeError, subprocess.CalledProcessError) as exc:
+            ui.error(f'Hub operation failed in {project}. {exc}')

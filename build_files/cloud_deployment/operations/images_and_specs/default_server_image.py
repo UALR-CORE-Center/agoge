@@ -7,6 +7,7 @@ server images from the specified source project to the project defined in the en
 
 from googleapiclient import discovery
 
+from common.exceptions import AgogeValidationError
 from common.utilities.gcp.cloud_env import CloudEnv
 from common.document_database.factory import DocumentDatabaseFactory
 from common.constants.database import DatabaseTypes, DATABASE_NAME, DbCollections
@@ -26,23 +27,29 @@ class DefaultServerImage:
 
     def __init__(
         self,
-        suppress: bool = True
+        suppress: bool = True,
+        *,
+        project: str | None = None,
     ) -> None:
         """
         Initialize the DefaultServerImage class.
 
         Args:
+            project: Explicit destination for the standalone shared maintenance command.
             suppress (bool): If True, suppresses the output of the ComputerImageSync operations.
         """
         self.suppress = suppress
-        self.env = CloudEnv()
+        self.env = CloudEnv(project=project)
+        if project and self.env.project != project:
+            raise AgogeValidationError(f'The saved environment does not match the target project {project}.')
         self.service = discovery.build('compute', 'v1')
         self.computer_image_sync = ComputerImageSync(
             suppress=self.suppress, env_dict=self.env.get_env()
         )
         self.db = DocumentDatabaseFactory.create_db_object(
             db_type=DatabaseTypes.firestore,
-            database_name=DATABASE_NAME
+            database_name=DATABASE_NAME,
+            project_id=project,
         )
 
     def run(self) -> None:
