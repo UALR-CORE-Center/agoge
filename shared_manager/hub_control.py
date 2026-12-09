@@ -12,6 +12,7 @@ from google.cloud import firestore
 from .hub_config import private_network, public_key
 from .hub_status import read_status
 from .lifecycle import COLLECTION, DATABASE
+from .physical_labs import LABS_FIELD, authorized_sites, validate_tenants
 
 METADATA_KEY = 'agoge-hub-links'
 LOCK_SECONDS = 210
@@ -86,32 +87,103 @@ class Registry:
             return patch
         return commit(self.client.transaction())
 
+    def snapshot(self):
+        return self.ref.get(retry=None, timeout=10).to_dict() or {}
+
 
 class Hub:
-    def __init__(self, sites, registry, machine, clock=time.time):
+    def __init__(self, sites, registry, machine, clock=time.time, *, tenants=None, hub_public_key=None):
         self.sites = {(s['project'], s['kit_id']): s for s in sites}
         self.registry, self.machine, self.clock = registry, machine, clock
+        self.tenants = validate_tenants({} if tenants is None else tenants)
+        self.hub_public_key = public_key(hub_public_key) if hub_public_key is not None else None
 
-    def _authorized(self, row):
-        site = self.sites.get((row['project'], row['kit_id']))
+    @staticmethod
+    def _authorized(sites, row):
+        site = sites.get((row['project'], row['kit_id']))
         return site and all(row[k] == v for k, v in site.items())
+
+    def list_labs(self, email, project):
+        if not email or email != self.tenants.get(project):
+            raise PermissionError()
+        state = self.registry.snapshot()
+        labs = state.get(LABS_FIELD, {})
+        sites = authorized_sites(state, {project: email})
+        if not sites:
+            return []
+        key = state.get('hub_public_key') or self.hub_public_key
+        if not key:
+            raise Unavailable('Configure the hub public key before publishing physical labs.')
+        public_key(key)
+        now = self.clock()
+        occupied = {row['port'] for row in state.get('hub_links', {}).values() if row['expires'] > now}
+        return [
+            {**{name: site[name] for name in ('kit_id', 'port', 'physical_key', 'equipment_subnet')},
+             'name': labs[site['kit_id']]['name'], 'hub_public_key': key,
+             'available': site['port'] not in occupied and not state.get('owner_sub')}
+            for site in sorted(sites, key=lambda entry: entry['kit_id'])
+        ]
+
+    def _link_identity(self, email, data):
+        project, kit, unit, session = (data[k] for k in ('project', 'kit_id', 'unit_id', 'session'))
+        if not all(isinstance(value, str) for value in (project, kit, unit, session)):
+            raise ValueError('Invalid lab identifiers.')
+        legacy = self.sites.get((project, kit), {})
+        if not email or email not in (self.tenants.get(project), legacy.get('service_account')):
+            raise PermissionError()
+        if not re.fullmatch('[a-z]{10}', unit) or not re.fullmatch('[A-Za-z0-9_-]{16,128}', session):
+            raise ValueError('Invalid Unit or boot identifier.')
+        return project, kit, unit, digest(project, unit), digest(project, kit, unit, session)
+
+    def route_status(self, email, data):
+        """Return guest evidence only for the requested tenant's current link."""
+        project, kit, _, key, generation = self._link_identity(email, data)
+        state = self.registry.snapshot()
+        tenants = {project: self.tenants[project]} if project in self.tenants else {}
+        site = next((site for site in authorized_sites(state, tenants, self.sites.values())
+                     if (site['project'], site['kit_id']) == (project, kit)), None)
+        if not site or site['service_account'] != email:
+            raise PermissionError()
+        row = state.get('hub_links', {}).get(key)
+        now = self.clock()
+        if state.get('owner_sub'):
+            return {'status': 'maintenance'}
+        if not row or row['session'] != generation or row['expires'] <= now:
+            return {'status': 'awaiting_assignment'}
+        if not all(row.get(name) == value for name, value in site.items()):
+            return {'status': 'awaiting_assignment'}
+        if state.get('hub_error'):
+            return {'status': 'unavailable'}
+        if row['phase'] != 'active':
+            return {'status': 'starting'}
+        vm_status, report = self.machine.observe()
+        if vm_status == 'TERMINATED':
+            return {'status': 'offline'}
+        if vm_status != 'RUNNING':
+            return {'status': 'starting'}
+        refreshed = report.get('refreshed_at')
+        if (not state.get('hub_revision') or report.get('revision') != state['hub_revision']
+                or report.get('public_key') != row['hub_public_key']
+                or type(refreshed) not in (int, float) or not -10 <= now - refreshed <= 60):
+            return {'status': 'awaiting_report'}
+        pair = next((pair for pair in report['links'] if pair['port'] == row['port']), None)
+        if not pair:
+            return {'status': 'awaiting_report'}
+        # The port can be reused. The current guest revision above associates
+        # the observed counters with this specific generation.
+        return {
+            'status': 'observed',
+            'reported_at': refreshed,
+            **{name: pair[name] if 0 < pair[name] <= refreshed else 0
+               for name in ('cloud_handshake', 'physical_handshake')},
+        }
 
     def run(self, action, email, data):
         if action not in ('acquire', 'release', 'refresh', 'reconcile'):
             raise ValueError('Unknown hub action.')
         if action != 'reconcile':
-            project, kit, unit, session = (data[k] for k in ('project', 'kit_id', 'unit_id', 'session'))
-            site = self.sites.get((project, kit))
-            if not site or email != site['service_account']:
-                raise PermissionError()
-            if not re.fullmatch('[a-z]{10}', unit) or not re.fullmatch('[A-Za-z0-9_-]{16,128}', session):
-                raise ValueError('Invalid Unit or boot identifier.')
-            key = digest(project, unit)
-            generation = digest(project, kit, unit, session)
+            project, kit, unit, key, generation = self._link_identity(email, data)
             if action != 'release':
-                incoming = verify_link(site, data)
-                if any(s['physical_key'] == incoming['cloud_key'] for s in self.sites.values()):
-                    raise Conflict('Cloud and physical keys must be distinct across registrations.')
                 expires = data['expires']
                 if type(expires) not in (int, float) or not math.isfinite(expires) or int(expires) <= self.clock():
                     raise ValueError('Invalid lab expiry.')
@@ -119,14 +191,31 @@ class Hub:
 
         def claim(state):
             now = int(self.clock())
+            original = state.get('hub_links', {})
+            projects = {row['project'] for row in original.values()}
+            if action != 'reconcile':
+                projects.add(project)
+            tenants = {name: self.tenants[name] for name in projects if name in self.tenants}
+            # Use the same snapshot for the catalog and the lease. Catalog edits
+            # and acquisitions can never authorize against different revisions.
+            sites = {(site['project'], site['kit_id']): site for site in
+                     authorized_sites(state, tenants, self.sites.values())}
+            if action != 'reconcile':
+                site = sites.get((project, kit))
+                if not site or email != site['service_account']:
+                    raise PermissionError()
+                if action != 'release':
+                    incoming = verify_link(site, data)
+                    physical = (*self.sites.values(), *state.get(LABS_FIELD, {}).values())
+                    if any(s['physical_key'] == incoming['cloud_key'] for s in physical):
+                        raise Conflict('Cloud and physical keys must be distinct across registrations.')
             if (state.get('hub_busy_until') or 0) > now:
                 raise Busy()
             if state.get('owner_sub'):
                 if action == 'acquire':
                     raise Conflict('The shared hub is checked out for maintenance.')
                 return None
-            original = state.get('hub_links', {})
-            links = {k: v for k, v in original.items() if v['expires'] > now and self._authorized(v)}
+            links = {k: v for k, v in original.items() if v['expires'] > now and self._authorized(sites, v)}
             closed = {k: v for k, v in state.get('hub_closed', {}).items() if v > now}
             if action != 'reconcile':
                 current = links.get(key)
@@ -146,7 +235,7 @@ class Hub:
                     for other, row in links.items():
                         if other != key and (row['port'] == site['port'] or row['cloud_key'] == incoming['cloud_key']):
                             raise Conflict('The physical lab or cloud gateway is already in use.')
-                    pinned = state.get('hub_public_key')
+                    pinned = state.get('hub_public_key') or self.hub_public_key
                     if pinned and pinned != incoming['hub_public_key']:
                         raise Conflict('The registered hub key differs from the running hub.')
                     expiry = min(int(expires), now + HEARTBEAT_LIMIT)
@@ -190,6 +279,13 @@ class Machine:
     def __init__(self, target, client, clock=time.time, sleep=time.sleep):
         self.target, self.client, self.clock, self.sleep = target, client, clock, sleep
         self.scope = dict(project=target.project, zone=target.zone, instance=target.instance)
+
+    def observe(self):
+        vm = self.client.instances().get(**self.scope, fields='labels,status').execute()
+        if vm.get('labels', {}).get('agoge-role') != 'wireguard-hub':
+            raise Unavailable('Unverified WireGuard instance.')
+        status = vm['status']
+        return status, read_status(self.target, self.client) if status == 'RUNNING' else {}
 
     def apply(self, links, fence):
         deadline = min(fence, self.clock() + APPLY_SECONDS)

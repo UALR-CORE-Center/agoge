@@ -1,6 +1,7 @@
 # agoge/setup.py
 # ruff: noqa: E402  -- the source roots below must be on sys.path before the project imports
 import sys
+import re
 from pathlib import Path
 
 # Same roots as PYTHONPATH=.:build_files:cloud_functions; cloud_functions is needed because a
@@ -25,6 +26,7 @@ from cloud_deployment.utilities.menu_options import (
 from cloud_deployment.setup_manager import SetupManager
 from common.exceptions import AgogeValidationError
 from cloud_deployment.operations.env_and_quotas.project_menu import ProjectMenu, configured_shared_project
+from common.constants.database import DATABASE_NAME, DbCollections
 
 
 def main():
@@ -43,6 +45,41 @@ def main():
     if sys.argv[1:2] == ['wireguard-hub-client']:
         from cloud_deployment.operations.app_install_updates.wireguard_hub_client import cli
         cli(sys.argv[2:])
+        return
+
+    if sys.argv[1:2] == ['deploy-tenant']:
+        from googleapiclient import discovery
+        from googleapiclient.errors import HttpError
+
+        from cloud_deployment.operations.app_install_updates.deployment_version import DeploymentVersion
+        from cloud_deployment.operations.app_install_updates.install_update_manager import InstallUpdateManager
+
+        deploy_parser = ArgumentParser(prog='python setup.py deploy-tenant',
+                                       description='Update a registered tenant from this Git checkout.')
+        deploy_parser.add_argument('--project', required=True)
+        deploy_parser.add_argument('--release', help='An exact Git release tag at the checked-out commit.')
+        deploy_args = deploy_parser.parse_args(sys.argv[2:])
+        project = deploy_args.project
+        if (not re.fullmatch(r'[a-z][a-z0-9-]{4,28}[a-z0-9]', project)
+                or project == configured_shared_project()):
+            deploy_parser.error('--project must be a child Google Cloud project ID')
+        source = DeploymentVersion.from_checkout(deploy_args.release)
+        GcloudEnvironmentManager(load_configurations=False).ensure_credentials(prompt=False)
+        hub = configured_shared_project()
+        documents = discovery.build('firestore', 'v1', cache_discovery=False).projects().databases().documents()
+        try:
+            registration = documents.get(
+                name=f'projects/{hub}/databases/{DATABASE_NAME}/documents/{DbCollections.PROJECT_INFO.value}/{project}',
+                mask_fieldPaths=['project_name'],
+            ).execute()
+        except HttpError as exc:
+            message = (f'{project} is not a tenant registered in the application hub.' if exc.resp.status == 404
+                       else f'Tenant registration for {project} could not be verified (HTTP {exc.resp.status}).')
+            raise AgogeValidationError(message) from exc
+        if registration.get('fields', {}).get('project_name', {}).get('stringValue') != project:
+            raise AgogeValidationError(f'{project} is not a tenant registered in the application hub.')
+        if not InstallUpdateManager(project, source).run_update(noninteractive=True):
+            raise SystemExit(1)
         return
 
     if sys.argv[1:2] == ['guacamole-tls']:

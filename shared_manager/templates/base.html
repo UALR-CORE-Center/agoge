@@ -3,13 +3,24 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{% block title %}Shared servers{% endblock %} · Agoge</title>
+  <title>{% block title %}Child sites{% endblock %} · Agoge Hub</title>
+  <link rel="icon" href="{{ url_for('static', filename='agoge-tab-icon.svg') }}" type="image/svg+xml" sizes="any">
   <link rel="stylesheet" href="{{ url_for('static', filename='manager.css') }}">
 </head>
 <body>
   <header><div class="bar">
-    <a class="brand" href="/">Agoge</a>
-    <span>Shared administration</span>
+    <a class="brand" href="{{ url_for('dashboard') }}" aria-label="Agoge Hub · CORE Center">
+      <img src="{{ url_for('static', filename='core-emblem.png') }}" alt="" width="34" height="34">
+      <span>Agoge</span><span class="brand-area">Hub</span>
+    </a>
+    {% if g.email %}
+      <nav aria-label="Hub navigation">
+        {% for endpoint, label in [('dashboard', 'Child sites'), ('servers', 'Manage servers'), ('physical_labs', 'Physical labs'), ('catalog', 'Distribute content')] %}
+          {% set active = request.endpoint == endpoint or (endpoint == 'servers' and request.endpoint in ['confirm_release', 'update']) or (endpoint == 'catalog' and request.endpoint == 'distribute') or (endpoint == 'physical_labs' and request.endpoint == 'save_physical_lab') %}
+          <a href="{{ url_for(endpoint) }}"{% if active %} aria-current="page"{% endif %}>{{ label }}</a>
+        {% endfor %}
+      </nav>
+    {% endif %}
     {% if g.email %}<span class="identity">{{ g.email }}</span>{% endif %}
   </div></header>
   <main>{% block main %}{% endblock %}</main>

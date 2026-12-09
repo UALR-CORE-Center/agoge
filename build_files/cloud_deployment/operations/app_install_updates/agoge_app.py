@@ -194,7 +194,8 @@ class AgogeApp:
             raise AgogeValidationError('Choose 0 for API or 1 for React.')
         return (Commands.AppType.API,) if api_or_frontend == 0 else (Commands.AppType.REACT,)
 
-    def deploy_main_app(self, targets: tuple[str, ...] | None = None, *, with_cloud_function: bool = False) -> bool:
+    def deploy_main_app(self, targets: tuple[str, ...] | None = None, *, with_cloud_function: bool = False,
+                        noninteractive: bool = False) -> bool:
         """Deploy the selected Cloud Run apps, optionally alongside the Cloud Function.
 
         Everything prepares concurrently, but when the API is part of the
@@ -205,7 +206,7 @@ class AgogeApp:
         targets = targets or self.select_main_app_targets()
         include_frontend = Commands.AppType.REACT in targets
         if include_frontend:
-            prepare_firebase_auth(self.env)
+            prepare_firebase_auth(self.env, noninteractive=noninteractive)
 
         self._backup_env_files()
 

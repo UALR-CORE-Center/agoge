@@ -116,21 +116,28 @@ def test_standalone_routing_menu_uses_selected_project_without_deploying(monkeyp
 def test_individual_deployments_check_routing_only_after_success(monkeypatch, option, method, success):
     order = []
     app = MagicMock()
-    getattr(app.return_value, method).side_effect = lambda: order.append("deploy") or success
+    app.return_value.select_main_app_targets.return_value = ("api",)
+    getattr(app.return_value, method).side_effect = lambda **_: order.append("deploy") or success
     routing = MagicMock()
     routing.return_value.run.side_effect = lambda: order.append("routing") or True
     monkeypatch.setattr(setup_manager_module, "AgogeApp", app)
     monkeypatch.setattr(setup_manager_module, "SharedLoadBalancer", routing)
+    record = MagicMock()
+    monkeypatch.setattr(setup_manager_module, "InstallUpdateManager", record)
 
     setup_manager_module.SetupManager(option, "selected-tenant").run()
 
     app.assert_called_once_with(project="selected-tenant")
-    getattr(app.return_value, method).assert_called_once_with()
+    args = {"targets": ("api",)} if option == SetupOptions.MAIN_APP else {}
+    getattr(app.return_value, method).assert_called_once_with(**args)
     assert order == (["deploy", "routing"] if success else ["deploy"])
     if success:
         routing.assert_called_once_with(project="selected-tenant")
+        components = ("api",) if option == SetupOptions.MAIN_APP else ("function",)
+        record.return_value._create_update_record.assert_called_once_with("component update", components=components)
     else:
         routing.assert_not_called()
+        record.return_value._create_update_record.assert_not_called()
 
 
 @pytest.fixture
@@ -208,5 +215,6 @@ def test_specific_component_deployment_preserves_last_whole_site_release(install
     getattr(installation.manager, method)()
     installation.app.deploy_main_app.assert_called_once_with(targets=(component,), with_cloud_function=True)
     installation.routing.run.assert_called_once()
-    installation.manager._create_update_record.assert_not_called()
+    action = 'initial install' if method == 'run_full_install' else 'update'
+    installation.manager._create_update_record.assert_called_once_with(action=action, components=(component, 'function'))
     assert 'Partial deployment' in capsys.readouterr().out

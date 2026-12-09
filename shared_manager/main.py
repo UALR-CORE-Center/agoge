@@ -1,6 +1,7 @@
 """Agoge shared-server administration, behind Cloud Run Identity-Aware Proxy."""
 
 import os
+import json
 import re
 import shlex
 from datetime import datetime, timezone
@@ -15,7 +16,11 @@ from google.auth.transport.requests import Request
 from google.oauth2 import id_token
 from googleapiclient.errors import HttpError
 
+from .distribution import CatalogDistribution, DistributionError
 from .lifecycle import LifecycleConflict, SERVER_NAMES, SharedServers
+from .hub_config import validate_sites
+from .physical_labs import LabConflict, PhysicalLabs, parse_tenants
+from .tenant_dashboard import TenantDashboard
 
 IAP_CERTS_URL = "https://www.gstatic.com/iap/verify/public_key"
 IAP_ISSUER = "https://cloud.google.com/iap"
@@ -73,7 +78,8 @@ def create_app():
     project = os.environ.get("AGOGE_SHARED_PROJECT", "").strip()
     audience = os.environ.get("AGOGE_IAP_AUDIENCE", "").strip()
     origin = configured_origin("AGOGE_PUBLIC_ORIGIN")
-    if origin == configured_origin("AGOGE_APP_ORIGIN"):
+    app_origin = configured_origin("AGOGE_APP_ORIGIN")
+    if origin == app_origin:
         raise RuntimeError("Use separate origins for shared administration and the tenant application.")
     if not project or runtime_project() != project:
         raise RuntimeError("The shared manager must run in the configured shared project.")
@@ -81,15 +87,21 @@ def create_app():
         raise RuntimeError("Configure the signed IAP audience for the shared manager.")
 
     app = Flask(__name__, static_url_path="/_shared/static")
-    app.config["MAX_CONTENT_LENGTH"] = 4096
+    app.config["MAX_CONTENT_LENGTH"] = 16384
     # Cache public signing keys according to Google's HTTP cache headers.
     transport = Request(cachecontrol.CacheControl(requests.Session()))
     manager = SharedServers.from_env()
+    tenants = TenantDashboard(project, app_origin)
+    distribution = CatalogDistribution(
+        project, allowed_sites=frozenset(os.environ.get("AGOGE_CATALOG_CHILDREN", "").split()),
+    )
+    lab_tenants = parse_tenants(os.environ.get("AGOGE_HUB_TENANTS"))
+    legacy_labs = validate_sites(json.loads(os.environ.get("AGOGE_HUB_SITES") or "[]"))
 
     @app.before_request
     def authorize():
-        # The load balancer redirects the application root. This service
-        # accepts only its own origin, isolated from tenant JavaScript.
+        # The manager accepts its dedicated origin, which may be a branded
+        # hostname. Tenant JavaScript must stay outside that origin.
         if request.host.lower() != urlsplit(origin).netloc:
             abort(404)
         assertion = request.headers.get("X-Goog-IAP-JWT-Assertion")
@@ -109,8 +121,12 @@ def create_app():
     @app.after_request
     def response_headers(response):
         response.headers["Cache-Control"] = "no-store"
+        # The Agoge favicon embeds its emblem as a PNG data URI.
+        image_sources = "data:" if request.endpoint == "static" and request.view_args == {
+            "filename": "agoge-tab-icon.svg",
+        } else "'self'"
         response.headers["Content-Security-Policy"] = (
-            "default-src 'none'; style-src 'self'; img-src 'self'; "
+            f"default-src 'none'; style-src 'self'; img-src {image_sources}; "
             "form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
         )
         response.headers["X-Content-Type-Options"] = "nosniff"
@@ -137,17 +153,93 @@ def create_app():
 
     @app.get("/")
     def dashboard():
-        servers = manager.list_servers(g.subject)
-        hub = next((server.get("hub") for server in servers if server["key"] == "wireguard"), None)
         try:
-            sites = manager.list_site_releases()
+            sites = tenants.list_sites()
+        except (HttpError, GoogleAPIError, auth_errors.GoogleAuthError, requests.RequestException) as exc:
+            app.logger.warning("Child site inventory unavailable (%s).", type(exc).__name__)
+            sites = None
+        try:
+            site_releases = manager.list_site_releases()
         except (GoogleAPIError, auth_errors.GoogleAuthError, OSError, requests.RequestException) as exc:
             app.logger.warning("Site releases unavailable (%s).", type(exc).__name__)
-            sites = None
+            site_releases = None
         return render_template(
-            "dashboard.html", servers=servers, hub=hub, sites=sites,
+            "dashboard.html", sites=sites, site_releases=site_releases, project=project,
+            releases_by_project={release["project"]: release for release in (site_releases or [])},
+        )
+
+    @app.get("/_shared/servers")
+    def servers():
+        servers = manager.list_servers(g.subject)
+        hub = next((server.get("hub") for server in servers if server["key"] == "wireguard"), None)
+        return render_template(
+            "servers.html", servers=servers, hub=hub,
             project=project, vm_status=VM_STATUS,
         )
+
+    @app.get("/_shared/catalog")
+    def catalog():
+        return render_template("catalog.html", **distribution.options())
+
+    @app.get("/_shared/physical-labs")
+    def physical_labs():
+        records = PhysicalLabs(project, lab_tenants, legacy_labs).list_labs() if lab_tenants else []
+        return render_template("physical_labs.html", labs=records, tenants=lab_tenants)
+
+    @app.post("/_shared/physical-labs")
+    def save_physical_lab():
+        if not lab_tenants or request.mimetype != "application/x-www-form-urlencoded":
+            abort(400)
+        required = {"kit_id", "name", "physical_key", "equipment_subnet", "access", "mode"}
+        if (set(request.form) - (required | {"projects", "enabled"})
+                or any(len(request.form.getlist(key)) != 1 for key in required)
+                or request.form["mode"] not in {"create", "edit"}
+                or request.form["access"] not in {"all", "selected"}
+                or request.form.getlist("enabled") not in ([], ["yes"])):
+            abort(400)
+        try:
+            PhysicalLabs(project, lab_tenants, legacy_labs).save(
+                request.form["kit_id"], name=request.form["name"],
+                physical_key=request.form["physical_key"].strip(),
+                equipment_subnet=request.form["equipment_subnet"].strip(),
+                projects=None if request.form["access"] == "all" else request.form.getlist("projects"),
+                enabled="enabled" in request.form,
+                create_only=request.form["mode"] == "create",
+            )
+        except ValueError as error:
+            return render_template("error.html", title="Lab registration could not be saved",
+                                   detail=str(error), back=url_for("physical_labs")), (
+                                       409 if isinstance(error, LabConflict) else 400
+                                   )
+        return redirect(url_for("physical_labs", _anchor=request.form["kit_id"]), code=303)
+
+    @app.post("/_shared/catalog")
+    def distribute():
+        if request.mimetype != "application/x-www-form-urlencoded":
+            abort(400)
+        projects = request.form.getlist("site")
+        images = request.form.getlist("image")
+        labs = request.form.getlist("lab")
+        if (
+            set(request.form) - {"site", "image", "lab"}
+            or len(projects) != 1 or not (images or labs)
+            or len(images) + len(labs) > 100
+        ):
+            abort(400)
+        try:
+            copied = distribution.copy(projects[0], image_ids=images, lab_ids=labs)
+        except DistributionError as exc:
+            return render_template(
+                "error.html", title="Catalog distribution did not complete",
+                detail=str(exc), back=url_for("catalog"),
+            ), 409
+        return render_template("catalog_result.html", result=copied, site=projects[0])
+
+    @app.errorhandler(DistributionError)
+    def distribution_unavailable(error):
+        return render_template(
+            "error.html", title="Shared catalog unavailable", detail=str(error),
+        ), 503
 
     @app.get("/_shared/servers/<key>/release")
     def confirm_release(key):
@@ -176,7 +268,7 @@ def create_app():
             abort(400)
         operation = {"checkout": manager.checkout, "checkin": manager.checkin, "release": manager.release}[action]
         operation(key, g.subject, g.email, int(revisions[0]))
-        return redirect(url_for("dashboard", _anchor=key), code=303)
+        return redirect(url_for("servers", _anchor=key), code=303)
 
     @app.errorhandler(LifecycleConflict)
     def conflict(_error):

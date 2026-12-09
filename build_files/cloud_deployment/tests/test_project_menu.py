@@ -8,6 +8,7 @@ from google.api_core.exceptions import NotFound, PermissionDenied
 from google.rpc.error_details_pb2 import ErrorInfo
 
 from cloud_deployment.operations.app_install_updates.install_update_manager import InstallUpdateManager
+from cloud_deployment.operations.app_install_updates.deployment_version import DeploymentVersion
 from cloud_deployment.operations.env_and_quotas import project_menu as menu_module
 from cloud_deployment.operations.env_and_quotas.gcloud_environment_manager import GcloudEnvironmentManager
 from cloud_deployment.operations.env_and_quotas.project_menu import ProjectMenu
@@ -137,17 +138,28 @@ def test_tenant_creation_and_update_use_the_same_configured_registry(registry, m
 
     factory.reset_mock()
     tenant = MagicMock()
-    factory.side_effect = [tenant, hub]
     publish = MagicMock()
     monkeypatch.setattr('cloud_deployment.operations.app_install_updates.install_update_manager.publish_deployment', publish)
-    manager = InstallUpdateManager('other-project')
-    monkeypatch.setattr(manager, '_get_git_commit', lambda: 'test-commit')
+    factory.side_effect = lambda **kwargs: hub if kwargs['project_id'] == 'custom-hub' else tenant
+    manager = InstallUpdateManager('other-project', DeploymentVersion('v2027.01', 'test-commit', 'v2027.01'))
     manager._create_update_record('update')
     assert [call.kwargs['project_id'] for call in factory.call_args_list] == ['other-project', 'custom-hub']
     hub.get.assert_called_once_with(collection_name=DbCollections.PROJECT_INFO, doc_id='other-project')
     hub.update.assert_called_once()
     assert hub.update.call_args.kwargs['data']['git_commit'] == 'test-commit'
-    publish.assert_called_once_with('custom-hub', 'other-project', tenant.update.call_args.kwargs['data'])
+    assert hub.update.call_args.kwargs['data']['deployed_version'] == 'v2027.01'
+    assert hub.update.call_args.kwargs['data']['release_tag'] == 'v2027.01'
+    assert 'tenant_name' not in hub.update.call_args.kwargs['data']
+    assert set(hub.update.call_args.kwargs['data']['component_versions']) == {'react', 'api', 'function'}
+    publish.assert_called_once()
+    assert publish.call_args.args[:2] == ('custom-hub', 'other-project')
+    assert publish.call_args.args[2]['deployed_version'] == 'v2027.01'
+
+    manager._create_update_record('component update', components=('api',))
+    patch = hub.update.call_args.kwargs['data']
+    assert set(patch['component_versions']) == {'api'}
+    assert 'deployed_version' not in patch
+    publish.assert_called_once()
 
 
 def test_registry_is_refreshed_after_returning_from_hub(registry, monkeypatch):

@@ -29,6 +29,7 @@ class ResourceStore:
         self.scope.append(args)
         if self.kind == 'address':
             value.address = ADDRESS
+            value.labels.clear()
         self.resources[value.name] = value
         self.inserts.append(value)
         return MagicMock()
@@ -70,6 +71,7 @@ def test_hub_uses_static_ip_scoped_access_and_idempotent_setup(store):
     assert metadata['enable-oslogin'] == 'TRUE'
     assert metadata['startup-script'] == hub.render_hub_startup(first_start_script=params['first_start_script'])
     assert store.address.scope == [{'project': 'shared-project', 'region': 'us-central1'}]
+    assert 'ip_version' not in store.address.inserts[0]
     for rule in store.firewall.inserts:
         assert list(rule.target_tags) == [hub.HUB_NAME]
     ssh = store.firewall.resources[hub.HUB_NAME + '-allow-iap']
@@ -147,7 +149,7 @@ def test_retry_after_ip_allocation_conflict_checks_existing_owner(store, monkeyp
 
     def race(**args):
         original(**args)
-        store.address.resources[hub.HUB_NAME].labels.clear()
+        store.address.resources[hub.HUB_NAME].description = 'Foreign reservation'
         raise Conflict('another allocation won')
 
     monkeypatch.setattr(store.address, 'insert', race)

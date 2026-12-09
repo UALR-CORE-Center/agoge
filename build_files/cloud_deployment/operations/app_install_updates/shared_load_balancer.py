@@ -23,8 +23,9 @@ class SharedLoadBalancer:
     gcloud project, grants IAM roles, or exposes the Pub/Sub function over HTTP.
     """
 
-    def __init__(self, project: str):
+    def __init__(self, project: str, *, noninteractive: bool = False):
         self.project = project
+        self.noninteractive = noninteractive
         self.env = CloudEnv(project=project)
         self.config = dict(self.env.get_env().get('shared_load_balancer') or {})
         self.services = {
@@ -194,6 +195,8 @@ class SharedLoadBalancer:
                 'Deploy/fix these resources in another terminal, or provide their actual service names. '
                 'Use names, not run.app URLs. The function is a background dependency, not an HTTP backend.'
             )
+            if self.noninteractive:
+                return False
             choice = input('[R]etry checks / [N] Enter resource names / [Enter] Defer routing: ').strip().upper()
             if choice == 'N':
                 for role, name in self.services.items():
@@ -245,6 +248,8 @@ class SharedLoadBalancer:
                     'If app/API use separate URL maps, configure their routing manually. '
                     'Entering a map confirms both hosts use it; any missing exact host rules will be added.'
                 )
+                if self.noninteractive:
+                    raise ValueError('Save the shared URL-map name in tenant setup before deploying in CI.')
                 name = input('Shared URL-map name [Enter to defer]: ').strip()
                 if not name:
                     return None

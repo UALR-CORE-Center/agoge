@@ -20,6 +20,7 @@ Choose expiration dates and capacities conservatively. Allow time for late work,
 | --- | --- |
 | View active or expired Labs | **Teachers → Existing Labs** |
 | Build a Lab from a template | **Teachers → Lab Catalog** |
+| Inspect a physical lab connection | **Teachers → Existing Labs → select the Lab → WireGuard route** |
 | Create a specification | **Teachers → Lab Catalog → Create specification → Lab type → Continue** |
 | View, edit, or download a specification | **Teachers → Lab Catalog → select the specification name** |
 | Validate or replace a JSON file | **Teachers → Lab Catalog → specification row menu** |
@@ -67,14 +68,21 @@ for the connectivity and resource requirements of each lab configuration.
 
 ## Build a WireGuard remote Lab
 
-An administrator must first register the remote lab under **Admins → Build
-Manager → Remote Labs**, authorize your sign-in email, and configure its authenticated
-remote peer, such as a Pi. Registration includes the **Remote LAN (IPv4 CIDR)**,
-for example `192.168.50.0/24`, which supplies the private network route
-automatically. The remote peer must be enabled and unassigned. A student workstation image must
-already be checked in with a working password-based SSH, RDP, or VNC display
-connection. Agoge uses an official Ubuntu image for the gateway and supplies its
-WireGuard startup code automatically.
+### Ask an administrator to prepare the physical lab
+
+Ask your hub administrator to open **Physical labs** in the Agoge Hub and register
+or enable the lab for your child site. Give them the site name, physical lab name
+or ID, and the equipment you need to use. The lab operator supplies the router's
+WireGuard public key and the equipment subnet, then configures the router with the
+assigned hub endpoint. If your site is missing from the access list, ask your
+deployment administrator to connect it to the hub first.
+[Agoge Hub](https://hub.agoge-labs.com/) · [Physical lab setup for administrators](../operations/shared-server-manager.md#manage-physical-labs-from-the-hub)
+
+A site administrator can maintain an existing **Direct** connection under
+**Admins → Build Manager → Remote Labs**. Ask them to authorize your sign-in email
+and confirm the remote peer is enabled. Both connection types require an
+available physical lab and a checked-in student workstation image with a
+working password-based SSH, RDP, or VNC display connection.
 
 In **Physical lab (Remote peer)**, choose the physical lab your students need.
 Each option shows **Shared hub** or **Direct**. A shared hub connection uses
@@ -85,11 +93,8 @@ need it. Students use their normal workstations without configuring WireGuard.
 
 ### Use the uploaded WireGuard template
 
-Ask the deployment operator to run `python setup.py`, select your site's project,
-then choose **Server Images & Build Specs → Upload WireGuard Community Lab
-Template**. The operator selects the student image, your instructor email, and a
-catalog ID; the default ID is `wireguard-factory-lab`. Uploading the template does
-not create a gateway or assign a remote peer.
+Ask your deployment operator to upload the reusable template if it is missing
+from the catalog. [Template upload instructions](../operations/wireguard-provisioning.md#upload-a-starter-template-with-setuppy)
 
 1. Sign in to the correct site and open **Teachers → Lab Catalog**. Refresh after
    the operator uploads the template.
@@ -107,13 +112,8 @@ not create a gateway or assign a remote peer.
    WireGuard gateway and Guacamole proxy stop when idle. The first student
    session starts both automatically; the last student stop shuts both down. Optional service/tunnel telemetry does not determine lab
    build completion.
-7. Copy the claim URL and join code, claim a test Workout, and open its browser
-   workstation. Confirm access to the assigned equipment and isolation from
-   other remote LANs before sharing the lab with learners.
-
-For the test site, the operator selects **`test-dev-787001`** in setup; with
-`project_path=test-dev`, instructors use `https://app.agoge-labs.com/test-dev/`.
-The uploaded catalog record exists only in that selected project.
+7. [Check the route and test equipment access](#check-the-wireguard-route)
+   before sharing the lab with learners.
 
 ### Build directly without a catalog upload
 
@@ -122,17 +122,34 @@ The uploaded catalog record exists only in that selected project.
 2. Select an available **Physical lab (Remote peer)** and a checked-in **Student workstation
    image**. Confirm the Kali image selection if it is supplied by default.
 3. Set the student capacity and expiration, then click **Build Lab**.
-4. Complete the readiness and test-Workout checks above.
+4. [Check the route and test equipment access](#check-the-wireguard-route)
+   before sharing the lab with learners.
 
-Both paths provision the same managed gateway and assigned equipment routes;
-neither requires a custom gateway image or hand-edited network specification.
-The **Connection ID**, such as `test-dev-787001:abcdefghij`, identifies this lab
-and stays the same when its gateway restarts. Lab details show its current
-hostname and DNS suffix separately. This ID is not an enrollment credential.
-A shared HMI lookup/polling API remains future work; use the displayed connection
-details for the current setup.
-See the [WireGuard deployment and remote peer setup guide](../operations/wireguard-provisioning.md)
-for setup prompts, private LAN registration, peer enrollment, readiness checks, and troubleshooting.
+Agoge provisions the gateway and equipment routes for either build path. The
+**Connection ID** identifies the Lab across gateway restarts. Lab details show
+the current endpoint and port separately.
+
+### Check the WireGuard route
+
+Open the Lab from **Teachers → Existing Labs** and find **WireGuard route**
+on its details page. Start or claim one test Workout so the shared gateway can
+run. Agoge refreshes the route status every 15 seconds. Follow the route from
+the student network through the cloud gateway and, for a shared connection,
+the hub, then to the physical router and the equipment LAN.
+
+- **Connected** indicates a WireGuard handshake within three minutes. For a
+  shared connection, check **From cloud gateway** on the **Shared hub** row and
+  the handshake on the **Physical router** row separately.
+- If the gateway is starting or stopped, check the Workout state first. If only
+  the physical side is waiting, ask the physical lab operator to check router
+  power, internet access and the assigned UDP port. For a stale or unavailable
+  report, give the administrator the **Connection ID** and the status shown for
+  each affected hop.
+- The equipment subnet describes the configured route. To verify a specific
+  device, open the test Workout's browser workstation and try its known
+  application endpoint. Stop the test Workout when finished.
+
+[WireGuard troubleshooting for operators](../operations/wireguard-provisioning.md#troubleshoot-a-connection)
 
 ### Change the remote lab for an existing Lab
 
@@ -153,12 +170,10 @@ are active. Other instructors' Labs and remote peers already assigned elsewhere
 cannot be selected. Test access to the intended remote devices before resuming
 class use; changing a CIDR does not reconfigure devices on that physical LAN.
 
-Administrators add and maintain remote lab registrations under **Admins → Build
-Manager → Remote Labs**. A registration includes a name, description, private
-LAN, device identity, public key, and authorized instructors. Private keys stay
-on the remote device, and its enrollment token is shown only at registration.
-To move an already assigned physical lab from direct mode to the shared hub,
-follow the [migration steps](../operations/wireguard-provisioning.md#move-an-existing-direct-connection-to-the-hub).
+Ask a hub administrator to change a shared physical lab registration. A site
+administrator maintains direct registrations. For an existing connection that
+needs to move to the hub, share the current Lab ID and registration with those
+administrators. [Migration steps](../operations/wireguard-provisioning.md#move-an-existing-direct-connection-to-the-hub)
 
 ## Distribute a join-code Lab
 
@@ -425,14 +440,11 @@ An administrator can also select the child project in `python setup.py` and run 
 
 ### If a new server reports no bootable device
 
-Check CPU architecture first. The server creation form currently offers E2
-machines, which require **AMD64 (x86-64)** images. An **ARM64** Ubuntu image
-cannot boot on an E2 machine even if its disk includes `UEFI_COMPATIBLE`.
-For example, `ubuntu-minimal-2204-jammy-arm64-v20260906` is an ARM image.
-For the WireGuard template, choose **Ubuntu 24.04 LTS AMD64**, family
-`ubuntu-2404-lts-amd64`, from `ubuntu-os-cloud`. See Google's
-[E2 machine details](https://docs.cloud.google.com/compute/docs/general-purpose-machines#e2_machine_series)
-and [Ubuntu image families](https://docs.cloud.google.com/compute/docs/images/os-details#ubuntu).
+Check CPU architecture first. E2 machines require **AMD64 (x86-64)** images.
+For an Ubuntu base image, select the AMD64 family for your Ubuntu version, such
+as `ubuntu-2404-lts-amd64` from `ubuntu-os-cloud`.
+[E2 machine details](https://docs.cloud.google.com/compute/docs/general-purpose-machines#e2_machine_series) ·
+[Ubuntu image families](https://docs.cloud.google.com/compute/docs/images/os-details#ubuntu)
 
 The selector displays CPU architecture and disables ARM64 selections for this
 form. The API validates the actual source image and machine architecture before
@@ -444,26 +456,31 @@ precedence. Other machine families still require architecture metadata, and
 missing image architecture always stops the build with an explanation.
 Public catalog synchronization fills the architecture field for older records.
 
-If an AMD64 image with `e2-standard-2` reports **Cannot determine the CPU
-architecture of machine type**, deploy the updated **API and Cloud Function**
-to the child project and retry creation with the same selections. This is a
-validation error caused by missing machine metadata; it does not require a
-different Ubuntu image or a React rebuild. The API rejects the request before
-creating the template record or queuing a VM build.
+If Agoge reports **Cannot determine the CPU architecture of machine type**,
+ask your administrator to verify the Compute machine metadata and the site's
+API and Cloud Function versions.
 
 GCP's **RUNNING** state means the VM is powered on, not that its operating system has started. Serial messages such as `Boot failed: not a bootable disk` or `No bootable device` indicate failure before SSH or the account setup script can run. Changing the SSH key will not resolve that boot failure.
 
-Ask an administrator to inspect the attached boot disk and serial output. These PowerShell examples use the `wireguard-server` template in `test-dev-787001`:
+Ask an administrator to inspect the attached boot disk and serial output. In
+these PowerShell commands, replace `INSTANCE`, `BOOT_DISK`, `PROJECT` and `ZONE`
+with the instance and boot disk values for your site.
 
 ```powershell
-gcloud compute instances describe wireguard-server --project=test-dev-787001 --zone=us-central1-a --format="yaml(name,status,disks)"
-gcloud compute disks describe wireguard-server-disk --project=test-dev-787001 --zone=us-central1-a --format="yaml(name,creationTimestamp,sourceImage,sourceImageId,sourceSnapshot,sourceSnapshotId,guestOsFeatures,architecture,sizeGb,users)"
-gcloud compute instances get-serial-port-output wireguard-server --project=test-dev-787001 --zone=us-central1-a --port=1 | Select-Object -Last 120
+gcloud compute instances describe INSTANCE --project=PROJECT --zone=ZONE --format="yaml(name,status,disks)"
+gcloud compute disks describe BOOT_DISK --project=PROJECT --zone=ZONE --format="yaml(name,creationTimestamp,sourceImage,sourceImageId,sourceSnapshot,sourceSnapshotId,guestOsFeatures,architecture,sizeGb,users)"
+gcloud compute instances get-serial-port-output INSTANCE --project=PROJECT --zone=ZONE --port=1 | Select-Object -Last 120
 ```
 
-Use the disk name shown for `boot: true` if it differs from `wireguard-server-disk`. Compare its source with the image selected in Agoge. A missing `sourceImage` alone does not prove the disk was created empty; Google omits that field if the source image was subsequently deleted. Check the source ID and other disk metadata too. See [Google's disk resource reference](https://docs.cloud.google.com/compute/docs/reference/rest/v1/disks).
+Use the disk name shown for `boot: true` and compare its source with the image
+selected in Agoge. If `sourceImage` is missing, check the source ID and other
+disk metadata. Google can omit the field when the source image was deleted.
+[Compute disk reference](https://docs.cloud.google.com/compute/docs/reference/rest/v1/disks)
 
-Agoge now retains the selected base image through the first checkout and switches to the custom image only after check-in. Boot creation also rejects an orphaned or incompatible disk with the expected name instead of allowing it to be silently reused. Google documents that an existing disk matching `initializeParams.diskName` can be attached instead of creating a new disk; this is a possible cause to investigate, not a diagnosis from the serial message alone. See [the instance creation reference](https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/insert).
+Agoge keeps the selected base image through the first checkout and switches to
+the custom image after check-in. If creation reports an orphaned or incompatible
+disk, compare the attached disk's metadata with the selected image.
+[Compute instance creation reference](https://docs.cloud.google.com/compute/docs/reference/rest/v1/instances/insert)
 
 To recover after pulling these fixes:
 

@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from unittest.mock import Mock
 
 import pytest
@@ -55,7 +55,23 @@ def test_bad_timestamp_and_invalid_commit_are_omitted_without_losing_a_valid_ver
     assert not row['commit'] and row['deployed_at'] is None
 
 
+@pytest.mark.parametrize('suffix', ['', '-dirty'])
+def test_consistent_commit_version_is_displayed(suffix):
+    commit = 'f' * 40
+    version = commit[:12] + suffix
+    row, = releases(snapshot('site', deployed_version=version, release_source='commit', git_commit=commit))
+    assert row['release'] == version and row['source'] == 'Git commit'
+
+
 @pytest.mark.parametrize('commit', ['d9a005e', 'c' * 64])
 def test_legacy_short_or_sha256_commits_are_optional_secondary_evidence(commit):
     row, = releases(snapshot('site', git_commit=commit))
     assert row['commit'] == commit and not row['release']
+
+
+def test_source_date_is_separate_from_deployment_and_respects_utc():
+    row, = releases(snapshot('site', git_commit='f' * 40, git_committed_at='2026-12-09T00:01:00+02:00',
+                             git_merge_commit=True, deployed_at='2026-12-10T02:01:00+02:00'))
+    assert row['git_date'] == date(2026, 12, 8)
+    assert row['git_date_label'] == 'Merged'
+    assert row['deployed_at'].date() == date(2026, 12, 10)

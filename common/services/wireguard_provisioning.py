@@ -21,9 +21,10 @@ from common.constants.database import DATABASE_NAME, DatabaseTypes, DbCollection
 from common.constants.states import ServerStates, UnitStates, WorkoutStates
 from common.exceptions import BadRequest, Conflict, NotFound, NotReady, Unauthorized
 from common.models.wireguard_provisioning import (
-    HUB_HOSTNAME, WireGuardHealthReport, WireGuardKitCreate, WireGuardKitModel, WireGuardLeaseModel,
+    HUB_HOSTNAME, WireGuardHealthReport, WireGuardHubRoute, WireGuardKitCreate, WireGuardKitModel, WireGuardLeaseModel,
     WireGuardRemotePeerCreate, WireGuardRemotePeerModel, WireGuardRemotePeerUpdate, WireGuardLabSettingsUpdate,
 )
+from common.services.wireguard_hub import HUB_DOCUMENT, HubClient
 
 
 def resolve_remote_peer_id(data: dict) -> str:
@@ -218,6 +219,52 @@ class WireGuardProvisioningService:
     def _safe_kit(record):
         return WireGuardKitModel(**{name: value for name, value in record.items() if name in WireGuardKitModel.model_fields})
 
+    @staticmethod
+    def _instructor_allowed(record, requester):
+        return bool(requester.is_admin or (
+            record.get('managed_by_hub') and getattr(requester, 'is_authorized', False)
+        ) or (requester.email or '').lower() in record.get('authorized_instructors', []))
+
+    def _hub_labs(self):
+        snapshot = self._doc(DbCollections.ADMIN_INFO, HUB_DOCUMENT).get()
+        config = snapshot.to_dict() if snapshot.exists else {}
+        url = config.get('controller_url')
+        return HubClient(self.env_dict).list_labs(url) if url else []
+
+    def _project_hub_lab(self, lab, requester):
+        if not self._instructor_allowed({'managed_by_hub': True}, requester):
+            raise Unauthorized('An instructor account is required to use a hub-managed physical lab')
+        if not lab.available:
+            raise Conflict('This physical lab is in use through the shared hub')
+        # Keep only the tenant-local assignment alongside the current central
+        # registration. Its physical router has no tenant enrollment token.
+        peer = lab.peer()
+        record = peer.model_dump(exclude={'hub_available'})
+        document = self._doc(DbCollections.WIREGUARD_KIT, peer.id)
+        key = self._doc('wireguard-kit-peer', self._digest(peer.peer_public_key))
+
+        def project(transaction):
+            snapshot = document.get(transaction=transaction)
+            current = snapshot.to_dict() if snapshot.exists else {}
+            if current and not current.get('managed_by_hub'):
+                raise Conflict('A tenant-managed remote peer already uses this physical lab ID')
+            key_snapshot = key.get(transaction=transaction)
+            if key_snapshot.exists and key_snapshot.to_dict().get('kit_id') != peer.id:
+                raise Conflict('A tenant-managed remote peer already uses this physical lab key')
+            old_key = None
+            if current and current.get('peer_public_key') != peer.peer_public_key:
+                old_key = self._doc('wireguard-kit-peer', self._digest(current['peer_public_key']))
+            merged = {**record, 'assigned_unit_id': current.get('assigned_unit_id')}
+            if merged != current:
+                transaction.set(document, merged)
+            if old_key is not None:
+                transaction.delete(old_key)
+            if not key_snapshot.exists:
+                transaction.set(key, {'kit_id': peer.id})
+            return peer.model_copy(update={'assigned_unit_id': merged['assigned_unit_id']})
+
+        return self.db.transaction(project)
+
     def enroll(self, data, requester):
         if not requester.is_admin:
             raise Unauthorized('Only administrators can enroll remote WireGuard peers')
@@ -241,9 +288,23 @@ class WireGuardProvisioningService:
 
     def list_kits(self, requester):
         records = self.db.query(collection_name=DbCollections.WIREGUARD_KIT) or []
-        email = (requester.email or '').lower()
-        return [self._safe_kit(record) for record in records
-                if requester.is_admin or email in record.get('authorized_instructors', [])]
+        local = {record['id']: record for record in records if not record.get('managed_by_hub')}
+        visible = [self._safe_kit(record) for record in local.values()
+                   if self._instructor_allowed(record, requester)]
+        if not self._instructor_allowed({'managed_by_hub': True}, requester):
+            return visible
+        try:
+            labs = self._hub_labs()
+        except NotReady:
+            if not visible:
+                raise
+            logging.getLogger(__name__).warning('The shared WireGuard physical lab catalog is unavailable.')
+            return visible
+        assigned = {record['id']: record.get('assigned_unit_id') for record in records if record.get('managed_by_hub')}
+        local_keys = {record.get('peer_public_key') for record in local.values()}
+        visible.extend(lab.peer(assigned.get(lab.kit_id)) for lab in labs
+                       if lab.kit_id not in local and lab.physical_key not in local_keys)
+        return visible
 
     def list_remote_peers(self, requester):
         return [WireGuardRemotePeerModel(**kit.model_dump()) for kit in self.list_kits(requester)]
@@ -270,6 +331,8 @@ class WireGuardProvisioningService:
             if not snapshot.exists:
                 raise NotFound('Remote lab not found')
             current = snapshot.to_dict()
+            if current.get('managed_by_hub'):
+                raise Conflict('Manage this physical lab through the application hub')
             merged = {**self._safe_kit(current).model_dump(), **values}
             if 'remote_network_cidr' in merged:
                 merged['equipment_subnet'] = merged.pop('remote_network_cidr')
@@ -299,7 +362,7 @@ class WireGuardProvisioningService:
                 owner.lower() for owner in owners if isinstance(owner, str)}:
             raise Unauthorized('Only an assigned instructor or administrator can edit this lab')
 
-    def _lab_settings_context(self, unit_id, requester):
+    def _lab_gateway_context(self, unit_id, requester):
         unit = self.db.get(collection_name=DbCollections.UNIT, doc_id=unit_id)
         if not unit:
             raise NotFound('Lab not found')
@@ -310,10 +373,51 @@ class WireGuardProvisioningService:
             raise BadRequest('This lab does not have one managed WireGuard gateway')
         server_name = f'{unit_id}-{gateways[0]["name"]}'
         server = self.db.get(collection_name=DbCollections.SERVER, doc_id=server_name) or {}
+        endpoint = self.db.get(collection_name=DbCollections.WIREGUARD_ENDPOINT, doc_id=lease.endpoint_id) or {}
+        return unit, lease, server_name, server, endpoint
+
+    def _lab_settings_context(self, unit_id, requester):
+        unit, lease, server_name, server, endpoint = self._lab_gateway_context(unit_id, requester)
         workouts = self.db.query(collection_name=DbCollections.WORKOUT,
                                  filters=[('parent_id', DbOperators.EQUAL, unit_id)]) or []
-        endpoint = self.db.get(collection_name=DbCollections.WIREGUARD_ENDPOINT, doc_id=lease.endpoint_id) or {}
         return unit, lease, server_name, server, workouts, endpoint
+
+    def lab_route_status(self, unit_id, requester):
+        unit, lease, _, server, endpoint = self._lab_gateway_context(unit_id, requester)
+        now = self.clock()
+        state = server.get('state')
+        unit_expiry = (unit.get('workspace_settings') or {}).get('expires')
+        valid = (
+            endpoint.get('unit_id') == unit_id and lease.unit_id == unit_id and lease.status == 'reserved'
+            and math.isfinite(lease.expires) and lease.expires > now
+            and type(unit_expiry) in (int, float) and math.isfinite(unit_expiry) and unit_expiry > now
+        )
+        if valid and state == ServerStates.STOPPED.value and endpoint.get('status') == 'reserved':
+            gateway = 'idle'
+        elif valid and state == ServerStates.STARTING.value:
+            gateway = 'starting'
+        elif valid and state == ServerStates.STOPPING.value:
+            gateway = 'stopping'
+        elif (valid and state == ServerStates.RUNNING.value and endpoint.get('status') == 'active'
+              and gateway_lifecycle_ready(lease, unit, unit_id, lease.endpoint_id, now)):
+            gateway = 'running'
+        else:
+            gateway = 'unavailable'
+        fresh = (gateway == 'running' and lease.health_timestamp is not None
+                 and 0 <= now - lease.health_timestamp <= 120)
+        hub = None
+        if lease.hub_port:
+            if valid and gateway in ('running', 'starting') and lease.hub_session and lease.hub_session == lease.boot_id:
+                hub = HubClient(self.env_dict).route_status(lease)
+            else:
+                hub = WireGuardHubRoute(status='idle' if gateway == 'idle' else 'awaiting_assignment')
+        return {
+            'gateway': gateway,
+            'gateway_service': ('ready' if lease.service_ready else 'failed') if fresh else 'unknown',
+            'gateway_reported_at': lease.health_timestamp if fresh else None,
+            'hub': hub,
+            'direct_handshake': lease.latest_handshake if fresh and hub is None and lease.service_ready else None,
+        }
 
     def _settings_blocked_reason(self, unit, lease, server, workouts, endpoint):
         now = self.clock()
@@ -420,7 +524,7 @@ class WireGuardProvisioningService:
                 raise Conflict('The current remote peer assignment changed; refresh and try again')
             if (not new_peer.get('enabled') or new_peer.get('assigned_unit_id') not in (None, unit_id)
                     or not self._matches_registration(new_peer, peer)
-                    or (not requester.is_admin and (requester.email or '').lower() not in new_peer.get('authorized_instructors', []))):
+                    or not self._instructor_allowed(new_peer, requester)):
                 raise Conflict('The selected remote lab is no longer available or authorized')
             transaction.set(lease_ref, record, merge=True)
             transaction.set(unit_ref, {'wireguard_lease': updated_unit['wireguard_lease'],
@@ -466,9 +570,15 @@ class WireGuardProvisioningService:
         if not isinstance(kit_id, str) or not re.fullmatch(r'[a-z][a-z0-9-]{0,39}', kit_id):
             raise BadRequest('Invalid remote WireGuard peer ID')
         record = self.db.get(collection_name=DbCollections.WIREGUARD_KIT, doc_id=kit_id)
-        if not record or not record.get('enabled'):
+        if not record or record.get('managed_by_hub'):
+            if self._instructor_allowed({'managed_by_hub': True}, requester):
+                for lab in self._hub_labs():
+                    if lab.kit_id == kit_id:
+                        return self._project_hub_lab(lab, requester)
             raise NotFound('Enabled remote WireGuard peer not found')
-        if not requester.is_admin and (requester.email or '').lower() not in record.get('authorized_instructors', []):
+        if not record.get('enabled'):
+            raise NotFound('Enabled remote WireGuard peer not found')
+        if not self._instructor_allowed(record, requester):
             raise Unauthorized('Instructor is not authorized to use this remote WireGuard peer')
         return self._safe_kit(record)
 
@@ -568,7 +678,7 @@ class WireGuardProvisioningService:
             current = kit_snapshot.to_dict() if kit_snapshot.exists else None
             if not current or not current.get('enabled'):
                 raise NotFound('Enabled remote WireGuard peer not found')
-            if not requester.is_admin and (requester.email or '').lower() not in current.get('authorized_instructors', []):
+            if not self._instructor_allowed(current, requester):
                 raise Unauthorized('Instructor authorization changed before remote peer assignment')
             if not self._matches_registration(current, kit):
                 raise Conflict('Physical lab registration changed during assignment. Refresh and try again.')

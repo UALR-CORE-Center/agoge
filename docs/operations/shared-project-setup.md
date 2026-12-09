@@ -4,7 +4,7 @@ For the shared project, run `python setup.py` and choose **Manage the applicatio
 
 For a tenant, select its project in `python setup.py` and open **Environment & Quotas → Synchronize Environment Variables**. Choose **All** for a new installation or **Specific** to change one setting.
 
-To deploy the administrator interface at the app hostname’s root and provision the central WireGuard VM, follow [Shared server manager and WireGuard hub](shared-server-manager.md).
+To deploy the administrator interface on its dedicated hub hostname and provision the central WireGuard VM, follow the [Agoge Hub setup guide](shared-server-manager.md).
 
 ## Shared hosting settings
 

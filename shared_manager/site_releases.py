@@ -4,8 +4,12 @@ from datetime import datetime, timezone
 import re
 
 
-FIELDS = ('tenant_name', 'project_name', 'deployed_version', 'release_source', 'git_commit', 'deployed_at', 'hidden')
-SOURCES = {'source': 'Release line', 'tag': 'Exact Git tag', 'legacy': 'Legacy deployment record'}
+FIELDS = ('tenant_name', 'project_name', 'deployed_version', 'release_source', 'git_commit',
+          'git_committed_at', 'git_merge_commit', 'deployed_at', 'hidden')
+SOURCES = {
+    'source': 'Release line', 'tag': 'Exact Git tag', 'legacy': 'Legacy deployment record',
+    'commit': 'Git commit',
+}
 
 
 def _text(value):
@@ -23,6 +27,35 @@ def _deployment_time(value):
     return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
+def release_details(item):
+    version = _text(item.get('deployed_version'))
+    source = _text(item.get('release_source')) or 'legacy'
+    commit = _text(item.get('git_commit'))
+    if not re.fullmatch(r'[a-fA-F0-9]{7,40}|[a-fA-F0-9]{64}', commit):
+        commit = ''
+    # With a matching SHA, an old untagged record is a usable source revision.
+    # Generic placeholders and mismatched SHA labels carry no release name.
+    if source == 'commit':
+        if not commit or version not in (commit[:12], f'{commit[:12]}-dirty'):
+            version = ''
+    elif (source not in SOURCES or version.lower() in ('v2025.07', 'unknown')
+          or re.fullmatch(r'[0-9a-fA-F]{7,64}(?:-dirty)?', version)):
+        version = ''
+    git_time = _deployment_time(item.get('git_committed_at')) if commit else None
+    git_date = git_time.astimezone(timezone.utc).date() if git_time else None
+    git_label = 'Merged' if item.get('git_merge_commit') is True else 'Committed'
+    if version.endswith('-dirty') and source == 'commit':
+        git_label = f'Base revision {git_label.lower()}'
+    return {
+        'release': version,
+        'source': SOURCES[source] if version else '',
+        'deployed_at': _deployment_time(item.get('deployed_at')),
+        'commit': commit,
+        'git_date': git_date,
+        'git_date_label': git_label,
+    }
+
+
 def site_releases(client, hub_project):
     # Use a narrow projection even if the collection acquires more fields in
     # the future. Never read contact details or access tenant databases.
@@ -32,20 +65,9 @@ def site_releases(client, hub_project):
         item = snapshot.to_dict() or {}
         if snapshot.id == hub_project or item.get('hidden') or item.get('project_name', snapshot.id) != snapshot.id:
             continue
-        version = _text(item.get('deployed_version'))
-        source = _text(item.get('release_source')) or 'legacy'
-        # Older installations always recorded the same hard-coded value.
-        # A commit alone cannot establish which release was deployed either.
-        if (source not in SOURCES or version.lower() in ('v2025.07', 'unknown')
-                or re.fullmatch(r'[0-9a-fA-F]{7,64}', version)):
-            version = ''
-        commit = _text(item.get('git_commit'))
         rows.append({
             'site': _text(item.get('tenant_name')) or snapshot.id,
             'project': snapshot.id,
-            'release': version,
-            'source': SOURCES[source] if version else '',
-            'deployed_at': _deployment_time(item.get('deployed_at')),
-            'commit': commit if re.fullmatch(r'[a-fA-F0-9]{7,40}|[a-fA-F0-9]{64}', commit) else '',
+            **release_details(item),
         })
     return sorted(rows, key=lambda row: (row['site'].casefold(), row['project']))

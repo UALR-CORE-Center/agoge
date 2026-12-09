@@ -40,6 +40,9 @@ class FakeRegistry:
             self.state.update(deepcopy(patch))
         return patch
 
+    def snapshot(self):
+        return deepcopy(self.state)
+
 
 class Compute:
     def __init__(self):
@@ -244,6 +247,53 @@ def test_signed_caller_and_scheduler_are_distinct(monkeypatch, env):
     assert api.power == ['start']
 
 
+def test_central_lab_is_discoverable_and_exclusive_across_authorized_tenants(monkeypatch, env):
+    _, state, api, _, hub = env
+    hub.sites.clear()
+    hub.tenants = {site(i)['project']: site(i)['service_account'] for i in (1, 2, 3)}
+    hub.hub_public_key = key(77)
+    state['hub_labs'] = {'water': dict(
+        kit_id='water', name='Water system', port=52001, physical_key=key(1),
+        equipment_subnet='192.168.1.0/24', projects=['tenant-1', 'tenant-2'], enabled=True,
+    )}
+    monkeypatch.setattr(controller, 'controller', lambda: hub)
+    monkeypatch.setattr(controller, 'identity', lambda: site(1)['service_account'])
+    client = controller.app.test_client()
+    assert client.post('/labs', json={'project': 'tenant-2'}).status_code == 403
+    assert client.post('/labs', json={'project': 'tenant-1', 'port': 52001}).status_code == 400
+    expected = {'kit_id': 'water', 'name': 'Water system', 'port': 52001, 'physical_key': key(1),
+                'equipment_subnet': '192.168.1.0/24', 'hub_public_key': key(77), 'available': True}
+    assert client.post('/labs', json={'project': 'tenant-1'}).get_json() == {'ok': True, 'labs': [expected]}
+    assert api.writes == 0 and not api.power
+    assert hub.list_labs(site(3)['service_account'], 'tenant-3') == []
+
+    assert client.post('/acquire', json=link(1)).status_code == 200
+    competing = dict(link(2), physical_key=key(1), port=52001)
+    assert hub.list_labs(site(2)['service_account'], 'tenant-2') == [dict(expected, available=False)]
+    with pytest.raises(control.Conflict, match='already in use'):
+        hub.run('acquire', site(2)['service_account'], competing)
+    hub.run('release', site(1)['service_account'], link(1))
+    hub.run('acquire', site(2)['service_account'], competing)
+    assert api.manifest['links'][0]['cloud_key'] == link(2)['cloud_key']
+
+
+def test_central_acquisition_uses_live_catalog_and_pinned_hub_key(env):
+    _, state, api, _, hub = env
+    hub.tenants = {site(1)['project']: site(1)['service_account']}
+    hub.hub_public_key = key(77)
+    state['hub_labs'] = {'water': dict(
+        kit_id='water', name='Water system', port=52001, physical_key=key(1),
+        equipment_subnet='192.168.1.0/24', projects=None, enabled=True,
+    )}
+    with pytest.raises(control.Conflict, match='hub key'):
+        hub.run('acquire', site(1)['service_account'], dict(link(1), hub_public_key=key(90)))
+    state['hub_labs']['water']['enabled'] = False
+    with pytest.raises(PermissionError):
+        hub.run('acquire', site(1)['service_account'], link(1))
+    assert hub.list_labs(site(1)['service_account'], 'tenant-1') == []
+    assert api.writes == 0
+
+
 def test_guest_status_invalid_or_expired_is_unavailable(env, monkeypatch):
     invoke, _, api, _, hub = env
     invoke('acquire')
@@ -306,3 +356,32 @@ def test_tenant_to_guest_pairing_contract(monkeypatch, env):
         client.release(lease)
     assert api.power == ['start', 'stop']
     assert not validate_links(api.manifest, key(77), 51820, now[0])[1]
+
+
+def test_route_status_is_scoped_to_current_session_and_observed_revision(monkeypatch, env):
+    invoke, state, api, now, hub = env
+    invoke('acquire', 1)
+    invoke('acquire', 2)
+    request = {name: link(1)[name] for name in ('project', 'kit_id', 'unit_id', 'session')}
+    report = dict(revision=state['hub_revision'], public_key=key(77), refreshed_at=now[0], links=[
+        dict(port=52001, cloud_handshake=now[0] - 5, physical_handshake=0),
+        dict(port=52002, cloud_handshake=now[0] - 10, physical_handshake=now[0] - 4),
+    ])
+    observe = Mock(return_value=('RUNNING', report))
+    monkeypatch.setattr(hub.machine, 'observe', observe)
+    monkeypatch.setattr(controller, 'controller', lambda: hub)
+    monkeypatch.setattr(controller, 'identity', lambda: site(1)['service_account'])
+    http = controller.app.test_client()
+    assert http.post('/route-status', json={**request, 'project': 'tenant-2'}).status_code == 403
+    assert http.post('/route-status', json={**request, 'port': 52002}).status_code == 400
+    assert http.post('/route-status', json={**request, 'session': 'b'*32}).get_json()['route'] == {
+        'status': 'awaiting_assignment',
+    }
+    observe.assert_not_called()
+    assert http.post('/route-status', json=request).get_json()['route'] == {
+        'status': 'observed', 'reported_at': now[0],
+        'cloud_handshake': now[0] - 5, 'physical_handshake': 0,
+    }
+    report['revision'] = 'previous-port-owner'
+    assert http.post('/route-status', json=request).get_json()['route'] == {'status': 'awaiting_report'}
+    assert api.writes == 2

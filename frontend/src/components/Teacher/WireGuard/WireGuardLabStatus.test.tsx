@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 import React from "react";
 import {cleanup, render, screen} from "@testing-library/react";
-import {afterEach, describe, expect, it} from "vitest";
+import {afterEach, describe, expect, it, vi} from "vitest";
 import "@testing-library/jest-dom/vitest";
 import {WireGuardLabStatus} from "./WireGuardLabStatus";
 import {WireGuardEndpoint, WireGuardLease} from "../../../services/Unit/unit.model";
 import {WorkoutStates} from "../../../types/AgogeStates";
+
+vi.mock("../../../services/WireGuard/wireguard.service", () => ({wireguardService: {getLabRouteStatus: vi.fn()}}));
 
 const endpoint: WireGuardEndpoint = {id: "10000", hostname: "wg10000.example.edu.",
     server_name: "gateway", port: 51820, status: "active"};

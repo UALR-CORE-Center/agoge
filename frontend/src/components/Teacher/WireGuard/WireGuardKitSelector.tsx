@@ -25,7 +25,7 @@ export const WireGuardRemotePeerSelector: React.FC<Props> = ({open, value, onCha
         onAvailabilityChange(false);
         wireguardService.listRemotePeers().then(items => {
             if (!current) return;
-            const available = items.filter(peer => peer.enabled && !peer.assigned_unit_id);
+            const available = items.filter(peer => peer.enabled && peer.hub_available !== false && !peer.assigned_unit_id);
             setRemotePeers(available);
             const currentPeer = available.find(peer => peer.id === value);
             if (!currentPeer) onChange("");
@@ -52,8 +52,8 @@ export const WireGuardRemotePeerSelector: React.FC<Props> = ({open, value, onCha
             {error}
         </Alert>}
         {!loading && !error && remotePeers.length === 0 && <Alert severity="info">
-            No available remote peers are authorized for your account. Ask an administrator to register
-            or authorize a remote peer, or release its previous lab before building.
+            No physical labs are available for your account. Ask a hub administrator to authorize this site,
+            or a site administrator to register a direct peer.
         </Alert>}
         <FormControl fullWidth required margin="normal" disabled={loading || !!error || remotePeers.length === 0}>
             <InputLabel id="wireguard-remote-peer-label">Physical lab (Remote peer)</InputLabel>
@@ -63,7 +63,7 @@ export const WireGuardRemotePeerSelector: React.FC<Props> = ({open, value, onCha
                     onPeerChange?.(remotePeers.find(peer => peer.id === event.target.value));
                 }}>
                 {remotePeers.map(peer => <MenuItem key={peer.id} value={peer.id}>
-                    {peer.name ? `${peer.name} — ` : ""}{peer.id} — {peer.device_id} ({peer.remote_network_cidr}) · {physicalLabRoute(peer.hub_port)}
+                    {peer.name ? `${peer.name} — ` : ""}{peer.id}{!peer.managed_by_hub && ` — ${peer.device_id}`} ({peer.remote_network_cidr}) · {physicalLabRoute(peer.hub_port)}
                 </MenuItem>)}
             </Select>
             <FormHelperText>{loading ? "Loading authorized remote peers…" : selectedPeer

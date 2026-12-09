@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}Physical labs{% endblock %}
+{% macro fields(lab=none) %}
+  <input type="hidden" name="mode" value="{{ 'edit' if lab else 'create' }}">
+  <label>Lab ID
+    <input name="kit_id" required pattern="[a-z][a-z0-9-]{0,39}" maxlength="40"
+           value="{{ lab.kit_id if lab else '' }}"{% if lab %} readonly{% endif %}>
+  </label>
+  <label>Name <input name="name" maxlength="80" required value="{{ lab.name if lab else '' }}"></label>
+  <label>Router WireGuard public key
+    <input name="physical_key" maxlength="44" required value="{{ lab.physical_key if lab else '' }}">
+  </label>
+  <label>Equipment subnet <input name="equipment_subnet" maxlength="18" placeholder="192.168.50.0/24"
+                                  required value="{{ lab.equipment_subnet if lab else '' }}"></label>
+  <fieldset>
+    <legend>Child site access</legend>
+    <label class="catalog-option"><input type="radio" name="access" value="all"
+      {% if not lab or lab.projects is none %}checked{% endif %}> All approved sites</label>
+    <label class="catalog-option"><input type="radio" name="access" value="selected"
+      {% if lab and lab.projects is not none %}checked{% endif %}> Selected sites</label>
+    {% for site in tenants|sort %}
+      <label class="catalog-option"><input type="checkbox" name="projects" value="{{ site }}"
+        {% if lab and lab.projects and site in lab.projects %}checked{% endif %}> {{ site }}</label>
+    {% endfor %}
+  </fieldset>
+  <label class="catalog-option"><input type="checkbox" name="enabled" value="yes"
+    {% if not lab or lab.enabled %}checked{% endif %}> Available to child sites</label>
+  <button type="submit">{{ 'Save lab' if lab else 'Register lab' }}</button>
+{% endmacro %}
+{% block main %}
+  <div class="heading"><div>
+    <h1>Physical labs</h1>
+    <p>Register each WireGuard router once and choose which child sites can use it.</p>
+  </div></div>
+  {% if not tenants %}
+    <section class="empty"><h2>Controller setup required</h2>
+      <p>Configure approved child sites in the private WireGuard controller to manage labs here.</p>
+    </section>
+  {% else %}
+    <div class="physical-labs">
+      {% for lab in labs %}
+        <section id="{{ lab.kit_id }}">
+          <div class="section-heading">
+            <h2>{{ lab.name }}</h2>
+            <span class="status {{ 'running' if lab.enabled }}">{{ 'Enabled' if lab.enabled else 'Disabled' }}</span>
+          </div>
+          <dl><dt>Lab ID</dt><dd>{{ lab.kit_id }}</dd>
+            <dt>Equipment subnet</dt><dd>{{ lab.equipment_subnet }}</dd>
+            <dt>Relay port</dt><dd>{{ lab.port }}/UDP</dd>
+            <dt>Child sites</dt><dd>{{ lab.projects|join(', ') if lab.projects else 'All approved sites' }}</dd></dl>
+          <details><summary>Edit lab</summary>
+            <form class="physical-lab-form" method="post" action="{{ url_for('save_physical_lab') }}">{{ fields(lab) }}</form>
+          </details>
+        </section>
+      {% endfor %}
+      <section><h2>Register a physical lab</h2>
+        <form class="physical-lab-form" method="post" action="{{ url_for('save_physical_lab') }}">{{ fields() }}</form>
+      </section>
+    </div>
+  {% endif %}
+{% endblock %}

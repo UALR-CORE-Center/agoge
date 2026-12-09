@@ -10,14 +10,16 @@
   {% else %}
     <div class="link-list" role="region" aria-label="Deployed releases by Agoge site" tabindex="0">
       <table>
-        <thead><tr><th scope="col">Agoge site</th><th scope="col">Deployed release</th><th scope="col">Last deployment</th></tr></thead>
+        <thead><tr><th scope="col">Agoge site</th><th scope="col">Release or revision</th><th scope="col">Last deployment</th></tr></thead>
         <tbody>
         {% for site in sites %}
           <tr>
             <th scope="row">{{ site.site }}{% if site.project != site.site %}<small><code>{{ site.project }}</code></small>{% endif %}</th>
             <td>
               {% if site.release %}<strong>{{ site.release }}</strong><small>{{ site.source }}</small>
+              {% elif site.commit %}<strong><code>{{ site.commit[:12] }}</code></strong><small>Git revision</small>
               {% else %}<span class="status pending">Release unknown</span>{% endif %}
+              {% if site.git_date %}<small>{{ site.git_date_label }} {{ site.git_date }} UTC</small>{% endif %}
             </td>
             <td>
               {{ site.deployed_at|utc_time or 'Date unavailable' }}

@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}Distribute content{% endblock %}
+{% block main %}
+<div class="heading">
+  <div><h1>Distribute content</h1><p>Publish shared server images and copy lab templates to a child site.</p></div>
+</div>
+{% if sites and (images or labs) %}
+<form class="distribution-form" method="post" action="{{ url_for('distribute') }}">
+  <section class="destination">
+    <label for="site"><strong>Destination site</strong></label>
+    <select name="site" id="site" required>
+      <option value="">Select a site</option>
+      {% for site in sites %}<option value="{{ site.id }}">{{ site.name }} ({{ site.id }})</option>{% endfor %}
+    </select>
+  </section>
+  <div class="servers">
+    {% for field, label, items in [('image', 'Shared server images', images), ('lab', 'Shared lab templates', labs)] %}
+      <fieldset>
+        <legend>{{ label }}</legend>
+        {% for item in items %}
+          <label class="catalog-option">
+            <input type="checkbox" name="{{ field }}" value="{{ item.id }}">
+            <span>{{ item.name }}{% if item.id != item.name %}<small>{{ item.id }}</small>{% endif %}</span>
+          </label>
+        {% else %}<p class="muted">No items available.</p>{% endfor %}
+      </fieldset>
+    {% endfor %}
+  </div>
+  <button type="submit">Distribute selected content</button>
+</form>
+{% elif not sites %}
+<section class="empty"><h2>No destinations available</h2><p>Register a child site and grant its catalog access through hub setup.</p></section>
+{% else %}
+<section class="empty"><h2>The shared catalog is empty</h2><p>Shared server images and lab templates appear here when available for distribution.</p></section>
+{% endif %}
+{% endblock %}

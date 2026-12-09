@@ -42,7 +42,7 @@ describe("authorized remote lab selection", () => {
         const change = vi.fn();
         const availability = vi.fn();
         render(<WireGuardRemotePeerSelector open value="remote-lab-01" onChange={change} onAvailabilityChange={availability} />);
-        expect(await screen.findByText(/No available remote peers/)).toBeInTheDocument();
+        expect(await screen.findByText(/No physical labs are available/)).toBeInTheDocument();
         expect(change).toHaveBeenCalledWith("");
         expect(availability).toHaveBeenLastCalledWith(false);
         expect(screen.getByRole("combobox")).toHaveAttribute("aria-disabled", "true");

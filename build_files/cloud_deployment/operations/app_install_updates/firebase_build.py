@@ -87,12 +87,14 @@ def validate_firebase_project(env) -> None:
     print(f'Firebase API key verified for {env.project} ({project_number}).')
 
 
-def prepare_firebase_auth(env) -> None:
+def prepare_firebase_auth(env, *, noninteractive: bool = False) -> None:
     """Migrate missing/obsolete domains while allowing working custom domains."""
     default_domain = f'{env.project}.firebaseapp.com'
     current_domain = (env.env_dict.get('firebase_auth_domain') or '').strip()
     domain = default_domain
-    if current_domain and current_domain != default_domain:
+    if noninteractive:
+        domain = current_domain or default_domain
+    elif current_domain and current_domain != default_domain:
         print(f'Firebase authentication for {env.project} currently uses {current_domain}.')
         while True:
             choice = input(

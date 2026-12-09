@@ -12,6 +12,7 @@ from cloud_deployment.operations.app_install_updates.base_build import BaseBuild
 from cloud_deployment.operations.env_and_quotas.environment_variables import EnvironmentVariables
 from cloud_deployment.operations.env_and_quotas.gcloud_environment_manager import GcloudEnvironmentManager
 from cloud_deployment.operations.app_install_updates.agoge_app import AgogeApp
+from cloud_deployment.operations.app_install_updates.deployment_version import DeploymentVersion
 from cloud_deployment.operations.app_install_updates.shared_load_balancer import SharedLoadBalancer
 from cloud_deployment.operations.app_install_updates.classified_app import ClassifiedApp
 from cloud_deployment._archive.build_specification import BuildSpecification
@@ -110,9 +111,16 @@ class SetupManager:
             EnvironmentVariables(project=self.project).run()
 
     def _deploy_and_configure_routing(self, deployment: str) -> None:
+        manager = InstallUpdateManager(self.project, DeploymentVersion.from_checkout())
         app = AgogeApp(project=self.project)
-        if getattr(app, deployment)():
-            SharedLoadBalancer(project=self.project).run()
+        if deployment == "deploy_main_app":
+            components = app.select_main_app_targets()
+            deployed = app.deploy_main_app(targets=components)
+        else:
+            components = ("function",)
+            deployed = app.deploy_cloud_functions()
+        if deployed and SharedLoadBalancer(project=self.project).run():
+            manager._create_update_record("component update", components=components)
 
     def _refresh_gcp_credentials(self) -> None:
         auth_manager = GcloudEnvironmentManager(load_configurations=False)

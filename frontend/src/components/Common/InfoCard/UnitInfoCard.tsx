@@ -220,7 +220,8 @@ export const UnitInfoCard: React.FC<UnitInfoCardProps> = (props) => {
                                 </span>
                             </Tooltip>
                         </Box>
-                        <WireGuardLabStatus endpoint={wireguard_endpoint} lease={wireguard_lease} unitState={props.data.state} />
+                        <WireGuardLabStatus endpoint={wireguard_endpoint} lease={wireguard_lease}
+                            unitState={props.data.state} unitId={unitId} />
                         {settingsSaved && <Alert severity="success" sx={{my: 1}}>
                             Remote lab settings saved. They will be applied before the gateway next starts.
                         </Alert>}

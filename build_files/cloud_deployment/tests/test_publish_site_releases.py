@@ -56,6 +56,24 @@ def test_legacy_exact_tag_and_hidden_record(monkeypatch):
     assert report['release_source'] == 'tag'
 
 
+def test_backfills_revision_date_without_using_deployment_time(monkeypatch):
+    metadata = {'git_committed_at': '2026-12-07T00:00:00+00:00', 'git_merge_commit': True}
+    lookup = Mock(return_value=metadata)
+    monkeypatch.setattr(releases, 'commit_metadata', lookup)
+    report = releases._summary(HUB, SITE, info(deployed_version=None))
+    assert {key: report[key] for key in metadata} == metadata
+    assert report['deployed_at'] == '2026-12-09T00:00:00+00:00'
+    lookup.assert_called_once_with(SHA)
+
+
+@pytest.mark.parametrize('suffix', ['', '-dirty'])
+def test_commit_version_is_preserved_when_it_matches_the_recorded_commit(suffix):
+    version = SHA[:12] + suffix
+    report = releases._summary(HUB, SITE, info(deployed_version=version))
+    assert report['deployed_version'] == version
+    assert report['release_source'] == 'commit'
+
+
 def test_seed_and_retire_only_in_the_management_database(monkeypatch):
     client = Mock()
     monkeypatch.setattr(releases.firestore, 'Client', client)

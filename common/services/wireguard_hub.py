@@ -3,6 +3,7 @@ import re
 import time
 
 import requests
+from google.api_core.exceptions import GoogleAPIError
 from google.auth.exceptions import GoogleAuthError
 from google.auth.transport.requests import Request
 from google.cloud import firestore
@@ -10,6 +11,7 @@ from google.oauth2 import id_token
 
 from common.constants.database import DATABASE_NAME, DbCollections
 from common.exceptions import NotReady
+from common.models.wireguard_provisioning import WireGuardHubLab, WireGuardHubRoute
 
 HUB_DOCUMENT = 'wireguard-hub'
 
@@ -40,6 +42,47 @@ class HubClient:
     def refresh(self, lease):
         self._send('refresh', lease)
 
+    def list_labs(self, configured_url):
+        try:
+            url = controller_url(configured_url)
+            token = id_token.fetch_id_token(Request(), url)
+            response = requests.post(url + '/labs', json={'project': self.project},
+                                     headers=self._headers(token), allow_redirects=False, timeout=(5, 10))
+            # During a rolling upgrade the controller may have only the legacy
+            # link API, which does not publish a catalog.
+            if response.status_code == 404:
+                return []
+            if response.status_code == 200:
+                result = response.json()
+                if isinstance(result, dict) and result.get('ok') is True and isinstance(result.get('labs'), list):
+                    labs = [WireGuardHubLab.model_validate(record) for record in result['labs']]
+                    if len({lab.kit_id for lab in labs}) == len(labs):
+                        return labs
+        except (requests.RequestException, GoogleAuthError, ValueError):
+            pass
+        raise NotReady('The shared WireGuard physical lab catalog is unavailable. Check the hub controller.')
+
+    def route_status(self, lease):
+        try:
+            config = settings_ref(self.project).get(retry=None, timeout=5).to_dict() or {}
+            url = controller_url(config.get('controller_url'))
+            token = id_token.fetch_id_token(Request(), url)
+            response = requests.post(url + '/route-status', json={
+                'project': self.project, 'kit_id': lease.kit_id, 'unit_id': lease.unit_id,
+                'session': lease.hub_session,
+            }, headers=self._headers(token), allow_redirects=False, timeout=(3, 7))
+            if response.status_code == 200:
+                body = response.json()
+                if isinstance(body, dict) and body.get('ok') is True:
+                    return WireGuardHubRoute.model_validate(body.get('route'))
+        except (GoogleAPIError, GoogleAuthError, requests.RequestException, ValueError):
+            pass
+        return WireGuardHubRoute(status='unavailable')
+
+    @staticmethod
+    def _headers(token):
+        return {'Authorization': 'Bearer ' + token, 'X-Agoge-Identity': token}
+
     def _send(self, action, lease):
         def field(name):
             return lease.get(name) if isinstance(lease, dict) else getattr(lease, name, None)
@@ -58,7 +101,7 @@ class HubClient:
             raise NotReady('Configure this tenant with setup.py wireguard-hub-client before using a hub lab.') from None
         try:
             token = id_token.fetch_id_token(Request(), url)
-            headers = {'Authorization': 'Bearer ' + token, 'X-Agoge-Identity': token}
+            headers = self._headers(token)
             deadline = time.monotonic() + 180
             while True:
                 response = requests.post(url + '/' + action, json=body, headers=headers,

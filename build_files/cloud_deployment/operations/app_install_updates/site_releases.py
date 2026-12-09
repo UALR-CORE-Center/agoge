@@ -1,7 +1,5 @@
 """Publish only child-site release information to the IAP manager's database."""
 
-import re
-
 from google.api_core.exceptions import GoogleAPIError, NotFound
 from google.auth.exceptions import GoogleAuthError
 from google.cloud import firestore
@@ -11,7 +9,7 @@ from common.constants.build_constants import BuildConstants
 from common.constants.database import DATABASE_NAME, DbCollections
 
 from .hub_firestore import MANAGEMENT_DATABASE
-from .release_version import exact_version_tag
+from .release_version import COMMIT_SHA, commit_metadata, commit_metadata_fields, exact_version_tag
 
 
 COLLECTION = 'site-releases'
@@ -22,20 +20,27 @@ def _summary(project, tenant, record):
             or record.get('project_name') != tenant):
         return None
     commit = record.get('git_commit')
-    if not isinstance(commit, str) or not re.fullmatch(r'[0-9a-fA-F]{7,40}|[0-9a-fA-F]{64}', commit):
+    if not isinstance(commit, str) or not COMMIT_SHA.fullmatch(commit):
         commit = None
     version = record.get('deployed_version')
     source = record.get('release_source', 'legacy')
-    if (not isinstance(version, str) or not version.strip() or len(version) > 80
-            or version == 'v2025.07' or re.fullmatch(r'[0-9a-fA-F]{7,40}', version)):
+    commit_version = bool(commit and isinstance(version, str) and version in (commit[:12], f'{commit[:12]}-dirty'))
+    if not isinstance(version, str) or not version.strip() or len(version) > 80 or version == 'v2025.07' or (
+        COMMIT_SHA.fullmatch(version.removesuffix('-dirty')) and not commit_version
+    ):
         # The historical installer wrote a fixed version even when deploying
         # newer code. Never relabel these sites with the setup checkout's version.
         version = exact_version_tag(commit) if commit else None
         source = 'tag' if version else 'unknown'
+    elif commit_version:
+        source = 'commit'
+    metadata = (commit_metadata_fields(record.get('git_committed_at'), record.get('git_merge_commit'))
+                or commit_metadata(commit)) if commit else {}
     return {
         'project_name': tenant, 'tenant_name': record.get('tenant_name') or tenant,
         'hidden': bool(record.get('setup_menu_hidden')), 'deployed_version': version,
         'release_source': source, 'git_commit': commit, 'deployed_at': record.get('deployed_at'),
+        **metadata,
     }
 
 

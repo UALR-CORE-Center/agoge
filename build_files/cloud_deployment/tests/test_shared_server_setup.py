@@ -16,11 +16,21 @@ from common.exceptions import AgogeValidationError
 HOST = 'app.agoge-labs.com'
 MANAGER = 'agoge-shared-manager-12345.us-central1.run.app'
 TENANT = 'projects/other-project/global/backendServices/tenant'
+ALIAS = 'hub.agoge-labs.com'
+HUB_BACKEND = 'projects/shared-project/global/backendServices/agoge-shared-manager'
+
+
+def root_routing(alias=None):
+    routing = object.__new__(SharedRootRouting)
+    routing.project = 'shared-project'
+    routing.host = HOST
+    routing.manager_host = MANAGER
+    routing.alias_host = alias
+    return routing
 
 
 def test_app_root_merge_only_adds_exact_entry_and_retains_other_routes():
-    routing = object.__new__(SharedRootRouting)
-    routing.host = HOST
+    routing = root_routing()
     current = {'defaultService': 'fallback', 'hostRules': [
         {'hosts': [HOST], 'pathMatcher': 'app'},
         {'hosts': ['api.agoge-labs.com'], 'pathMatcher': 'api'}],
@@ -43,16 +53,61 @@ def test_app_root_merge_only_adds_exact_entry_and_retains_other_routes():
         routing._merge_routes(current, {HOST: MANAGER})
 
 
-def test_redirect_probe_uses_absolute_https_location_and_no_service():
-    routing = object.__new__(SharedRootRouting)
-    routing.host = HOST
+def test_redirect_probe_uses_absolute_location_and_no_service():
+    routing = root_routing()
     routing._validate_probes = Mock()
     routing._validate({}, {HOST: MANAGER})
     probe = routing._validate_probes.call_args.args[1][0]
-    assert probe['expectedOutputUrl'] == 'https://' + MANAGER + '/'
+    assert probe['expectedOutputUrl'] == 'http://' + MANAGER + '/'
     assert probe['expectedRedirectResponseCode'] == 302
     assert probe['host'] == HOST and probe['path'] == '/'
     assert 'service' not in probe
+
+
+def test_manager_alias_migrates_the_owned_root_and_only_takes_its_own_host():
+    routing = root_routing(ALIAS)
+    current = {
+        'hostRules': [{'hosts': [HOST], 'pathMatcher': 'app'}],
+        'pathMatchers': [{'name': 'app', 'defaultService': 'fallback', 'pathRules': [
+            {'paths': ['/test-dev', '/test-dev/*'], 'service': TENANT},
+            {'paths': ['/'], 'urlRedirect': {'hostRedirect': MANAGER, 'pathRedirect': '/',
+                                           'redirectResponseCode': 'FOUND', 'stripQuery': True}},
+        ]}],
+    }
+    targets = routing._targets()
+    merged = routing._merge_routes(current, targets)
+    assert merged['pathMatchers'][0]['pathRules'][0] == current['pathMatchers'][0]['pathRules'][0]
+    assert merged['pathMatchers'][0]['pathRules'][1]['urlRedirect']['hostRedirect'] == ALIAS
+    assert current['pathMatchers'][0]['pathRules'][1]['urlRedirect']['hostRedirect'] == MANAGER
+    alias_matcher = merged['pathMatchers'][1]
+    assert merged['hostRules'][1] == {'hosts': [ALIAS], 'pathMatcher': alias_matcher['name']}
+    assert alias_matcher['defaultService'] == HUB_BACKEND
+    assert routing._merge_routes(merged, targets) == merged
+    alias_matcher['defaultService'] = TENANT
+    with pytest.raises(ValueError, match=f'owns {ALIAS}'):
+        routing._merge_routes(merged, targets)
+
+
+def test_alias_uses_load_balancer_ingress_with_direct_cloud_run_iap(cloud):
+    routing, prior, gcloud, _, _ = cloud
+    prior.return_value = {'AGOGE_MANAGER_HOST': ALIAS, 'AGOGE_APP_ORIGIN': 'https://' + HOST}
+    setup.deploy(setup._parser().parse_args(['--manager-only']), 'operator@example.edu')
+    run = next(entry.args for entry in gcloud.call_args_list if entry.args[:2] == ('run', 'deploy'))
+    assert run[run.index('--ingress') + 1] == 'internal-and-cloud-load-balancing'
+    assert '--iap' in run and '--no-allow-unauthenticated' in run
+    env = dict(x.split('=', 1) for x in run[run.index('--update-env-vars') + 1].split(','))
+    assert env['AGOGE_PUBLIC_ORIGIN'] == 'https://' + ALIAS
+    assert env['AGOGE_MANAGER_HOST'] == ALIAS
+    assert env['AGOGE_APP_ORIGIN'] == 'https://' + HOST
+    routing.preflight.assert_called_once()
+    routing.publish.assert_called_once()
+
+
+def test_refuses_tenant_origin_for_manager_alias(cloud):
+    args = setup._parser().parse_args(['--manager-only', '--manager-host', HOST])
+    with pytest.raises(AgogeValidationError, match='dedicated hostname'):
+        setup.deploy(args, 'operator@example.edu')
+    cloud[0].preflight.assert_not_called()
 
 
 @pytest.fixture
@@ -77,6 +132,7 @@ def cloud(monkeypatch):
     provision = Mock()
     monkeypatch.setattr(shared_wireguard_hub, 'provision_shared_wireguard_hub', provision)
     monkeypatch.setattr(setup, '_ensure_runtime_rights', Mock(return_value='runtime@example.com'))
+    monkeypatch.setattr(setup, '_ensure_child_rights', Mock(return_value=[]))
     monkeypatch.setattr(setup, '_ensure_service_account', Mock(return_value='builder@example.com'))
     monkeypatch.setattr(setup, '_public_zone', Mock(return_value='managed-zone'))
     api = Mock()
@@ -95,6 +151,39 @@ def test_wrong_project_or_partial_mqtt_stops_before_mutations(cloud):
             setup.deploy(setup._parser().parse_args(argv), 'admin@example.edu')
     cloud[2].assert_not_called()
     setup.ensure_hub_databases.assert_not_called()
+
+
+def test_catalog_access_requires_matching_registered_child_environment(monkeypatch):
+    hub = 'shared-project'
+    account = 'manager@shared-project.iam.gserviceaccount.com'
+    api = Mock()
+    documents = api.projects().databases().documents()
+    documents.listDocuments().execute.return_value = {'documents': [
+        {'name': f'projects/{hub}/databases/agoge-v1/documents/project-info/{project}',
+         'fields': {'project_name': {'stringValue': project}}}
+        for project in (hub, 'real-child', 'unrelated-child')
+    ]}
+    documents.listDocuments_next.return_value = None
+    configs = []
+    for project, parent in (('real-child', hub), ('unrelated-child', 'another-hub')):
+        fields = {key: {'stringValue': value} for key, value in {
+            'project': project, 'parent_project': parent, 'region': 'us-central1',
+        }.items()}
+        fields['shared_load_balancer'] = {'mapValue': {'fields': {'react_service': {'stringValue': 'custom-react'}}}}
+        configs.append({'fields': fields})
+    documents.get().execute.side_effect = configs
+    monkeypatch.setattr(setup.discovery, 'build', Mock(return_value=api))
+    iam = Mock()
+    run = Mock()
+    monkeypatch.setattr(setup, '_bind_after_iam_propagation', iam)
+    monkeypatch.setattr(setup, '_gcloud', run)
+
+    assert setup._ensure_child_rights(hub, account, distribution_enabled=True) == ['real-child']
+    assert [(entry.args[2], entry.args[4]) for entry in iam.call_args_list] == [
+        (hub, 'roles/datastore.viewer'), ('real-child', 'roles/datastore.user'),
+    ]
+    assert "projects/real-child/databases/agoge-v1" in iam.call_args.args[-1]
+    assert [entry.args[3] for entry in run.call_args_list] == ['custom-react', 'agoge-api']
 
 
 def test_first_install_builds_scoped_service_after_validating_route(cloud, tmp_path):
@@ -387,6 +476,25 @@ SITE = {
     'kit_id': 'water', 'port': 52002, 'equipment_subnet': '192.168.100.0/24',
     'physical_key': 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=',
 }
+
+
+def test_controller_can_enable_central_labs_without_static_registrations(cloud, monkeypatch, tmp_path):
+    _, _, gcloud, provision, api = cloud
+    accounts = {SITE['project']: SITE['service_account']}
+    manifest = tmp_path / 'tenants.json'
+    manifest.write_text(json.dumps(accounts))
+    key = SITE['physical_key']
+    api.projects().databases().documents().get().execute.return_value = {
+        'fields': {'project_name': {'stringValue': SITE['project']}},
+    }
+    deploy = Mock()
+    monkeypatch.setattr(setup, '_deploy_controller', deploy)
+    args = setup._parser().parse_args(['--hub-tenants', str(manifest), '--hub-public-key', key])
+    setup.deploy(args, 'admin@example.edu')
+    assert provision.call_args.kwargs['managed_links']
+    assert deploy.call_args.args[4] == []
+    assert deploy.call_args.kwargs == {'tenants': accounts, 'hub_key': key}
+    assert any('AGOGE_HUB_TENANTS=' in argument for call in gcloud.call_args_list for argument in call.args)
 
 
 @pytest.mark.parametrize('existing', [False, True])

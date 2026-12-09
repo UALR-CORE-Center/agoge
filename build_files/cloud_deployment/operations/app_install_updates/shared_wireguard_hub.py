@@ -45,6 +45,13 @@ def _reference_matches(actual, relative):
     return actual == relative or actual.endswith('/' + relative)
 
 
+def _owns_address(address, marker):
+    role = address.labels.get('agoge-role')
+    if role is not None:
+        return role == LABELS['agoge-role']
+    return address.description == marker
+
+
 def _ensure_ingress(project, zone, network_ref, *, managed_links=False):
     # The project-global rules also identify the chosen zone on a later setup run.
     marker = f'Agoge shared WireGuard hub ({project}/{zone})'
@@ -181,21 +188,24 @@ def provision_shared_wireguard_hub(*, project, zone, dns_zone, network='default'
     })
     addresses = compute.AddressesClient()
     address_scope = {'project': project, 'region': region}
+    address_marker = f'Agoge shared WireGuard hub ({project}/{zone})'
     records = _ipv4_records(dns_manager, hostname)
     if records:
         reserved = _lookup(addresses.get, **address_scope, address=HUB_NAME)
-        if not reserved or reserved.labels.get('agoge-role') != LABELS['agoge-role'] or (
+        if not reserved or not _owns_address(reserved, address_marker) or (
             len(records) != 1 or records[0].get('rrdatas') != [reserved.address]
         ):
             raise ValueError(f'DNS record {hostname} already points to a different address')
 
     _ensure_ingress(project, zone, network_ref, managed_links=managed_links)
+    # Regional address insert defaults to IPv4 and can omit labels from the saved resource.
     address = _ensure(addresses, 'address', address_scope, compute.Address(
-        name=HUB_NAME, labels=LABELS, address_type='EXTERNAL', network_tier='PREMIUM', ip_version='IPV4',
+        name=HUB_NAME, description=address_marker, labels=LABELS,
+        address_type='EXTERNAL', network_tier='PREMIUM',
     ))
     instance_ref = f'projects/{project}/zones/{zone}/instances/{HUB_NAME}'
     if (
-        address.labels.get('agoge-role') != LABELS['agoge-role'] or address.address_type != 'EXTERNAL'
+        not _owns_address(address, address_marker) or address.address_type != 'EXTERNAL'
         or address.network_tier != 'PREMIUM' or ipaddress.ip_address(address.address).version != 4
         or any(not _reference_matches(user, instance_ref) for user in address.users)
     ):

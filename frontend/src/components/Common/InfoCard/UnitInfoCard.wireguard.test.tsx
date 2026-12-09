@@ -9,7 +9,7 @@ import {wireguardService} from "../../../services/WireGuard/wireguard.service";
 const {copy} = vi.hoisted(() => ({copy: vi.fn()}));
 vi.mock("../../../hooks/useClipboard", () => ({useClipboard: () => ({copy})}));
 vi.mock("../../../services/WireGuard/wireguard.service", () => ({wireguardService: {
-    getLabRemoteSettings: vi.fn(), listRemotePeers: vi.fn(), saveLabRemoteSettings: vi.fn(),
+    getLabRemoteSettings: vi.fn(), getLabRouteStatus: vi.fn(), listRemotePeers: vi.fn(), saveLabRemoteSettings: vi.fn(),
 }}));
 
 const endpoint = {id: "10000", connection_id: "test-dev-787001:abcdefghij",
@@ -18,7 +18,12 @@ const data = {summary: {name: "Remote lab", teacher_instructions_url: null}, wir
 
 describe("instructor remote lab connection details", () => {
     afterEach(cleanup);
-    beforeEach(() => vi.clearAllMocks());
+    beforeEach(() => {
+        vi.clearAllMocks();
+        vi.mocked(wireguardService.getLabRouteStatus).mockResolvedValue({
+            gateway: "idle", gateway_service: "unknown", gateway_reported_at: null, direct_handshake: null, hub: null,
+        });
+    });
 
     it("shows and copies a stable connection ID alongside its current gateway DNS", () => {
         render(<UnitInfoCard data={data} />);
@@ -75,5 +80,31 @@ describe("instructor remote lab connection details", () => {
         expect(screen.getByText("wg.agoge-labs.com:52037")).toBeInTheDocument();
         fireEvent.click(screen.getByRole("button", {name: "Copy shared hub endpoint"}));
         expect(copy).toHaveBeenCalledWith("wg.agoge-labs.com:52037");
+    });
+
+    it("shows separate cloud and physical hub handshakes using current evidence", async () => {
+        const now = Date.now() / 1000;
+        vi.mocked(wireguardService.getLabRouteStatus).mockResolvedValue({
+            gateway: "running", gateway_service: "ready", gateway_reported_at: now,
+            direct_handshake: null, hub: {status: "observed", reported_at: now,
+                cloud_handshake: Math.floor(now - 10), physical_handshake: 0},
+        });
+        render(<UnitInfoCard data={{...data, id: "abcdefghij", wireguard_lease: {
+            kit_id: "remote-lab-01", equipment_subnet: "172.30.0.0/24", student_subnets: ["10.20.0.0/24"],
+            hub_port: 52037, status: "reserved",
+        }}} />);
+
+        expect(screen.getByRole("heading", {name: "WireGuard route"})).toBeInTheDocument();
+        expect(await screen.findByText(/From cloud gateway: Connected/)).toBeInTheDocument();
+        const hops = screen.getAllByRole("listitem");
+        expect(hops.map(hop => hop.textContent)).toEqual([
+            "Student network · Configured10.20.0.0/24",
+            "Cloud gateway · RunningWireGuard service ready",
+            expect.stringMatching(/Shared hub · Running/),
+            "Physical router · Awaiting handshakeremote-lab-01",
+            "Equipment LAN · Configured172.30.0.0/24",
+        ]);
+        expect(screen.getByRole("link", {name: "Physical labs in the Agoge Hub"}))
+            .toHaveAttribute("href", "https://hub.agoge-labs.com/_shared/physical-labs");
     });
 });

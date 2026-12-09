@@ -3,6 +3,7 @@ import {Alert, Box, Chip, Stack, Typography} from "@mui/material";
 import {WireGuardEndpoint, WireGuardLease} from "../../../services/Unit/unit.model";
 import {wireGuardDnsSuffix, wireGuardReadiness} from "../../../services/WireGuard/wireguard.utils";
 import {WorkoutStates} from "../../../types/AgogeStates";
+import {WireGuardRoute} from "./WireGuardRoute";
 
 function hubStatus(idle: boolean, ready: ReturnType<typeof wireGuardReadiness>) {
     if (idle) return "The cloud gateway is idle. No student configuration is needed.";
@@ -17,7 +18,8 @@ export const WireGuardLabStatus: React.FC<{
     endpoint: WireGuardEndpoint;
     lease?: WireGuardLease | null;
     unitState?: number | string;
-}> = ({endpoint, lease, unitState}) => {
+    unitId?: string;
+}> = ({endpoint, lease, unitState, unitId}) => {
     const ready = wireGuardReadiness(endpoint.status, lease);
     const viaHub = !!lease?.hub_port;
     const tunnel = viaHub ? "Cloud-to-hub tunnel" : "Remote tunnel";
@@ -26,6 +28,10 @@ export const WireGuardLabStatus: React.FC<{
     const idle = Number(unitState) === WorkoutStates.READY && endpoint.status === "reserved"
         && lease?.status === "reserved" && lease.endpoint_id === endpoint.id
         && Number.isFinite(lease.expires) && lease.expires > Date.now() / 1000;
+    if (unitId && lease) {
+        return <WireGuardRoute key={`${unitId}:${lease.kit_id}:${lease.hub_port ?? "direct"}`}
+            unitId={unitId} lease={lease} />;
+    }
     return <Box sx={{mt: 1.5, overflowWrap: "anywhere"}}>
         <Typography variant="subtitle2">Remote lab telemetry</Typography>
         {viaHub ? <Typography variant="body2">

@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 from unittest.mock import Mock
+import base64
 
 import pytest
 
@@ -57,6 +58,44 @@ def test_release_sends_only_identity_and_generation(tenant):
     hub.release({'unit_id': 'unit', 'kit_id': 'kit', 'hub_session': 'stable', 'boot_id': None, 'expires': 0})
     assert post.call_args.args == (URL + '/release',)
     assert post.call_args.kwargs['json'] == {'project': 'tenant-a', 'unit_id': 'unit', 'kit_id': 'kit', 'session': 'stable'}
+
+
+def test_route_status_only_accepts_typed_diagnostic_evidence(tenant):
+    hub, _, _, post = tenant
+    lease = SimpleNamespace(unit_id='abcdefghij', kit_id='water', hub_session='generation', private_key='private')
+    post.return_value = Mock(status_code=200, json=lambda: {'ok': True, 'route': {
+        'status': 'observed', 'reported_at': 101, 'cloud_handshake': 100, 'physical_handshake': 0,
+    }})
+    assert hub.route_status(lease).cloud_handshake == 100
+    assert post.call_args.args == (URL + '/route-status',)
+    assert post.call_args.kwargs['json'] == {
+        'project': 'tenant-a', 'unit_id': 'abcdefghij', 'kit_id': 'water', 'session': 'generation',
+    }
+    post.return_value = Mock(status_code=200, json=lambda: {'ok': True, 'route': {
+        'status': 'observed', 'cloud_handshake': -1, 'secret': 'private',
+    }})
+    assert hub.route_status(lease).status == 'unavailable'
+
+
+def test_catalog_authenticates_and_accepts_only_verified_registration_data(tenant):
+    hub, _, token, post = tenant
+    record = dict(
+        kit_id='assembly-line', name='Assembly line', port=52001, equipment_subnet='192.168.1.0/24',
+        physical_key=base64.b64encode(b'a' * 32).decode(),
+        hub_public_key=base64.b64encode(b'b' * 32).decode(), available=True,
+    )
+    post.return_value = Mock(status_code=200, json=lambda: {'ok': True, 'labs': [record]})
+    assert hub.list_labs(URL)[0].kit_id == 'assembly-line'
+    assert token.call_args.args[1] == URL
+    assert post.call_args.args == (URL + '/labs',)
+    assert post.call_args.kwargs['json'] == {'project': 'tenant-a'}
+    assert not post.call_args.kwargs['allow_redirects']
+
+    post.return_value = Mock(status_code=200, json=lambda: {'ok': True, 'labs': [record, record]})
+    with pytest.raises(NotReady, match='catalog is unavailable'):
+        hub.list_labs(URL)
+    post.return_value = Mock(status_code=404)
+    assert hub.list_labs(URL) == []
 
 
 @pytest.mark.parametrize('status', [200, 302, 403, 409, 500])

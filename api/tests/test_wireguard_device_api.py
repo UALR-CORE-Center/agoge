@@ -78,6 +78,19 @@ def test_remote_lab_edit_routes_require_role_authentication(http):
     http.service.update_lab_settings.assert_not_called()
 
 
+def test_route_status_requires_instructor_authentication_and_is_not_cacheable(http):
+    path = '/wireguard/labs/abcdefghij/route-status/'
+    assert http.client.get(path).status_code == 403
+    http.service.lab_route_status.assert_not_called()
+    instructor = SimpleNamespace(email='instructor@example.edu')
+    http.app.dependency_overrides[teacher_required] = lambda: instructor
+    http.service.lab_route_status.return_value = {'gateway': 'running', 'hub': {'status': 'awaiting_report'}}
+    response = http.client.get(path)
+    assert response.status_code == 200 and response.headers['Cache-Control'] == 'no-store'
+    assert response.json()['data']['hub']['status'] == 'awaiting_report'
+    http.service.lab_route_status.assert_called_once_with('abcdefghij', instructor)
+
+
 def test_teacher_remote_lab_settings_save_and_conflict_contract(http):
     user = SimpleNamespace(is_admin=False, email='teacher@example.edu')
     http.app.dependency_overrides[teacher_required] = lambda: user

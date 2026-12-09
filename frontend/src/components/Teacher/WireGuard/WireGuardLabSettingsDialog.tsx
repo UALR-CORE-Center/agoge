@@ -33,7 +33,8 @@ export const WireGuardLabSettingsDialog: React.FC<Props> = ({open, unitId, onClo
                 setPeerId(value.remote_peer_id);
                 setNetwork(value.remote_network_cidr);
                 // The assigned peer remains selectable only for its own lab.
-                const authorized = inventory.filter(peer => peer.enabled && (!peer.assigned_unit_id || peer.assigned_unit_id === unitId));
+                const authorized = inventory.filter(peer => peer.enabled &&
+                    (peer.assigned_unit_id === unitId || (!peer.assigned_unit_id && peer.hub_available !== false)));
                 if (!authorized.some(peer => peer.id === value.remote_peer_id)) {
                     authorized.push(value.remote_peer);
                 }

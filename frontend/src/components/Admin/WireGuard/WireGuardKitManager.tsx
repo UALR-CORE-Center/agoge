@@ -68,8 +68,8 @@ export const WireGuardRemotePeerManager: React.FC = () => {
     return <Box sx={{p: {xs: 1.5, sm: 3}}}>
         <Typography variant="h5" component="h2" gutterBottom>Remote labs and WireGuard peers</Typography>
         <Typography sx={{mb: 2}}>
-            Register the router for each physical lab and authorize its instructors. Keep private keys on their devices.
-            Enter only WireGuard public keys here.
+            Register direct remote peers and authorize their instructors. Use the application hub to configure
+            physical labs shared across sites. Enter only WireGuard public keys and keep private keys on their devices.
         </Typography>
         {error && <Alert severity="error" sx={{mb: 2}}>{error}</Alert>}
         {enrolled && <Alert severity="success" sx={{mb: 2}}>
@@ -157,19 +157,21 @@ export const WireGuardRemotePeerManager: React.FC = () => {
         {!loading && remotePeers.length === 0 && <Typography>No remote peers have been registered.</Typography>}
         <Stack spacing={2}>
             {remotePeers.map(peer => <Box key={peer.id} sx={{border: 1, borderColor: "divider", borderRadius: 1, p: 2, overflowWrap: "anywhere"}}>
-                <Typography sx={{fontWeight: 700}}>{peer.name ? `${peer.name} — ` : ""}{peer.id} — {peer.device_id}</Typography>
+                <Typography sx={{fontWeight: 700}}>{peer.name ? `${peer.name} — ` : ""}{peer.id}{!peer.managed_by_hub && ` — ${peer.device_id}`}</Typography>
                 {peer.description && <Typography>{peer.description}</Typography>}
                 <Typography>Remote LAN (IPv4 CIDR): {peer.remote_network_cidr}</Typography>
                 <Typography>{peer.hub_port ? `Shared hub · ${wireGuardHubEndpoint(peer.hub_port)}` : "Direct connection"}</Typography>
-                <Typography>Status: {!peer.enabled ? "Disabled" : peer.assigned_unit_id ? `Assigned to lab ${peer.assigned_unit_id}` : "Available"}</Typography>
-                <Typography>Instructors: {peer.authorized_instructors.join(", ")}</Typography>
-                <Button disabled={saving || !!enrolled} aria-label={`Edit remote lab ${peer.name || peer.id}`} onClick={() => {
+                <Typography>Status: {!peer.enabled ? "Disabled" : peer.assigned_unit_id ? `Assigned to lab ${peer.assigned_unit_id}` :
+                    peer.hub_available === false ? "In use through the hub" : "Available"}</Typography>
+                {peer.managed_by_hub ? <Typography>Managed in the application hub · Available to this site’s instructors</Typography> :
+                    <Typography>Instructors: {peer.authorized_instructors.join(", ")}</Typography>}
+                {!peer.managed_by_hub && <Button disabled={saving || !!enrolled} aria-label={`Edit remote lab ${peer.name || peer.id}`} onClick={() => {
                     setEditingId(peer.id); setError(null);
                     setForm({id: peer.id, name: peer.name || "", description: peer.description || "", device_id: peer.device_id,
                         remote_network_cidr: peer.remote_network_cidr, peer_public_key: peer.peer_public_key,
                         viaHub: peer.hub_port != null, hub_port: peer.hub_port?.toString() || "", hub_public_key: peer.hub_public_key || "",
                         authorized_instructors: peer.authorized_instructors.join(", "), enabled: peer.enabled});
-                }}>Edit remote lab</Button>
+                }}>Edit remote lab</Button>}
             </Box>)}
         </Stack>
     </Box>;

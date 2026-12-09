@@ -27,5 +27,9 @@ class ProjectInfo(BaseModel):
     last_modified: datetime = Field(..., description="The date the project was last modified")
     deployed_version: Optional[str] = Field(default=None, description="The overall version of the project deployed")
     git_commit: Optional[str] = Field(default=None, description="The git commit hash of the project")
+    git_committed_at: Optional[datetime] = Field(default=None, description="Git committer time of the deployed revision")
+    git_merge_commit: Optional[bool] = Field(default=None, description="Whether the deployed revision is a merge commit")
+    release_tag: Optional[str] = Field(default=None, description="Designated release tag for the last full deployment")
+    component_versions: Dict[str, dict] = Field(default_factory=dict, description="Source of each deployed component")
     contacts: Optional[List[ProjectContact]] = Field(default=None, description="The contacts associated with the "
                                                                                "project")

@@ -45,7 +45,7 @@ class WireGuardKitCreate(WireGuardHubBinding):
     device_id: str = Field(min_length=1, max_length=128)
     equipment_subnet: str
     peer_public_key: str
-    authorized_instructors: list[str] = Field(min_length=1, max_length=100)
+    authorized_instructors: list[str] = Field(max_length=100)
     name: str = Field(default='', max_length=128)
     description: str = Field(default='', max_length=2048)
 
@@ -85,10 +85,18 @@ class WireGuardKitCreate(WireGuardHubBinding):
             raise ValueError('authorized_instructors must contain email addresses')
         return normalized
 
+    @model_validator(mode='after')
+    def require_instructors(self):
+        if not self.authorized_instructors and not getattr(self, 'managed_by_hub', False):
+            raise ValueError('Provide at least one authorized instructor')
+        return self
+
 
 class WireGuardKitModel(WireGuardKitCreate):
     enabled: bool = True
     assigned_unit_id: str | None = None
+    managed_by_hub: bool = False
+    hub_available: bool | None = None
 
 
 class WireGuardRemotePeerCreate(WireGuardKitCreate):
@@ -116,6 +124,50 @@ class WireGuardRemotePeerCreate(WireGuardKitCreate):
 class WireGuardRemotePeerModel(WireGuardRemotePeerCreate):
     enabled: bool = True
     assigned_unit_id: str | None = None
+    managed_by_hub: bool = False
+    hub_available: bool | None = None
+
+
+class WireGuardHubLab(BaseModel):
+    """A lab returned to an authorized tenant by the private controller."""
+    kit_id: str = Field(pattern=r'^[a-z][a-z0-9-]{0,39}$')
+    name: str = Field(default='', max_length=128)
+    description: str = Field(default='', max_length=2048)
+    port: int = Field(strict=True, ge=52000, le=52999)
+    equipment_subnet: str
+    physical_key: str
+    hub_public_key: str
+    available: StrictBool
+
+    @field_validator('equipment_subnet')
+    @classmethod
+    def private_subnet(cls, value):
+        return WireGuardKitCreate.subnet(value)
+
+    @field_validator('name', 'description')
+    @classmethod
+    def display_text(cls, value):
+        return WireGuardKitCreate.readable_text(value)
+
+    @field_validator('physical_key', 'hub_public_key')
+    @classmethod
+    def public_keys(cls, value):
+        return _validated_public_key(value)
+
+    @model_validator(mode='after')
+    def validate_public_keys(self):
+        if self.physical_key == self.hub_public_key:
+            raise ValueError('The hub and physical lab require different public keys')
+        return self
+
+    def peer(self, assigned_unit_id=None) -> WireGuardKitModel:
+        return WireGuardKitModel(
+            id=self.kit_id, device_id=self.kit_id, name=self.name, description=self.description,
+            hub_port=self.port, equipment_subnet=self.equipment_subnet,
+            peer_public_key=self.physical_key, hub_public_key=self.hub_public_key,
+            authorized_instructors=[], managed_by_hub=True, hub_available=self.available,
+            assigned_unit_id=assigned_unit_id,
+        )
 
 
 class WireGuardRemotePeerUpdate(WireGuardHubBinding):
@@ -202,3 +254,13 @@ class WireGuardHealthReport(BaseModel):
     latest_handshake: int = Field(default=0, ge=0)
     # Errors are codes, never arbitrary shell output/configuration/credentials.
     error: str | None = Field(default=None, max_length=80, pattern=r'^[a-zA-Z0-9_. -]*$')
+
+
+class WireGuardHubRoute(BaseModel):
+    """Diagnostic evidence from one current hub link."""
+    model_config = ConfigDict(extra='forbid')
+    status: Literal['idle', 'awaiting_assignment', 'starting', 'maintenance', 'offline',
+                    'unavailable', 'awaiting_report', 'observed']
+    reported_at: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    cloud_handshake: int = Field(default=0, strict=True, ge=0)
+    physical_handshake: int = Field(default=0, strict=True, ge=0)

@@ -26,11 +26,13 @@ log = logging.getLogger(__name__)
 def controller():
     project = os.environ['AGOGE_SHARED_PROJECT']
     target = Target('wireguard', project, os.environ['AGOGE_WIREGUARD_ZONE'], os.environ['AGOGE_WIREGUARD_INSTANCE'])
-    sites = validate_sites(json.loads(os.environ['AGOGE_HUB_SITES']))
+    sites = validate_sites(json.loads(os.environ.get('AGOGE_HUB_SITES', '[]')))
+    tenants = json.loads(os.environ.get('AGOGE_HUB_TENANTS', '{}'))
     credentials, _ = google.auth.default(scopes=['https://www.googleapis.com/auth/cloud-platform'])
     transport = google_auth_httplib2.AuthorizedHttp(credentials, http=httplib2.Http(timeout=15))
     compute = build('compute', 'v1', http=transport, cache_discovery=False)
-    return Hub(sites, Registry(project), Machine(target, compute))
+    return Hub(sites, Registry(project), Machine(target, compute), tenants=tenants,
+               hub_public_key=os.environ.get('AGOGE_HUB_PUBLIC_KEY') or None)
 
 
 def identity():
@@ -52,7 +54,7 @@ def identity():
 
 @app.post('/<action>')
 def handle(action):
-    if action not in ('acquire', 'release', 'refresh', 'reconcile'):
+    if action not in ('acquire', 'release', 'refresh', 'reconcile', 'labs', 'route-status'):
         return {}, 404
     try:
         email = identity()
@@ -64,7 +66,16 @@ def handle(action):
             data = request.get_json(silent=True)
             if not isinstance(data, dict):
                 return {}, 400
-        controller().run(action, email, data)
+        hub = controller()
+        if action == 'labs':
+            if set(data) != {'project'} or not isinstance(data['project'], str):
+                return {}, 400
+            return {'ok': True, 'labs': hub.list_labs(email, data['project'])}
+        if action == 'route-status':
+            if set(data) != {'project', 'kit_id', 'unit_id', 'session'}:
+                return {}, 400
+            return {'ok': True, 'route': hub.route_status(email, data)}
+        hub.run(action, email, data)
         return {'ok': True}
     except PermissionError:
         return {'error': 'Unauthorized hub caller or physical lab.'}, 403

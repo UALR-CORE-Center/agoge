@@ -8,6 +8,6 @@
     <input type="hidden" name="revision" value="{{ server.revision }}">
     <input type="hidden" name="confirm" value="release">
     <button type="submit">Release {{ server.name }} checkout</button>
-    <a class="button secondary" href="{{ url_for('dashboard', _anchor=server.key) }}">Cancel</a>
+    <a class="button secondary" href="{{ url_for('servers', _anchor=server.key) }}">Cancel</a>
   </form>
 {% endblock %}

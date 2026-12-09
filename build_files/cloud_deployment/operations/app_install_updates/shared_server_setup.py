@@ -6,6 +6,7 @@ import tempfile
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 from google.api_core.exceptions import GoogleAPIError
@@ -62,6 +63,16 @@ def _maybe(request):
     return None
 
 
+def _bind_after_iam_propagation(*args, missing):
+    for attempt in range(6):
+        try:
+            return _gcloud(*args)
+        except AgogeValidationError as exc:
+            if attempt == 5 or missing not in ' '.join(str(exc).split()):
+                raise
+            time.sleep(5)
+
+
 def _parser():
     parser = argparse.ArgumentParser(
         prog='python setup.py shared-servers',
@@ -75,6 +86,7 @@ def _parser():
     parser.add_argument('--prepare-only', action='store_true',
                         help='Enable hub APIs and initialize Firestore without deploying servers, DNS or routing.')
     parser.add_argument('--app-host', help='Existing shared app hostname (initial default app.agoge-labs.com).')
+    parser.add_argument('--manager-host', help='Dedicated administrator hostname with DNS and HTTPS already configured.')
     parser.add_argument('--hostname', help='Public WireGuard hostname (initial default wg.agoge-labs.com).')
     parser.add_argument('--dns-zone', help='Public Cloud DNS zone in the shared project; normally discovered.')
     parser.add_argument('--url-map', help='Shared HTTPS load balancer URL map; normally discovered.')
@@ -84,11 +96,16 @@ def _parser():
     parser.add_argument('--hub-sites', type=Path, metavar='FILE',
                         help='Enable managed physical labs or replace the controller allowlist from a JSON file. '
                              'Full deployments reuse the installed controller settings when omitted.')
+    parser.add_argument('--hub-tenants', type=Path, metavar='FILE',
+                        help='Add child project IDs and their controller service accounts from a JSON object.')
+    parser.add_argument('--hub-public-key', help='WireGuard hub public key for discovery before the first lab starts.')
     parser.add_argument('--admin', action='append', help='Grant IAP access to user:EMAIL or group:EMAIL; repeatable.')
     parser.add_argument('--mqtt-instance', help='Name of an existing shared MQTT VM to manage.')
     parser.add_argument('--mqtt-zone', help='Zone of the existing MQTT VM.')
     parser.add_argument('--manager-only', action='store_true',
                         help='Deploy the web manager for an already provisioned hub. Skip VM and DNS setup.')
+    parser.add_argument('--enable-catalog-distribution', action='store_true',
+                        help='Grant the hub catalog write access to verified registered child databases.')
     return parser
 
 
@@ -144,14 +161,21 @@ def _instance_rights(project, vms, member, role_id, title, permissions):
     elif role.get('deleted') or set(role.get('includedPermissions', [])) != permissions:
         raise AgogeValidationError(f'{resource} has unexpected permissions or was deleted.')
     for name, zone in vms:
-        _gcloud('compute', 'instances', 'add-iam-policy-binding', name, '--project', project,
-                '--zone', zone, '--role', resource, '--member', member)
+        _bind_after_iam_propagation(
+            'compute', 'instances', 'add-iam-policy-binding', name, '--project', project,
+            '--zone', zone, '--role', resource, '--member', member,
+            missing=f'Role ({resource}) does not exist',
+        )
 
 
 def _database_rights(project, member):
-    _gcloud('projects', 'add-iam-policy-binding', project, '--role', 'roles/datastore.user', '--member', member,
-            '--condition', f"title={MANAGEMENT_DATABASE},expression=resource.name == "
-                           f"'projects/{project}/databases/{MANAGEMENT_DATABASE}'")
+    account = member.removeprefix('serviceAccount:')
+    _bind_after_iam_propagation(
+        'projects', 'add-iam-policy-binding', project, '--role', 'roles/datastore.user', '--member', member,
+        '--condition', f"title={MANAGEMENT_DATABASE},expression=resource.name == "
+                       f"'projects/{project}/databases/{MANAGEMENT_DATABASE}'",
+        missing=f'Service account {account} does not exist',
+    )
 
 
 def _ensure_runtime_rights(project, vms):
@@ -171,9 +195,7 @@ def _sites(data):
     return sites
 
 
-def _controller_sites(project, region, supplied):
-    # Always check ownership, even when replacing a previous allowlist.
-    prior = _service_settings(project, region, CONTROLLER, 'hub-controller')
+def _controller_sites(prior, supplied):
     if supplied is not None:
         return supplied
     if not prior:
@@ -183,11 +205,23 @@ def _controller_sites(project, region, supplied):
     return _sites(prior['AGOGE_HUB_SITES'])
 
 
-def _controller_invokers(services, resource, sites, scheduler):
+def _check_controller_tenants(project, tenants):
+    documents = discovery.build('firestore', 'v1', cache_discovery=False).projects().databases().documents()
+    for tenant in tenants:
+        record = _maybe(documents.get(
+            name=f'projects/{project}/databases/agoge-v1/documents/project-info/{tenant}',
+            mask_fieldPaths=['project_name'],
+        )) or {}
+        if tenant == project or record.get('fields', {}).get('project_name', {}).get('stringValue') != tenant:
+            raise AgogeValidationError(f'{tenant} must be registered as a child site in {project}.')
+
+
+def _controller_invokers(services, resource, sites, scheduler, tenants=None):
     # The controller is dedicated to these service identities. Replace the
     # invoker binding on each deploy so removed sites lose their direct grant.
     policy = services.getIamPolicy(resource=resource, options_requestedPolicyVersion=3).execute()
     members = {'serviceAccount:' + site['service_account'] for site in sites}
+    members.update('serviceAccount:' + account for account in (tenants or {}).values())
     members.add('serviceAccount:' + scheduler)
     bindings = [item for item in policy.get('bindings', []) if item['role'] != 'roles/run.invoker']
     bindings.append({'role': 'roles/run.invoker', 'members': sorted(members)})
@@ -217,7 +251,7 @@ def _schedule_controller(parent, audience, scheduler):
             ui.warning(f'{name} is paused. Resume it to reconcile expired lab connections.')
 
 
-def _deploy_controller(project, number, region, zone, sites, builder, manager):
+def _deploy_controller(project, number, region, zone, sites, builder, manager, *, tenants=None, hub_key=None):
     ui.info('Deploying the private WireGuard lab controller.')
     _gcloud('services', 'enable', 'cloudscheduler.googleapis.com', '--project', project)
     account = _ensure_service_account(project, CONTROLLER, 'Agoge WireGuard lab controller')
@@ -235,6 +269,10 @@ def _deploy_controller(project, number, region, zone, sites, builder, manager):
         'AGOGE_HUB_AUDIENCE': audience, 'AGOGE_HUB_SCHEDULER': scheduler,
         'AGOGE_HUB_SITES': json.dumps(sites, separators=(',', ':')),
     }
+    if tenants:
+        env['AGOGE_HUB_TENANTS'] = json.dumps(tenants, separators=(',', ':'))
+    if hub_key:
+        env['AGOGE_HUB_PUBLIC_KEY'] = hub_key
     # JSON is valid YAML. A file avoids delimiter escaping and platform argv
     # size limits, and keeps site identities out of process arguments.
     with tempfile.TemporaryDirectory() as temp:
@@ -254,11 +292,73 @@ def _deploy_controller(project, number, region, zone, sites, builder, manager):
     if (service.get('invokerIamDisabled') or service.get('iapEnabled') or service.get('defaultUriDisabled')
             or not SharedLoadBalancer._run_service_ready(service)):
         raise AgogeValidationError('Check controller readiness, IAM authentication and the run.app URL.')
-    _controller_invokers(services, resource, sites, scheduler)
+    _controller_invokers(services, resource, sites, scheduler, tenants)
     _schedule_controller(parent, audience, scheduler)
     ui.success(f'Private hub controller URL for tenant setup: {audience}')
     ui.info('Verify the upgraded guest is running before starting students. Configure the controller URL '
             'in each tenant and register its physical labs using the hub public key and assigned UDP port.')
+
+
+def _ensure_child_rights(project, account, *, distribution_enabled):
+    database = 'agoge-v1'
+    member = f'serviceAccount:{account}'
+
+    def grant_database(site, role):
+        _bind_after_iam_propagation(
+            'projects', 'add-iam-policy-binding', site, '--role', role, '--member', member,
+            '--condition', f"title=agoge-hub-catalog,expression=resource.name == "
+                           f"'projects/{site}/databases/{database}'",
+            missing=f'Service account {account} does not exist',
+        )
+
+    grant_database(project, 'roles/datastore.viewer')
+    # Use REST because this setup process also spawns gcloud, which can block
+    # when forking after the Firestore gRPC client has started its threads.
+    documents = discovery.build('firestore', 'v1', cache_discovery=False).projects().databases().documents()
+    request = documents.listDocuments(parent=f'projects/{project}/databases/{database}/documents',
+                                      collectionId='project-info', mask_fieldPaths=['project_name'])
+    registrations = []
+    while request is not None:
+        page = request.execute()
+        registrations.extend(page.get('documents', []))
+        request = documents.listDocuments_next(request, page)
+    writable = []
+    for registration in registrations:
+        site = registration['name'].rsplit('/', 1)[-1]
+        if (site == project or not re.fullmatch(r'[a-z][a-z0-9-]{4,28}[a-z0-9]', site)
+                or registration.get('fields', {}).get('project_name', {}).get('stringValue') != site):
+            continue
+        try:
+            child_settings = documents.get(
+                name=f'projects/{site}/databases/{database}/documents/admin-info/project',
+                mask_fieldPaths=['project', 'parent_project', 'region', 'shared_load_balancer.react_service',
+                                 'shared_load_balancer.api_service'],
+            ).execute().get('fields', {})
+            settings = {key: value.get('stringValue') for key, value in child_settings.items()}
+            if settings.get('project') != site or settings.get('parent_project') != project:
+                ui.info(f'Skipping hub permission grants for {site}: its environment does not confirm this hub.')
+                continue
+            grant_database(site, 'roles/datastore.user' if distribution_enabled else 'roles/datastore.viewer')
+            if distribution_enabled:
+                writable.append(site)
+        except (HttpError, AgogeValidationError):
+            ui.info(f'Could not configure hub database access for {site}. Check setup operator permissions.')
+            continue
+        region = settings.get('region')
+        if not isinstance(region, str) or not re.fullmatch(r'[a-z]+-[a-z]+[0-9]+', region):
+            continue
+        routes = child_settings.get('shared_load_balancer', {}).get('mapValue', {}).get('fields', {})
+        for key, default in (('react_service', 'agoge-react'), ('api_service', 'agoge-api')):
+            service = routes.get(key, {}).get('stringValue') or default
+            if not isinstance(service, str) or not re.fullmatch(RESOURCE, service):
+                continue
+            try:
+                _gcloud('run', 'services', 'add-iam-policy-binding', service, '--project', site,
+                        '--region', region, '--member', member, '--role', 'roles/run.viewer',
+                        '--condition=None')
+            except AgogeValidationError:
+                ui.info(f'Could not grant hub status access to {site}/{service}. Check deployment and IAM.')
+    return sorted(writable)
 
 
 def _validate(args):
@@ -266,11 +366,12 @@ def _validate(args):
             not re.fullmatch(r'[a-z][a-z0-9-]{4,28}[a-z0-9]', args.project)):
         raise AgogeValidationError('Choose the central project using AGOGE_SHARED_SERVICES_PROJECT; '
                                    '--project must match it. Tenant project selection is not used.')
-    if args.prepare_only and any((args.manager_only, args.app_host, args.hostname, args.dns_zone,
+    if args.prepare_only and any((args.manager_only, args.app_host, args.manager_host, args.hostname, args.dns_zone,
                                   args.url_map, args.network, args.subnet, args.first_start_script,
-                                  args.admin, args.mqtt_instance, args.mqtt_zone, args.hub_sites)):
+                                  args.admin, args.mqtt_instance, args.mqtt_zone, args.hub_sites,
+                                  args.enable_catalog_distribution, args.hub_tenants, args.hub_public_key)):
         raise AgogeValidationError('--prepare-only accepts only --project and --zone.')
-    for host in (args.app_host, args.hostname):
+    for host in (args.app_host, args.manager_host, args.hostname):
         if host and not re.fullmatch(DNS_HOST, host):
             raise AgogeValidationError('Specify lowercase DNS hostnames without scheme, port or path.')
     for value in (args.network, args.subnet, args.dns_zone, args.url_map, args.mqtt_instance):
@@ -283,8 +384,8 @@ def _validate(args):
         raise AgogeValidationError('Supply --mqtt-instance and --mqtt-zone together.')
     if args.mqtt_instance == INSTANCE:
         raise AgogeValidationError('The MQTT server and WireGuard hub must be separate instances.')
-    if args.manager_only and args.hub_sites:
-        raise AgogeValidationError('Use a full deployment with --hub-sites to upgrade WireGuard and the controller.')
+    if args.manager_only and (args.hub_sites or args.hub_tenants or args.hub_public_key):
+        raise AgogeValidationError('Use a full deployment to change the private WireGuard controller.')
     if args.manager_only and args.first_start_script:
         raise AgogeValidationError('--first-start-script applies only when provisioning the WireGuard hub.')
     for admin in args.admin or []:
@@ -305,6 +406,8 @@ def _deployment_zone(args):
 
 def deploy(args, account_email):
     from .shared_wireguard_hub import provision_shared_wireguard_hub
+    from shared_manager.hub_config import public_key
+    from shared_manager.physical_labs import parse_tenants
 
     _validate(args)
     supplied = _sites(args.hub_sites.read_text(encoding='utf-8')) if args.hub_sites else None
@@ -323,7 +426,25 @@ def deploy(args, account_email):
 
     ui.section(f'Deploy shared servers in {project}')
     prior = _prior_settings(project, region)
-    sites = None if args.manager_only else _controller_sites(project, region, supplied)
+    controller = _service_settings(project, region, CONTROLLER, 'hub-controller')
+    tenants = parse_tenants(controller.get('AGOGE_HUB_TENANTS'))
+    if args.hub_tenants:
+        added = parse_tenants(args.hub_tenants.read_text(encoding='utf-8'))
+        if any(tenant in tenants and tenants[tenant] != account for tenant, account in added.items()):
+            raise AgogeValidationError('Drain physical labs before changing an approved site’s service account.')
+        _check_controller_tenants(project, added.keys() - tenants.keys())
+        tenants.update(added)
+    hub_key = args.hub_public_key or controller.get('AGOGE_HUB_PUBLIC_KEY')
+    if hub_key:
+        public_key(hub_key)
+    if tenants and not hub_key:
+        raise AgogeValidationError('Supply --hub-public-key with the VM’s WireGuard public key.')
+    if args.hub_public_key and controller.get('AGOGE_HUB_PUBLIC_KEY', hub_key) != hub_key:
+        raise AgogeValidationError('Drain the physical labs before rotating the hub public key.')
+    if len(json.dumps(tenants, separators=(',', ':')).encode()) > 32768:
+        raise AgogeValidationError('The WireGuard tenant list exceeds the Cloud Run environment variable limit.')
+    legacy_sites = _controller_sites(controller, supplied)
+    sites = None if args.manager_only else (legacy_sites if legacy_sites is not None else ([] if tenants else None))
     app_host = args.app_host or prior.get('AGOGE_APP_ORIGIN', '').removeprefix('https://') or 'app.agoge-labs.com'
     hostname = args.hostname or prior.get('AGOGE_WIREGUARD_HOSTNAME') or 'wg.agoge-labs.com'
     if sites is not None and hostname != 'wg.agoge-labs.com':
@@ -348,7 +469,14 @@ def deploy(args, account_email):
     if not number.isdigit():
         raise AgogeValidationError('Cannot resolve the shared project number for IAP.')
     manager_host = f'{MANAGER_SERVICE}-{number}.{region}.run.app'
-    routing = SharedRootRouting(project, app_host, manager_host, args.url_map or prior.get('AGOGE_SHARED_URL_MAP'))
+    saved_alias = prior.get('AGOGE_MANAGER_HOST')
+    if saved_alias and args.manager_host and args.manager_host != saved_alias:
+        raise AgogeValidationError('Move the existing manager hostname separately before assigning another alias.')
+    alias_host = args.manager_host or saved_alias
+    if alias_host and (not re.fullmatch(DNS_HOST, alias_host) or alias_host in {app_host, manager_host}):
+        raise AgogeValidationError('The manager alias must be a dedicated hostname separate from the app and run.app hosts.')
+    routing = SharedRootRouting(project, app_host, manager_host, args.url_map or prior.get('AGOGE_SHARED_URL_MAP'),
+                                region=region, alias_host=alias_host)
     routing.preflight()
     if mqtt:
         if not mqtt_zone:
@@ -371,10 +499,14 @@ def deploy(args, account_email):
     if mqtt:
         vms.append((mqtt, mqtt_zone))
     runtime = _ensure_runtime_rights(project, vms)
+    distribution_enabled = (args.enable_catalog_distribution
+                            or prior.get('AGOGE_CATALOG_DISTRIBUTION') == 'enabled')
+    writable_children = _ensure_child_rights(project, runtime, distribution_enabled=distribution_enabled)
     env = {
         'AGOGE_SHARED_PROJECT': project,
-        'AGOGE_PUBLIC_ORIGIN': 'https://' + manager_host,
+        'AGOGE_PUBLIC_ORIGIN': 'https://' + (alias_host or manager_host),
         'AGOGE_APP_ORIGIN': 'https://' + app_host,
+        'AGOGE_MANAGER_HOST': alias_host or '',
         'AGOGE_SHARED_URL_MAP': routing.url_map,
         'AGOGE_WIREGUARD_HOSTNAME': hostname,
         'AGOGE_WIREGUARD_DNS_ZONE': dns_zone or '',
@@ -385,7 +517,12 @@ def deploy(args, account_email):
         'AGOGE_WIREGUARD_ZONE': zone,
         'AGOGE_MQTT_INSTANCE': mqtt or '',
         'AGOGE_MQTT_ZONE': mqtt_zone or '',
+        'AGOGE_CATALOG_DISTRIBUTION': 'enabled' if distribution_enabled else 'disabled',
+        'AGOGE_CATALOG_CHILDREN': ' '.join(writable_children),
     }
+    if tenants:
+        env['AGOGE_HUB_TENANTS'] = json.dumps(tenants, separators=(',', ':'))
+        env['AGOGE_HUB_SITES'] = json.dumps(legacy_sites or [], separators=(',', ':'))
     labels = 'agoge-role=shared-manager'
     if initial_access:
         # Persist the intended first administrators until all their grants succeed.
@@ -393,16 +530,30 @@ def deploy(args, account_email):
         env['AGOGE_INITIAL_ADMINS'] = ' '.join(admins)
     ui.info('Building the shared manager and enabling Identity-Aware Proxy.')
     builder = _ensure_service_account(project, 'agoge-shared-build', 'Agoge shared manager source builds')
-    _gcloud('projects', 'add-iam-policy-binding', project, '--role', 'roles/run.builder',
-            '--member', 'serviceAccount:' + builder, '--condition=None')
+    _bind_after_iam_propagation(
+        'projects', 'add-iam-policy-binding', project, '--role', 'roles/run.builder',
+        '--member', 'serviceAccount:' + builder, '--condition=None',
+        missing=f'Service account {builder} does not exist',
+    )
     if sites is not None:
-        _deploy_controller(project, number, region, zone, sites, builder, runtime)
+        controller_options = {'tenants': tenants, 'hub_key': hub_key} if tenants or hub_key else {}
+        _deploy_controller(project, number, region, zone, sites, builder, runtime, **controller_options)
     _gcloud('beta', 'services', 'identity', 'create', '--service=iap.googleapis.com', '--project', project)
+    ingress = 'internal-and-cloud-load-balancing' if alias_host else 'all'
+    values = [f'{key}={value}' for key, value in env.items()]
+    delimiter = ','
+    if any(delimiter in value for value in values):
+        delimiter = '|'
+        while any(delimiter in value for value in values):
+            delimiter += '|'
+    encoded_env = delimiter.join(values)
+    if delimiter != ',':
+        encoded_env = f'^{delimiter}^{encoded_env}'
     _gcloud('run', 'deploy', MANAGER_SERVICE, '--project', project, '--region', region, '--source', str(SOURCE),
             '--build-service-account', f'projects/{project}/serviceAccounts/{builder}',
-            '--service-account', runtime, '--no-allow-unauthenticated', '--iap', '--ingress', 'all',
+            '--service-account', runtime, '--no-allow-unauthenticated', '--iap', '--ingress', ingress,
             f'--update-labels={labels}',
-            '--update-env-vars', ','.join(f'{key}={value}' for key, value in env.items()))
+            '--update-env-vars', encoded_env)
     _gcloud('run', 'services', 'add-iam-policy-binding', MANAGER_SERVICE, '--project', project, '--region', region,
             '--member', f'serviceAccount:service-{number}@gcp-sa-iap.iam.gserviceaccount.com',
             '--role', 'roles/run.invoker')
