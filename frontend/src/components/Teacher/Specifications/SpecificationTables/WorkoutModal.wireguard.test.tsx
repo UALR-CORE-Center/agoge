@@ -92,4 +92,26 @@ describe("WireGuard build flow", () => {
             assessment_test: true, build_file: "solo-lab", build_count: 1, lms_integration: false,
         }));
     });
+
+    it("builds a hub community using only the selected physical lab and its registered network", async () => {
+        const submit = vi.fn();
+        vi.mocked(wireguardService.listRemotePeers).mockResolvedValue([
+            {...peer, name: "Pump station", hub_port: 52037, hub_public_key: "public-hub-key"},
+        ]);
+        render(<WorkoutModal open user={null} onClose={vi.fn()} onSubmit={submit} selectedRow={specification} />);
+        const selector = await screen.findByRole("combobox", {name: /Physical lab/});
+        await waitFor(() => expect(selector).not.toHaveAttribute("aria-disabled", "true"));
+        fireEvent.mouseDown(selector);
+        fireEvent.click(screen.getByRole("option", {name: /Pump station.*Shared hub/}));
+        const network = screen.getByLabelText(/Remote LAN for this lab/);
+        expect(network).toBeDisabled();
+        expect(network).toHaveValue(peer.remote_network_cidr);
+        expect(screen.getByText(/The first student starts the cloud gateway/)).toBeInTheDocument();
+        fireEvent.click(screen.getByRole("button", {name: "Build Lab"}));
+        expect(submit).toHaveBeenCalledWith(expect.objectContaining({
+            remote_peer_id: peer.id, remote_network_cidr: peer.remote_network_cidr,
+        }));
+        expect(submit.mock.calls[0][0]).not.toHaveProperty("hub_public_key");
+        expect(submit.mock.calls[0][0]).not.toHaveProperty("hub_port");
+    });
 });

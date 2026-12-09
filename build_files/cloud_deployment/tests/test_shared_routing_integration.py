@@ -17,6 +17,7 @@ def installation(monkeypatch):
     base.run.side_effect = lambda: calls.append("base")
     base.ensure_wireguard_prerequisites.side_effect = lambda: calls.append("preflight")
     app = MagicMock()
+    app.select_main_app_targets.return_value = ('api', 'react')
     app.deploy_main_app.side_effect = lambda **kwargs: calls.append("apps") or True
     routing = MagicMock()
     routing.run.side_effect = lambda: calls.append("routing") or True
@@ -50,7 +51,7 @@ def test_installation_routes_after_deployments_before_recording_success(installa
 
     assert installation.calls == expected
     # The function deploys on the same board as the apps, concurrently.
-    installation.app.deploy_main_app.assert_called_once_with(with_cloud_function=True)
+    installation.app.deploy_main_app.assert_called_once_with(targets=('api', 'react'), with_cloud_function=True)
     installation.app.deploy_cloud_functions.assert_not_called()
     installation.constructors["AgogeApp"].assert_called_once_with(project="selected-tenant")
     installation.constructors["SharedLoadBalancer"].assert_called_once_with(project="selected-tenant")
@@ -197,3 +198,15 @@ def test_scheduler_failure_prevents_successful_function_deployment(scoped_app, m
     scoped_app._set_scheduler = MagicMock(return_value=False)
 
     assert scoped_app.deploy_cloud_functions() is False
+
+
+
+@pytest.mark.parametrize("method", ["run_full_install", "run_update"])
+@pytest.mark.parametrize("component", ["api", "react"])
+def test_specific_component_deployment_preserves_last_whole_site_release(installation, method, component, capsys):
+    installation.app.select_main_app_targets.return_value = (component,)
+    getattr(installation.manager, method)()
+    installation.app.deploy_main_app.assert_called_once_with(targets=(component,), with_cloud_function=True)
+    installation.routing.run.assert_called_once()
+    installation.manager._create_update_record.assert_not_called()
+    assert 'Partial deployment' in capsys.readouterr().out

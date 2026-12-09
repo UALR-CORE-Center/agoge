@@ -65,4 +65,15 @@ describe("instructor remote lab connection details", () => {
         await waitFor(() => expect(refresh).toHaveBeenCalledOnce());
         expect(await screen.findByText(/Remote lab settings saved/)).toBeInTheDocument();
     });
+
+    it("shows and copies the shared hub endpoint instead of the per-lab endpoint", () => {
+        render(<UnitInfoCard data={{...data, wireguard_lease: {kit_id: "remote-lab-01", device_id: "peer-01",
+            equipment_subnet: "172.30.0.0/24", student_subnets: [], hub_port: 52037, hub_public_key: "public-key",
+            service_ready: false, tunnel_ready: false, status: "reserved"}}} />);
+        expect(screen.queryByText("wg10000.test-dev-787001.example.edu:51820")).toBeNull();
+        expect(screen.queryByText("UDP port: 51820")).toBeNull();
+        expect(screen.getByText("wg.agoge-labs.com:52037")).toBeInTheDocument();
+        fireEvent.click(screen.getByRole("button", {name: "Copy shared hub endpoint"}));
+        expect(copy).toHaveBeenCalledWith("wg.agoge-labs.com:52037");
+    });
 });

@@ -15,6 +15,7 @@ from cloud_fn_utilities.gcp.dns_manager import DnsManager
 from cloud_fn_utilities.gcp.route_manager import RouteManager
 from cloud_fn_utilities.server_specific.assessment_manager import AssessmentManager
 from cloud_fn_utilities.server_specific.nested_scripts import direct_connect_slot, render_direct_connect
+from cloud_fn_utilities.server_specific import wireguard_hub
 from cloud_fn_utilities.server_specific.wireguard_gateway import (
     BOOT_METADATA_KEY, SECRET_METADATA_KEY, UBUNTU_IMAGE,
     WireGuardGatewayIdentity, managed_metadata,
@@ -225,6 +226,7 @@ class LabServerManager(BaseComputeManager):
             self._wireguard_endpoint_id()
             and (self.state_manager.get_state() == self.s.RUNNING.value or started)
         ):
+            link = None
             try:
                 if start_guard:
                     start_guard()
@@ -240,7 +242,16 @@ class LabServerManager(BaseComputeManager):
                 self._ensure_dns_record()
                 if start_guard:
                     start_guard()
-                self._activate_wireguard_endpoint()
+                lease = self._activate_wireguard_endpoint()
+                if isinstance(getattr(lease, 'hub_port', None), int):
+                    # The build parks the gateway before students arrive. Only an
+                    # actual start (including a manual instructor start) joins.
+                    if start_guard:
+                        start_guard()
+                    link = wireguard_hub.reserve_link(self.db, lease, self.server_name)
+                    wireguard_hub.acquire_link(self.db, self.env_dict, link)
+                    if start_guard:
+                        start_guard()
                 if started and not start_guard:
                     self.state_manager.state_transition(self.s.RUNNING)
             except _SupersededCommunityStart:
@@ -248,6 +259,15 @@ class LabServerManager(BaseComputeManager):
             except Exception:
                 if start_guard:
                     start_guard()
+                if link and started:
+                    # The controller may have committed even if its response
+                    # was lost. Use the normal confirmed stop and release path.
+                    current = wireguard_hub.current_link(self.db, self.parent_build_id)
+                    if current and current['hub_session'] == link['hub_session']:
+                        self.stop()
+                    # A rollback leaves the gateway parked and retryable. Never
+                    # mark a successor's gateway or the parked endpoint broken.
+                    raise
                 if self._managed_wireguard():
                     self.state_manager.state_transition(self.s.BROKEN)
                 self._mark_wireguard_endpoint_error()
@@ -301,16 +321,38 @@ class LabServerManager(BaseComputeManager):
                 if not self._community_claim_is_current('stop', community_stop_claim):
                     return
         endpoint = None
+        link = None
         if self._managed_wireguard():
             self._require_wireguard_provisionable()
             endpoint = self.wireguard_registry.get(self._wireguard_endpoint_id())
             # Revoke the prior boot nonce before stopping, so delayed health
             # reports cannot make the stopped gateway look usable.
-            self._wireguard_provisioning().prepare_boot(self.parent_build_id, force=True)
+            service = self._wireguard_provisioning()
+            lease = service.get_lease(self.parent_build_id)
+            service.prepare_boot(self.parent_build_id, force=True)
+            if isinstance(getattr(lease, 'hub_port', None), int):
+                link = wireguard_hub.current_link(self.db, self.parent_build_id)
             self.wireguard_registry.mark_reserved(
                 endpoint.id, unit_id=self.parent_build_id,
             )
         self._stop_server()
+        if link:
+            self._confirm_gateway_stopped()
+        try:
+            self._unpublish_stopped_endpoint(endpoint)
+        finally:
+            # Attempt both cleanups even if DNS or the controller is unreachable.
+            if link:
+                wireguard_hub.release_link(self.db, self.env_dict, link)
+        if community_stop_claim is not None:
+            # A duplicate stop RPC can observe the first RPC still STOPPING.
+            # Do not release a waiting first-student start until GCP and this
+            # stop's endpoint/DNS cleanup have both finished.
+            if not link:
+                self._confirm_gateway_stopped()
+            self._complete_community_stop(community_stop_claim)
+
+    def _unpublish_stopped_endpoint(self, endpoint):
         if (
             self._wireguard_endpoint_id()
             and self.state_manager.get_state() == self.s.STOPPED.value
@@ -324,16 +366,13 @@ class LabServerManager(BaseComputeManager):
                     record_name=endpoint.hostname, ip_address=endpoint.public_ip,
                 ):
                     raise BaseAgogeException('WireGuard stopped, but DNS removal failed; retry stop')
-        if community_stop_claim is not None:
-            # A duplicate stop RPC can observe the first RPC still STOPPING.
-            # Do not release a waiting first-student start until GCP and this
-            # stop's endpoint/DNS cleanup have both finished.
-            deadline = time.monotonic() + 300
-            while self._get_instance_status() != 'TERMINATED':
-                if time.monotonic() >= deadline:
-                    raise TimeoutError(f'Automatic stop was not confirmed by GCP for {self.server_name}')
-                time.sleep(5)
-            self._complete_community_stop(community_stop_claim)
+
+    def _confirm_gateway_stopped(self):
+        deadline = time.monotonic() + 300
+        while self._get_instance_status() != 'TERMINATED':
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f'Automatic stop was not confirmed by GCP for {self.server_name}')
+            time.sleep(5)
 
     def _wait_for_abandoned_cloud_start(self):
         deadline = time.monotonic() + 150
@@ -456,6 +495,13 @@ class LabServerManager(BaseComputeManager):
         except (BadRequest, BaseAgogeException):
             self._mark_wireguard_endpoint_error()
             return False
+
+        if self._managed_wireguard():
+            # Expired lab deletion can bypass an ordinary last-student stop.
+            # Keep the tenant reservation until remote removal is confirmed.
+            link = wireguard_hub.current_link(self.db, self.parent_build_id)
+            if link:
+                wireguard_hub.release_link(self.db, self.env_dict, link)
 
         if not dns_deleted:
             # Keep the address reserved while a stale A record still points to
@@ -783,7 +829,8 @@ class LabServerManager(BaseComputeManager):
                 routes
             )
 
-    def _activate_wireguard_endpoint(self) -> None:
+    def _activate_wireguard_endpoint(self):
+        lease = None
         if endpoint_id := self._wireguard_endpoint_id():
             # Shared gateways are reactivated here after their VM starts. Repeat
             # the parent Unit's policy check so this path cannot bypass the
@@ -811,6 +858,8 @@ class LabServerManager(BaseComputeManager):
                 unit_id=self.parent_build_id,
                 public_ip=self.primary_external_ip,
             )
+
+        return lease
 
     def _require_wireguard_provisionable(self) -> None:
         if endpoint_id := self._wireguard_endpoint_id():
@@ -950,6 +999,15 @@ class LabServerManager(BaseComputeManager):
 
         status = str(self._resource_field(existing, 'status', '')).upper()
         running = status in {'RUNNING', 'PROVISIONING', 'STAGING'}
+        if (for_start and status == 'TERMINATED' and getattr(lease, 'hub_port', None)
+                and getattr(lease, 'hub_session', None)):
+            # A previous rollback may have reached GCE but lost its controller
+            # response. Finish that exact session before starting a new VM boot.
+            link = wireguard_hub.current_link(self.db, self.parent_build_id)
+            if link and link['hub_session'] == lease.hub_session:
+                wireguard_hub.release_link(self.db, self.env_dict, link)
+                if lease.boot_id == lease.hub_session:
+                    service.prepare_boot(self.parent_build_id, force=True)
         nonce = fields.get(BOOT_METADATA_KEY) if running else None
         if nonce:
             if nonce != lease.boot_id:

@@ -184,3 +184,42 @@ def test_setup_refuses_missing_deletion_protection(store):
     with pytest.raises(ValueError, match='deletion protection'):
         hub.provision_shared_wireguard_hub(**PARAMS)
     assert len(store.instance.inserts) == 1
+
+
+def test_managed_links_upgrade_preserves_hook_identity_and_controller_metadata(store):
+    hook = 'echo preexisting\n'
+    hub.provision_shared_wireguard_hub(**PARAMS, first_start_script=hook)
+    vm = store.instance.resources[hub.HUB_NAME]
+    vm.metadata.fingerprint = 'existing'
+    old = {entry.key: entry.value for entry in vm.metadata.items}
+    old['startup-script'] += '\n# previous version\n'
+    old.pop('enable-guest-attributes')
+    old['agoge-hub-links'] = '{"revision":"current","links":[]}'
+    old['operator-note'] = 'keep'
+    vm.metadata.items = [compute.Items(key=k, value=v) for k, v in old.items()]
+    store.instance.set_metadata = MagicMock()
+    hub.provision_shared_wireguard_hub(**PARAMS, managed_links=True)
+    update = store.instance.set_metadata.call_args.kwargs
+    assert update['project'] == PARAMS['project'] and update['instance'] == hub.HUB_NAME
+    updated = update['metadata_resource']
+    assert updated.fingerprint == 'existing'
+    assert {i.key: i.value for i in updated.items} == {
+        **old, 'enable-guest-attributes': 'TRUE', 'startup-script': hub.render_hub_startup(first_start_script=hook),
+    }
+    assert len(store.instance.inserts) == len(store.address.inserts) == 1
+    rule = store.firewall.resources[hub.HUB_NAME + '-allow-links']
+    assert rule.allowed[0].ports == ['52000-52999'] and rule.allowed[0].I_p_protocol == 'udp'
+    assert rule.target_tags == [hub.HUB_NAME]
+    vm.metadata = updated
+    hub.provision_shared_wireguard_hub(**PARAMS, managed_links=True)
+    store.instance.set_metadata.assert_called_once()
+
+
+def test_managed_links_refuse_to_lose_unrecognized_first_start_hook(store):
+    hub.provision_shared_wireguard_hub(**PARAMS, first_start_script='echo original')
+    vm = store.instance.resources[hub.HUB_NAME]
+    next(i for i in vm.metadata.items if i.key == 'startup-script').value = hub.render_hub_startup()
+    store.instance.set_metadata = MagicMock()
+    with pytest.raises(ValueError, match='digest'):
+        hub.provision_shared_wireguard_hub(**PARAMS, managed_links=True)
+    store.instance.set_metadata.assert_not_called()

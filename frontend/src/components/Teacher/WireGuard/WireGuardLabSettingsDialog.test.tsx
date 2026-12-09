@@ -76,4 +76,19 @@ describe("built remote lab settings", () => {
         expect(wireguardService.getLabRemoteSettings).not.toHaveBeenCalled();
         expect(wireguardService.listRemotePeers).not.toHaveBeenCalled();
     });
+
+    it("locks the registered physical LAN only while a hub lab is selected", async () => {
+        vi.mocked(wireguardService.listRemotePeers).mockResolvedValue([
+            assigned, {...other, hub_port: 52003, hub_public_key: "hub-public"},
+        ]);
+        render(<WireGuardLabSettingsDialog open unitId="abcdefghij" onClose={vi.fn()} onSaved={vi.fn()} />);
+        const network = await screen.findByLabelText(/Remote LAN for this lab/);
+        fireEvent.mouseDown(screen.getByRole("combobox", {name: "Remote lab"}));
+        fireEvent.click(screen.getByRole("option", {name: /Factory.*Shared hub/}));
+        expect(network).toHaveValue(other.remote_network_cidr);
+        expect(network).toBeDisabled();
+        fireEvent.mouseDown(screen.getByRole("combobox", {name: "Remote lab"}));
+        fireEvent.click(screen.getByRole("option", {name: /Pump station.*Direct/}));
+        expect(network).toBeEnabled();
+    });
 });

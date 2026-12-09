@@ -1,3 +1,7 @@
+export const wireGuardHubHost = "wg.agoge-labs.com";
+export const wireGuardHubEndpoint = (port: number) => `${wireGuardHubHost}:${port}`;
+export const physicalLabRoute = (port?: number | null) => port ? "Shared hub" : "Direct";
+
 export const isWireGuardLab = (specification: {servers?: Array<{wireguard_gateway?: boolean}>} | null) =>
     specification?.servers?.some(server => server.wireguard_gateway === true) ?? false;
 

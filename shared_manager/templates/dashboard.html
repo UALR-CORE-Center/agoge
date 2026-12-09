@@ -5,6 +5,7 @@
     <p>Project <code>{{ project }}</code></p>
   </div><a class="button secondary" href="/">Refresh status</a></div>
   <p class="intro">Check out a running server to maintain it. Changes take effect on the live server. Check in when you finish so another administrator can take over.</p>
+  {% if hub and (hub.links or hub.error) %}{% include "hub_links.html" %}{% endif %}
   <div class="servers">
   {% for server in servers %}
     <section id="{{ server.key }}" aria-labelledby="{{ server.key }}-title">
@@ -15,7 +16,7 @@
       {% if server.configured %}
         <dl><dt>Instance</dt><dd><code>{{ server.instance }}</code></dd>
           <dt>Zone</dt><dd>{{ server.zone }}</dd>
-          <dt>Checkout</dt><dd>{% if server.mine %}Checked out by you{% elif server.owner %}Checked out by {{ server.owner }}{% elif server.vm_status == 'RUNNING' %}Available{% else %}No active checkout{% endif %}
+          <dt>Checkout</dt><dd>{% if server.mine %}Checked out by you{% elif server.owner %}Checked out by {{ server.owner }}{% elif server.hub and server.hub.busy %}In use by the lab controller{% elif server.vm_status == 'RUNNING' %}Available{% else %}No active checkout{% endif %}
             {% if server.checked_out_at %}<small>{{ server.checked_out_at|utc_time }}</small>{% endif %}</dd>
           {% if server.last_checkin_by %}
           <dt>Last {{ 'release' if server.last_action == 'release' else 'check-in' }}</dt>
@@ -23,7 +24,18 @@
             <small>{{ server.last_checkin_at|utc_time }}</small></dd>{% endif %}
         </dl>
       {% endif %}
-      {% if server.vm_status == 'NOT_CONFIGURED' %}
+      {% if server.hub and server.hub.key_changed %}
+        <p role="alert">The reported hub key changed. Verify the VM identity before enrolling any gateways.</p>
+      {% elif server.hub and server.hub.public_key %}
+        <details>
+          <summary>Hub public key</summary>
+          <pre tabindex="0"><code>{{ server.hub.public_key }}</code></pre>
+          <small>Before enrollment, verify this key on the hub via SSH with <code>sudo wg show wg-agoge-hub public-key</code>.</small>
+        </details>
+      {% endif %}
+      {% if server.hub and server.hub.busy %}
+        <p>Maintenance checkout is unavailable until all labs disconnect and the hub finishes changing power state.</p>
+      {% elif server.vm_status == 'NOT_CONFIGURED' %}
       <p>Register this server in the shared project setup to enable maintenance.</p>
       {% elif server.vm_status == 'MISSING' %}
       <p>Check the registered instance name and zone in the shared project setup.</p>
@@ -42,7 +54,7 @@
         <pre tabindex="0"><code>{{ ssh_command(server) }}</code></pre></div>
       {% endif %}
       <div class="actions">
-        {% if server.mine or (server.vm_status == 'RUNNING' and not server.owner) %}
+        {% if server.mine or (server.vm_status == 'RUNNING' and not server.owner and not (server.hub and server.hub.busy)) %}
           {% set action = 'checkin' if server.mine else 'checkout' %}
           <form method="post" action="{{ url_for('update', key=server.key, action=action) }}">
             <input type="hidden" name="revision" value="{{ server.revision }}">
@@ -55,4 +67,6 @@
     </section>
   {% endfor %}
   </div>
+  {% if hub and not (hub.links or hub.error) %}{% include "hub_links.html" %}{% endif %}
+  {% include "site_releases.html" %}
 {% endblock %}

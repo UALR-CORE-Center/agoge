@@ -3,7 +3,7 @@
 import os
 import re
 import shlex
-from datetime import timezone
+from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
 import cachecontrol
@@ -119,7 +119,14 @@ def create_app():
 
     @app.template_filter("utc_time")
     def format_time(value):
-        return value.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if value else ""
+        if not value:
+            return ""
+        if isinstance(value, (int, float)):
+            try:
+                value = datetime.fromtimestamp(value, tz=timezone.utc)
+            except (OverflowError, OSError, ValueError):
+                return "Invalid timestamp"
+        return value.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
     @app.template_global()
     def ssh_command(server):
@@ -130,8 +137,15 @@ def create_app():
 
     @app.get("/")
     def dashboard():
+        servers = manager.list_servers(g.subject)
+        hub = next((server.get("hub") for server in servers if server["key"] == "wireguard"), None)
+        try:
+            sites = manager.list_site_releases()
+        except (GoogleAPIError, auth_errors.GoogleAuthError, OSError, requests.RequestException) as exc:
+            app.logger.warning("Site releases unavailable (%s).", type(exc).__name__)
+            sites = None
         return render_template(
-            "dashboard.html", servers=manager.list_servers(g.subject),
+            "dashboard.html", servers=servers, hub=hub, sites=sites,
             project=project, vm_status=VM_STATUS,
         )
 
@@ -167,7 +181,7 @@ def create_app():
     @app.errorhandler(LifecycleConflict)
     def conflict(_error):
         return render_template("error.html", title="Checkout has changed",
-                               detail="Refresh the server list to see the current owner and VM status."), 409
+                               detail="Refresh the server list to check the owner, VM status and active lab connections."), 409
 
     @app.errorhandler(403)
     def forbidden(_error):

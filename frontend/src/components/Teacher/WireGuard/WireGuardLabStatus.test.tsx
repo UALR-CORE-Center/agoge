@@ -72,4 +72,13 @@ describe("remote lab telemetry", () => {
         expect(screen.queryByText("Gateway running")).not.toBeInTheDocument();
         expect(screen.queryByText("Remote tunnel connected")).not.toBeInTheDocument();
     });
+
+    it("never reports a physical peer handshake based only on cloud gateway telemetry", () => {
+        render(<WireGuardLabStatus endpoint={endpoint} lease={{...lease, hub_port: 52037, hub_public_key: "public-key"}} />);
+        expect(screen.getByText("Cloud-to-hub tunnel connected")).toBeInTheDocument();
+        expect(screen.getByText(/Last hub handshake/)).toBeInTheDocument();
+        expect(screen.getByText(/verify the second link/)).toBeInTheDocument();
+        expect(screen.queryByText("Remote tunnel connected")).toBeNull();
+        expect(screen.queryByText(/Last remote peer handshake:/)).toBeNull();
+    });
 });

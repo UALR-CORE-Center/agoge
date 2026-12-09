@@ -1,6 +1,7 @@
 import React, {useEffect, useState} from "react";
 import {Alert, Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, MenuItem, TextField, Typography} from "@mui/material";
 import {WireGuardLabRemoteSettings, WireGuardRemotePeer, wireguardService} from "../../../services/WireGuard/wireguard.service";
+import {physicalLabRoute} from "../../../services/WireGuard/wireguard.utils";
 
 interface Props {
     open: boolean;
@@ -45,6 +46,7 @@ export const WireGuardLabSettingsDialog: React.FC<Props> = ({open, unitId, onClo
         return () => { current = false; };
     }, [open, unitId, retry]);
 
+    const selectedPeer = peers.find(peer => peer.id === peerId);
     const save = async (event: React.FormEvent) => {
         event.preventDefault();
         if (!settings?.can_edit || !peerId || !network.trim() || saving) return;
@@ -66,9 +68,9 @@ export const WireGuardLabSettingsDialog: React.FC<Props> = ({open, unitId, onClo
         <Box component="form" onSubmit={save}>
             <DialogContent>
                 <Typography sx={{mb: 2}}>
-                    Choose the remote lab and private LAN students will access. Saved settings are applied before the gateway next starts.
+                    Choose the physical lab students will access. The connection starts automatically with the next student session.
                 </Typography>
-                <Alert severity="info" sx={{mb: 2}}>Stop all student workouts and the shared gateway before changing this connection.</Alert>
+                <Alert severity="info" sx={{mb: 2}}>Stop all student workouts and this cloud lab’s gateway before changing the connection.</Alert>
                 {loading && <CircularProgress size={24} aria-label="Loading remote lab settings" />}
                 {error && <Alert severity="error" sx={{mb: 2}} action={!settings && !loading
                     ? <Button color="inherit" onClick={() => setRetry(value => value + 1)}>Retry</Button> : undefined}>{error}</Alert>}
@@ -83,15 +85,16 @@ export const WireGuardLabSettingsDialog: React.FC<Props> = ({open, unitId, onClo
                             setNetwork(peers.find(peer => peer.id === event.target.value)?.remote_network_cidr || "");
                         }}>
                         {peers.map(peer => <MenuItem key={peer.id} value={peer.id} disabled={!peer.enabled}>
-                            {peer.name ? `${peer.name} — ` : ""}{peer.id} ({peer.remote_network_cidr})
+                            {peer.name ? `${peer.name} — ` : ""}{peer.id} ({peer.remote_network_cidr}) · {physicalLabRoute(peer.hub_port)}
                         </MenuItem>)}
                     </TextField>
                     <TextField label="Remote LAN for this lab (IPv4 CIDR)" fullWidth required margin="normal"
-                        value={network} disabled={!settings.can_edit || saving}
+                        value={network} disabled={!settings.can_edit || saving || !!selectedPeer?.hub_port}
                         onChange={event => setNetwork(event.target.value)}
-                        helperText="This override applies only to this Agoge lab. Registered defaults are unchanged. Networks must not overlap the student or tunnel networks." />
-                    {peers.find(peer => peer.id === peerId)?.description && <Typography variant="body2">
-                        {peers.find(peer => peer.id === peerId)?.description}
+                        helperText={selectedPeer?.hub_port ? "The shared hub uses the physical lab’s registered network."
+                            : "This override applies only to this Agoge lab. Networks must not overlap the student or tunnel networks."} />
+                    {selectedPeer?.description && <Typography variant="body2">
+                        {selectedPeer?.description}
                     </Typography>}
                 </>}
             </DialogContent>

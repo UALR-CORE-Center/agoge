@@ -1,6 +1,8 @@
 """Deploy the shared servers independently of an Agoge tenant installation."""
 
 import argparse
+import json
+import tempfile
 import re
 import shutil
 import subprocess
@@ -20,6 +22,7 @@ from cloud_deployment.utilities.menu_options import get_user_selection
 from cloud_deployment.utilities import console as ui
 from .hub_firestore import MANAGEMENT_DATABASE, ensure_hub_databases
 from .shared_load_balancer import SharedLoadBalancer
+from .site_releases import sync_releases
 from .shared_root_routing import MANAGER_SERVICE, SharedRootRouting
 from .shared_wireguard_hub import HUB_NAME as INSTANCE
 
@@ -32,6 +35,9 @@ HUB_APIS = (
     'compute.googleapis.com', 'dns.googleapis.com', 'run.googleapis.com', 'iap.googleapis.com',
     'cloudbuild.googleapis.com', 'artifactregistry.googleapis.com', 'storage.googleapis.com',
 )
+CONTROLLER = 'agoge-hub-controller'
+SCHEDULER = 'agoge-hub-reconcile'
+SCHEDULER_DESCRIPTION = 'Agoge managed WireGuard hub reconciliation'
 READ_ROLE = 'agogeSharedServerReader'
 RESOURCE = r'[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?'
 DNS_HOST = r'(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}'
@@ -75,6 +81,9 @@ def _parser():
     parser.add_argument('--network', help='WireGuard VM network in the shared project (initially default).')
     parser.add_argument('--subnet', help='VM subnet in the selected zone’s region.')
     parser.add_argument('--first-start-script', type=Path, help='Optional local UTF-8 Bash hook for a new hub.')
+    parser.add_argument('--hub-sites', type=Path, metavar='FILE',
+                        help='Enable managed physical labs or replace the controller allowlist from a JSON file. '
+                             'Full deployments reuse the installed controller settings when omitted.')
     parser.add_argument('--admin', action='append', help='Grant IAP access to user:EMAIL or group:EMAIL; repeatable.')
     parser.add_argument('--mqtt-instance', help='Name of an existing shared MQTT VM to manage.')
     parser.add_argument('--mqtt-zone', help='Zone of the existing MQTT VM.')
@@ -104,16 +113,16 @@ def _public_zone(project, hostname):
     raise AgogeValidationError(f'Cannot select a unique public DNS zone for {hostname}. Supply --dns-zone.')
 
 
-def _prior_settings(project, region):
+def _service_settings(project, region, name, role):
     api = discovery.build('run', 'v2', cache_discovery=False)
-    resource = f'projects/{project}/locations/{region}/services/{MANAGER_SERVICE}'
+    resource = f'projects/{project}/locations/{region}/services/{name}'
     service = _maybe(api.projects().locations().services().get(name=resource))
     if service is None:
         return {}
-    if service.get('labels', {}).get('agoge-role') != 'shared-manager':
-        raise AgogeValidationError(f'{resource} already exists without the shared-manager ownership label.')
+    if service.get('labels', {}).get('agoge-role') != role:
+        raise AgogeValidationError(f'{resource} already exists without the {role} ownership label.')
     if service.get('defaultUriDisabled'):
-        raise AgogeValidationError('Enable the dedicated run.app URL before publishing the manager.')
+        raise AgogeValidationError(f'Enable the dedicated run.app URL before publishing {name}.')
     env = service['template']['containers'][0].get('env', [])
     settings = {item['name']: item.get('value') for item in env}
     if service['labels'].get('agoge-initial-access') == 'pending':
@@ -121,25 +130,135 @@ def _prior_settings(project, region):
     return settings
 
 
-def _ensure_runtime_rights(project, vms):
-    account = _ensure_service_account(project, MANAGER_SERVICE, 'Agoge shared server manager')
-    member = 'serviceAccount:' + account
+def _prior_settings(project, region):
+    return _service_settings(project, region, MANAGER_SERVICE, 'shared-manager')
+
+
+def _instance_rights(project, vms, member, role_id, title, permissions):
     iam = discovery.build('iam', 'v1', cache_discovery=False)
-    resource = f'projects/{project}/roles/{READ_ROLE}'
+    resource = f'projects/{project}/roles/{role_id}'
     role = _maybe(iam.projects().roles().get(name=resource))
     if role is None:
-        _gcloud('iam', 'roles', 'create', READ_ROLE, '--project', project,
-                '--title', 'Inspect Agoge shared server', '--permissions', 'compute.instances.get',
-                '--stage', 'GA')
-    elif role.get('deleted') or role.get('includedPermissions') != ['compute.instances.get']:
+        _gcloud('iam', 'roles', 'create', role_id, '--project', project,
+                '--title', title, '--permissions', ','.join(sorted(permissions)), '--stage', 'GA')
+    elif role.get('deleted') or set(role.get('includedPermissions', [])) != permissions:
         raise AgogeValidationError(f'{resource} has unexpected permissions or was deleted.')
     for name, zone in vms:
         _gcloud('compute', 'instances', 'add-iam-policy-binding', name, '--project', project,
                 '--zone', zone, '--role', resource, '--member', member)
+
+
+def _database_rights(project, member):
     _gcloud('projects', 'add-iam-policy-binding', project, '--role', 'roles/datastore.user', '--member', member,
             '--condition', f"title={MANAGEMENT_DATABASE},expression=resource.name == "
                            f"'projects/{project}/databases/{MANAGEMENT_DATABASE}'")
+
+
+def _ensure_runtime_rights(project, vms):
+    account = _ensure_service_account(project, MANAGER_SERVICE, 'Agoge shared server manager')
+    member = 'serviceAccount:' + account
+    _instance_rights(project, vms, member, READ_ROLE, 'Inspect Agoge shared server', {'compute.instances.get'})
+    _database_rights(project, member)
     return account
+
+
+def _sites(data):
+    from shared_manager.hub_config import validate_sites
+
+    sites = validate_sites(json.loads(data))
+    if len(json.dumps(sites, separators=(',', ':')).encode()) > 32768:
+        raise AgogeValidationError('The WireGuard site list exceeds the Cloud Run environment variable limit.')
+    return sites
+
+
+def _controller_sites(project, region, supplied):
+    # Always check ownership, even when replacing a previous allowlist.
+    prior = _service_settings(project, region, CONTROLLER, 'hub-controller')
+    if supplied is not None:
+        return supplied
+    if not prior:
+        return None
+    if not prior.get('AGOGE_HUB_SITES'):
+        raise AgogeValidationError('Supply --hub-sites to restore the controller site list.')
+    return _sites(prior['AGOGE_HUB_SITES'])
+
+
+def _controller_invokers(services, resource, sites, scheduler):
+    # The controller is dedicated to these service identities. Replace the
+    # invoker binding on each deploy so removed sites lose their direct grant.
+    policy = services.getIamPolicy(resource=resource, options_requestedPolicyVersion=3).execute()
+    members = {'serviceAccount:' + site['service_account'] for site in sites}
+    members.add('serviceAccount:' + scheduler)
+    bindings = [item for item in policy.get('bindings', []) if item['role'] != 'roles/run.invoker']
+    bindings.append({'role': 'roles/run.invoker', 'members': sorted(members)})
+    if policy.get('bindings') != bindings:
+        services.setIamPolicy(resource=resource, body={'policy': {**policy, 'bindings': bindings}}).execute()
+
+
+def _schedule_controller(parent, audience, scheduler):
+    jobs = discovery.build('cloudscheduler', 'v1', cache_discovery=False).projects().locations().jobs()
+    name = f'{parent}/jobs/{SCHEDULER}'
+    job = {
+        'name': name, 'description': SCHEDULER_DESCRIPTION, 'schedule': '*/5 * * * *',
+        'timeZone': 'Etc/UTC', 'attemptDeadline': '300s',
+        'httpTarget': {
+            'uri': audience + '/reconcile', 'httpMethod': 'POST',
+            'oidcToken': {'serviceAccountEmail': scheduler, 'audience': audience},
+        },
+    }
+    current = _maybe(jobs.get(name=name))
+    if current is None:
+        jobs.create(parent=parent, body=job).execute()
+    elif current.get('description') != SCHEDULER_DESCRIPTION:
+        raise AgogeValidationError(f'{name} already exists without the Agoge ownership marker.')
+    else:
+        jobs.patch(name=name, body=job, updateMask='schedule,timeZone,attemptDeadline,httpTarget').execute()
+        if current.get('state') == 'PAUSED':
+            ui.warning(f'{name} is paused. Resume it to reconcile expired lab connections.')
+
+
+def _deploy_controller(project, number, region, zone, sites, builder, manager):
+    ui.info('Deploying the private WireGuard lab controller.')
+    _gcloud('services', 'enable', 'cloudscheduler.googleapis.com', '--project', project)
+    account = _ensure_service_account(project, CONTROLLER, 'Agoge WireGuard lab controller')
+    scheduler = _ensure_service_account(project, SCHEDULER, 'Agoge WireGuard reconciliation trigger')
+    member = 'serviceAccount:' + account
+    _instance_rights(project, [(INSTANCE, zone)], member, 'agogeHubController', 'Control the Agoge WireGuard hub',
+                     {'compute.instances.' + action for action in
+                      ('get', 'getGuestAttributes', 'setMetadata', 'start', 'stop')})
+    _instance_rights(project, [(INSTANCE, zone)], 'serviceAccount:' + manager, 'agogeHubGuestReader',
+                     'Inspect WireGuard hub status', {'compute.instances.getGuestAttributes'})
+    _database_rights(project, member)
+    audience = f'https://{CONTROLLER}-{number}.{region}.run.app'
+    env = {
+        'AGOGE_SHARED_PROJECT': project, 'AGOGE_WIREGUARD_INSTANCE': INSTANCE, 'AGOGE_WIREGUARD_ZONE': zone,
+        'AGOGE_HUB_AUDIENCE': audience, 'AGOGE_HUB_SCHEDULER': scheduler,
+        'AGOGE_HUB_SITES': json.dumps(sites, separators=(',', ':')),
+    }
+    # JSON is valid YAML. A file avoids delimiter escaping and platform argv
+    # size limits, and keeps site identities out of process arguments.
+    with tempfile.TemporaryDirectory() as temp:
+        path = Path(temp) / 'controller-env.json'
+        path.write_text(json.dumps(env), encoding='utf-8')
+        _gcloud('run', 'deploy', CONTROLLER, '--project', project, '--region', region, '--source', str(SOURCE),
+                '--build-service-account', f'projects/{project}/serviceAccounts/{builder}',
+                '--service-account', account, '--no-allow-unauthenticated', '--invoker-iam-check', '--no-iap',
+                '--ingress', 'all', '--port=8080', '--timeout=300s', '--concurrency=8',
+                '--command=gunicorn', '--args=--bind,:8080,--workers,2,--threads,4,--timeout,240,shared_manager.controller:app',
+                '--update-labels=agoge-role=hub-controller', '--env-vars-file', str(path))
+    _gcloud('run', 'services', 'update-traffic', CONTROLLER, '--to-latest', '--region', region, '--project', project)
+    parent = f'projects/{project}/locations/{region}'
+    resource = f'{parent}/services/{CONTROLLER}'
+    services = discovery.build('run', 'v2', cache_discovery=False).projects().locations().services()
+    service = services.get(name=resource).execute()
+    if (service.get('invokerIamDisabled') or service.get('iapEnabled') or service.get('defaultUriDisabled')
+            or not SharedLoadBalancer._run_service_ready(service)):
+        raise AgogeValidationError('Check controller readiness, IAM authentication and the run.app URL.')
+    _controller_invokers(services, resource, sites, scheduler)
+    _schedule_controller(parent, audience, scheduler)
+    ui.success(f'Private hub controller URL for tenant setup: {audience}')
+    ui.info('Verify the upgraded guest is running before starting students. Configure the controller URL '
+            'in each tenant and register its physical labs using the hub public key and assigned UDP port.')
 
 
 def _validate(args):
@@ -149,7 +268,7 @@ def _validate(args):
                                    '--project must match it. Tenant project selection is not used.')
     if args.prepare_only and any((args.manager_only, args.app_host, args.hostname, args.dns_zone,
                                   args.url_map, args.network, args.subnet, args.first_start_script,
-                                  args.admin, args.mqtt_instance, args.mqtt_zone)):
+                                  args.admin, args.mqtt_instance, args.mqtt_zone, args.hub_sites)):
         raise AgogeValidationError('--prepare-only accepts only --project and --zone.')
     for host in (args.app_host, args.hostname):
         if host and not re.fullmatch(DNS_HOST, host):
@@ -164,6 +283,8 @@ def _validate(args):
         raise AgogeValidationError('Supply --mqtt-instance and --mqtt-zone together.')
     if args.mqtt_instance == INSTANCE:
         raise AgogeValidationError('The MQTT server and WireGuard hub must be separate instances.')
+    if args.manager_only and args.hub_sites:
+        raise AgogeValidationError('Use a full deployment with --hub-sites to upgrade WireGuard and the controller.')
     if args.manager_only and args.first_start_script:
         raise AgogeValidationError('--first-start-script applies only when provisioning the WireGuard hub.')
     for admin in args.admin or []:
@@ -186,6 +307,7 @@ def deploy(args, account_email):
     from .shared_wireguard_hub import provision_shared_wireguard_hub
 
     _validate(args)
+    supplied = _sites(args.hub_sites.read_text(encoding='utf-8')) if args.hub_sites else None
     hook = args.first_start_script.read_text(encoding='utf-8') if args.first_start_script else None
     project = args.project
     ui.section(f'Prepare the application hub in {project}')
@@ -201,8 +323,11 @@ def deploy(args, account_email):
 
     ui.section(f'Deploy shared servers in {project}')
     prior = _prior_settings(project, region)
+    sites = None if args.manager_only else _controller_sites(project, region, supplied)
     app_host = args.app_host or prior.get('AGOGE_APP_ORIGIN', '').removeprefix('https://') or 'app.agoge-labs.com'
     hostname = args.hostname or prior.get('AGOGE_WIREGUARD_HOSTNAME') or 'wg.agoge-labs.com'
+    if sites is not None and hostname != 'wg.agoge-labs.com':
+        raise AgogeValidationError('Managed physical labs require the fixed wg.agoge-labs.com endpoint.')
     network = args.network or prior.get('AGOGE_WIREGUARD_NETWORK') or 'default'
     subnet = args.subnet or prior.get('AGOGE_WIREGUARD_SUBNET') or None
     dns_zone = args.dns_zone or prior.get('AGOGE_WIREGUARD_DNS_ZONE') or None
@@ -239,7 +364,8 @@ def deploy(args, account_email):
         dns_zone = dns_zone or _public_zone(project, hostname)
         ui.info(f'Provisioning {INSTANCE} and {hostname} in {project}.')
         provision_shared_wireguard_hub(project=project, zone=zone, dns_zone=dns_zone, network=network,
-                                      subnet=subnet, hostname=hostname, first_start_script=hook)
+                                      subnet=subnet, hostname=hostname, first_start_script=hook,
+                                      managed_links=sites is not None)
 
     vms = [(INSTANCE, zone)]
     if mqtt:
@@ -269,6 +395,8 @@ def deploy(args, account_email):
     builder = _ensure_service_account(project, 'agoge-shared-build', 'Agoge shared manager source builds')
     _gcloud('projects', 'add-iam-policy-binding', project, '--role', 'roles/run.builder',
             '--member', 'serviceAccount:' + builder, '--condition=None')
+    if sites is not None:
+        _deploy_controller(project, number, region, zone, sites, builder, runtime)
     _gcloud('beta', 'services', 'identity', 'create', '--service=iap.googleapis.com', '--project', project)
     _gcloud('run', 'deploy', MANAGER_SERVICE, '--project', project, '--region', region, '--source', str(SOURCE),
             '--build-service-account', f'projects/{project}/serviceAccounts/{builder}',
@@ -290,6 +418,7 @@ def deploy(args, account_email):
         name=f'projects/{project}/locations/{region}/services/{MANAGER_SERVICE}').execute()
     if not service.get('iapEnabled') or not SharedLoadBalancer._run_service_ready(service):
         raise AgogeValidationError('Shared manager has not reached IAP-protected readiness. Rerun setup after checking Cloud Run.')
+    sync_releases(project)
     routing.publish()
     ui.success(f'Open https://{app_host}/ to manage the shared servers.')
 
@@ -328,7 +457,12 @@ def _prompt_options(action):
     mqtt = ui.prompt('Existing shared MQTT instance [Enter keeps current setting]:').strip()
     if mqtt:
         argv.extend(['--mqtt-instance', mqtt, '--mqtt-zone', ui.prompt('MQTT zone:').strip()])
-    if action == 2:
+    if action == 6:
+        path = ui.prompt('Physical lab allowlist JSON file (replaces existing list):').strip()
+        if not path:
+            raise AgogeValidationError('Supply a site list, or select the normal deployment to retain existing sites.')
+        argv.extend(['--hub-sites', path])
+    if action in (2, 6):
         hook = ui.prompt('Optional WireGuard first-start Bash file [Enter for built-in bootstrap only]:').strip()
         if hook:
             argv.extend(['--first-start-script', hook])
@@ -344,6 +478,7 @@ def interactive(account_email, *, standalone=False):
         3: 'Update the manager or register an existing MQTT server',
         4: 'Manage shared labs and server images',
         5: 'Create and install a new tenant project',
+        6: 'Deploy or update hub-connected physical labs from a site list',
     }
     if not standalone:
         options[0] = 'Back to environments'

@@ -2,6 +2,7 @@
 
 import logging
 import os
+import time
 from dataclasses import dataclass
 from typing import Callable
 
@@ -11,6 +12,9 @@ from google.auth.exceptions import GoogleAuthError
 from google.cloud import firestore
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
+
+from .hub_status import read_status
+from .site_releases import site_releases
 
 
 DATABASE = 'agoge-shared-management'
@@ -60,6 +64,72 @@ class CheckoutStore:
         mutate(self.client.transaction())
 
 
+def _hub_busy(state, now):
+    # The controller acquires and releases links in the same document as
+    # maintenance checkouts. A final stop can still be pending with no links.
+    return bool(state.get('hub_links') or state.get('hub_pending') or (state.get('hub_busy_until') or 0) > now)
+
+
+def _hub_summary(state, status, report):
+    """Separate requested assignments from observed WireGuard handshakes."""
+    now = time.time()
+    links = state.get('hub_links') or {}
+    refreshed = report.get('refreshed_at') or 0
+    key_changed = bool(state.get('hub_public_key') and report.get('public_key')
+                       and state['hub_public_key'] != report['public_key'])
+    # Ports are reused after release. Only count handshakes for the currently
+    # applied set of keys, never for a previous occupant of the same port.
+    current = bool(status == 'RUNNING' and state.get('hub_revision')
+                   and state['hub_revision'] == report.get('revision')
+                   and -10 <= now - refreshed <= 60
+                   and not key_changed)
+    observed = {item['port']: item for item in report.get('links', [])} if current else {}
+    rows = []
+    for link in links.values():
+        pair = observed.get(link['port'], {})
+        cloud = pair.get('cloud_handshake') or 0
+        physical = pair.get('physical_handshake') or 0
+        # Guest attributes are diagnostic only, and can contain malformed
+        # epoch values. Only show plausible times from the current report.
+        if not 0 < cloud <= refreshed:
+            cloud = 0
+        if not 0 < physical <= refreshed:
+            physical = 0
+        cloud_recent = cloud > 0 and now - cloud <= 180
+        physical_recent = physical > 0 and now - physical <= 180
+        if link['expires'] <= now:
+            label = 'Expired'
+        elif link['phase'] == 'starting':
+            label = 'Starting'
+        elif status != 'RUNNING':
+            label = 'Hub offline' if status == 'TERMINATED' else 'Hub unavailable'
+        elif not pair or link['phase'] != 'active':
+            label = 'Awaiting report'
+        elif cloud_recent and physical_recent:
+            label = 'Connected'
+        elif cloud_recent:
+            label = 'Awaiting physical lab'
+        elif physical_recent:
+            label = 'Awaiting cloud lab'
+        else:
+            label = 'Awaiting handshakes'
+        rows.append({
+            'project': link['project'], 'unit_id': link['unit_id'], 'kit_id': link['kit_id'],
+            'port': link['port'], 'expires': link['expires'], 'status': label,
+            'cloud_handshake': cloud, 'physical_handshake': physical,
+        })
+    return {
+        'busy': _hub_busy(state, now),
+        'links': sorted(rows, key=lambda row: (row['project'], row['unit_id'])),
+        'connected': sum(row['status'] == 'Connected' for row in rows),
+        'public_key': None if key_changed else state.get('hub_public_key') or report.get('public_key'),
+        'key_changed': key_changed,
+        'error': bool(state.get('hub_error')),
+        'refreshed_at': refreshed,
+        'updated_at': state.get('hub_updated_at'),
+    }
+
+
 class SharedServers:
     def __init__(self, targets, store, compute_factory):
         self.targets = {target.key: target for target in targets}
@@ -107,6 +177,9 @@ class SharedServers:
             return {'vm_status': 'UNAVAILABLE'}
         return {'vm_status': data.get('status') or 'UNAVAILABLE', 'vm_id': str(data['id'])}
 
+    def list_site_releases(self):
+        return site_releases(self.store.client, self.targets['wireguard'].project)
+
     def list_servers(self, subject):
         client = self.compute_factory()
         result = []
@@ -118,7 +191,17 @@ class SharedServers:
                 state.get('vm_id') != vm['vm_id'] or state.get('resource') != target.resource
             ):
                 status = 'REPLACED'
+            hub = None
+            if target.key == 'wireguard':
+                report = {}
+                if status == 'RUNNING':
+                    try:
+                        report = read_status(target, client)
+                    except (HttpError, OSError, HttpLib2Error, GoogleAuthError, google_errors.GoogleAPIError):
+                        logger.warning('Unable to read WireGuard guest status for %s', target.resource)
+                hub = _hub_summary(state, status, report)
             result.append({
+                'hub': hub,
                 'key': target.key, 'name': SERVER_NAMES[target.key], 'project': target.project,
                 'zone': target.zone, 'instance': target.instance, 'configured': target.configured,
                 'vm_status': status, 'owner': state.get('owner_email') or '',
@@ -158,6 +241,8 @@ class SharedServers:
             if action == 'checkout':
                 if owner:
                     raise LifecycleConflict('This server already has an active checkout.')
+                if target.key == 'wireguard' and _hub_busy(state, time.time()):
+                    raise LifecycleConflict('Wait for lab connections and power changes to finish before maintenance.')
                 if vm['vm_status'] != 'RUNNING':
                     raise LifecycleConflict('Checkout requires a verified, running shared server.')
                 patch.update(owner_sub=subject, owner_email=email, checked_out_at=firestore.SERVER_TIMESTAMP,

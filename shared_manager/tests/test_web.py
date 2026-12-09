@@ -34,6 +34,7 @@ def setup(monkeypatch):
     monkeypatch.setattr(main, "runtime_project", lambda: "central")
     manager = Mock()
     manager.list_servers.return_value = [record("mqtt"), record()]
+    manager.list_site_releases.return_value = []
     monkeypatch.setattr(main.SharedServers, "from_env", lambda: manager)
     return manager
 
@@ -58,6 +59,7 @@ def test_manager_rejects_all_requests_to_tenant_or_unknown_hosts(web):
         **ASSERTION, "X-Forwarded-Host": ORIGIN.split("//")[1],
     }).status_code == 404
     manager.list_servers.assert_not_called()
+    manager.list_site_releases.assert_not_called()
     manager.checkout.assert_not_called()
 
 
@@ -85,6 +87,7 @@ def test_plain_headers_wrong_issuer_or_failed_signature_do_not_authenticate(web)
     verifier.side_effect = TransportError("key service unavailable")
     assert client.get("/", base_url=ORIGIN, headers=ASSERTION).status_code == 503
     manager.list_servers.assert_not_called()
+    manager.list_site_releases.assert_not_called()
 
 
 def test_own_checkout_exposes_iap_command_and_external_shell_link(web):
@@ -180,3 +183,64 @@ def test_google_verifier_requires_a_signed_iap_token_for_this_service():
     ):
         with pytest.raises((ValueError, main.auth_errors.GoogleAuthError)):
             main.signed_identity(token, AUDIENCE, transport)
+
+
+def test_dashboard_displays_active_assignments_and_withholds_wireguard_maintenance(web):
+    client, manager, _ = web
+    hub = {'busy': True, 'connected': 1, 'public_key': 'hub-public-key', 'refreshed_at': 1700000000,
+           'links': [{'project': 'campus-test', 'unit_id': 'unit-42', 'kit_id': '<physical-1>',
+                      'port': 52011, 'status': 'Connected', 'expires': 1700009000,
+                      'cloud_handshake': 1700000000, 'physical_handshake': 1699999900}]}
+    manager.list_servers.return_value = [record('mqtt'), record(hub=hub)]
+    page = client.get('/', base_url=ORIGIN, headers=ASSERTION)
+    assert page.status_code == 200
+    for label in ('1 connected · 1 assigned', 'campus-test', 'unit-42', '&lt;physical-1&gt;', 'UDP 52011',
+                  '2023-11-14 22:13 UTC', 'hub-public-key', 'Check out MQTT broker', 'Maintenance checkout'):
+        assert label in page.text
+    assert 'Check out WireGuard hub' not in page.text
+    assert '<physical-1>' not in page.text
+
+
+def test_dashboard_explains_automatic_power_and_displays_setup_key_when_idle(web):
+    client, manager, _ = web
+    manager.list_servers.return_value = [record(hub={'links': [], 'connected': 0, 'public_key': 'first-key'})]
+    page = client.get('/', base_url=ORIGIN, headers=ASSERTION)
+    assert page.status_code == 200
+    assert 'first-key' in page.text and 'No community labs' in page.text
+    assert 'Check out WireGuard hub' in page.text
+
+
+def test_all_sites_show_release_labels_with_commit_only_in_disclosure(web):
+    from datetime import datetime, timezone
+
+    client, manager, _ = web
+    manager.list_site_releases.return_value = [
+        {'site': 'Campus <test>', 'project': 'campus-1', 'release': 'Spring 2027', 'source': 'Release line',
+         'commit': 'a' * 40, 'deployed_at': datetime(2026, 12, 9, 17, tzinfo=timezone.utc)},
+        {'site': 'Second campus', 'project': 'campus-2', 'release': 'v2027.1.0', 'source': 'Exact Git tag',
+         'commit': '', 'deployed_at': None},
+        {'site': 'Third campus', 'project': 'campus-3', 'release': '', 'source': '',
+         'commit': '', 'deployed_at': None},
+    ]
+    page = client.get('/', base_url=ORIGIN, headers=ASSERTION)
+    assert page.status_code == 200
+    for label in ('Site releases', '3 sites', 'Campus &lt;test&gt;', 'campus-1', 'Spring 2027', 'Release line',
+                  '2026-12-09 17:00 UTC', 'Second campus', 'v2027.1.0', 'Exact Git tag', 'Third campus',
+                  'Release unknown', 'Date unavailable'):
+        assert label in page.text
+    assert page.text.count('a' * 40) == 1
+    details = page.text.split('<details><summary>Git commit', 1)[1].split('</details>', 1)[0]
+    assert 'a' * 40 in details
+    assert '<details open' not in page.text
+
+
+def test_site_release_outage_keeps_server_maintenance_and_links_available(web):
+    from google.api_core.exceptions import PermissionDenied
+
+    client, manager, _ = web
+    manager.list_site_releases.side_effect = PermissionDenied('private database error')
+    manager.list_servers.return_value = [record(hub={'links': [], 'connected': 0})]
+    page = client.get('/', base_url=ORIGIN, headers=ASSERTION)
+    assert page.status_code == 200
+    assert 'Site releases are unavailable' in page.text and 'private database error' not in page.text
+    assert 'Check out WireGuard hub' in page.text and 'Community lab connections' in page.text

@@ -7,16 +7,18 @@ export interface WireGuardRemotePeer {
     device_id: string;
     remote_network_cidr: string;
     peer_public_key: string;
+    hub_port?: number | null;
+    hub_public_key?: string | null;
     authorized_instructors: string[];
     assigned_unit_id?: string | null;
     enabled: boolean;
 }
 
 export type WireGuardRemotePeerEnrollment = Pick<WireGuardRemotePeer,
-    "id" | "device_id" | "remote_network_cidr" | "peer_public_key" | "authorized_instructors" | "name" | "description">;
+    "id" | "device_id" | "remote_network_cidr" | "peer_public_key" | "hub_port" | "hub_public_key" | "authorized_instructors" | "name" | "description">;
 
 export type WireGuardRemotePeerUpdate = Partial<Pick<WireGuardRemotePeer,
-    "name" | "description" | "remote_network_cidr" | "peer_public_key" | "authorized_instructors" | "enabled">>;
+    "name" | "description" | "remote_network_cidr" | "peer_public_key" | "hub_port" | "hub_public_key" | "authorized_instructors" | "enabled">>;
 
 export interface WireGuardLabRemoteSettings {
     unit_id: string;
@@ -57,6 +59,7 @@ const toRemotePeer = (record: any): WireGuardRemotePeer => ({
     device_id: record.device_id,
     remote_network_cidr: record.remote_network_cidr ?? record.equipment_subnet,
     peer_public_key: record.peer_public_key,
+    ...(record.hub_port != null ? {hub_port: record.hub_port, hub_public_key: record.hub_public_key} : {}),
     authorized_instructors: record.authorized_instructors,
     assigned_unit_id: record.assigned_unit_id ?? null,
     enabled: record.enabled === true,

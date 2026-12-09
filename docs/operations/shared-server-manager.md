@@ -4,8 +4,9 @@ Shared-project administrators open `https://app.agoge-labs.com/` to manage the W
 
 | Component | Role |
 | --- | --- |
-| Shared Cloud Run manager | Shows shared VMs and coordinates maintenance checkout. |
-| WireGuard hub VM | Accepts WireGuard handshakes at `wg.agoge-labs.com:51820/UDP` on a reserved regional IPv4 address. The VM runs its own peer-management service. |
+| Shared Cloud Run manager | Shows shared VMs, community connections and child site releases. Coordinates maintenance checkout. |
+| WireGuard hub VM | Relays each community through an isolated pair of WireGuard peers on a dedicated UDP port at `wg.agoge-labs.com`. |
+| Shared Cloud Run controller | Authorizes tenant service accounts, tracks active lab sessions and manages hub VM power. |
 | Existing MQTT VM | Runs the shared Mosquitto broker. Register its actual instance name and zone to enable maintenance checkout. See [broker setup](digital-twin-broker.md) for TLS, Dynamic Security and tenant credentials. |
 
 ## Prepare the application hub
@@ -21,7 +22,7 @@ Setup checks the metadata for both Firestore databases before creating either on
 | Firestore Native database | Purpose |
 | --- | --- |
 | `agoge-v1` | Shared tenant registry and lab catalog |
-| `agoge-shared-management` | Server maintenance checkouts. The manager’s Firestore permissions are scoped to this database. |
+| `agoge-shared-management` | Server maintenance checkouts, WireGuard sessions and site release summaries. The manager’s Firestore permissions are scoped to this database. |
 
 To prepare without opening the environment list, run the following command. Add `--zone us-west1-b` to use a different region for new databases.
 
@@ -37,7 +38,7 @@ The manager uses Google IAP on Cloud Run for all administrator sign-ins. On the 
 
 Agoge reuses the existing load balancer for `app.agoge-labs.com`. The installer adds one redirect for the exact path `/`. A browser visiting that path receives an HTTP 302 redirect to the manager’s dedicated `run.app` address, where IAP checks access. Existing routes such as `/ualr/` and `/test-dev/` continue to serve the corresponding tenant sites. Setup stops if another route already owns the root.
 
-Both deployment options check the existing URL map so administrators can use the app root. Preparation alone requires no load balancer. [IAP protects the Cloud Run service directly](https://docs.cloud.google.com/run/docs/securing/identity-aware-proxy-cloud-run). WireGuard clients connect directly to the hub VM’s reserved IP at `wg.agoge-labs.com` on UDP port 51820.
+Both deployment options check the existing URL map so administrators can use the app root. Preparation alone requires no load balancer. [IAP protects the Cloud Run service directly](https://docs.cloud.google.com/run/docs/securing/identity-aware-proxy-cloud-run). WireGuard clients connect directly to the hub VM’s reserved IP at `wg.agoge-labs.com` on their assigned UDP port. Port 51820 remains available for manual peers.
 
 ### Add or manage tenants
 
@@ -84,4 +85,71 @@ For an abandoned checkout, another shared administrator can use **Release checko
 - Compare the hub's reserved external IPv4 address with the public A record for `wg.agoge-labs.com`. Connect to the checked-out VM and run `sudo wg show` to inspect the interface, listen port and public key. An empty peer list is expected before enrollment.
 - For a registered MQTT VM, check its status in the manager and verify an existing TLS client can still connect after a checkout and check-in.
 
-Use the [hub guest guide](../../build_files/server_config/shared_wireguard/README.md) to enroll or revoke a peer, find the hub public key, and check the last handshake. The hub keeps its identity on the retained boot disk. Automatic instructor reservations, forwarding between a cloud lab and a physical trainer, and first-on/last-off scheduling are separate work. The [community lab provisioning flow](wireguard-provisioning.md) continues to use its existing gateway configuration.
+Use the [hub guest guide](../../build_files/server_config/shared_wireguard/README.md) to enroll or revoke a peer, find the hub public key, and check the last handshake. The hub keeps its identity on the retained boot disk.
+
+## Connect community labs
+
+Each community has its own cloud gateway. Both that gateway and the physical router initiate WireGuard to the same fixed hostname and a UDP port assigned to the physical lab. The hub isolates each pair in its own Linux network namespace. Different pairs can reuse their student and equipment addresses. Within a pair, the student networks, equipment network and tunnel network `10.254.254.0/30` must be disjoint.
+
+### Enroll a physical lab and upgrade the existing hub
+
+1. Pick one stable UDP port from 52000–52999 per physical router. Record the router's **public** key, the private IPv4 equipment subnet and the tenant's remote peer ID. The tenant service account must be the runtime identity used by the Agoge Cloud Function and API.
+2. Save the complete authorization list as `hub-sites.json`. Replace the example values, including the key placeholder. The file contains only public enrollment data. Keep private keys and enrollment tokens out of it.
+
+```json
+[
+  {
+    "project": "test-dev-787001",
+    "service_account": "agoge-service@test-dev-787001.iam.gserviceaccount.com",
+    "kit_id": "water-lab",
+    "port": 52001,
+    "physical_key": "REPLACE_WITH_ROUTER_PUBLIC_KEY",
+    "equipment_subnet": "192.168.1.0/24"
+  }
+]
+```
+
+3. Choose **Manage the application hub → Deploy or update hub-connected physical labs from a site list** or run the following command from the repository root.
+
+```sh
+python setup.py shared-servers --hub-sites hub-sites.json
+```
+
+The command upgrades the existing hub metadata, enables guest reports, configures the UDP firewall and deploys the IAP manager, a separate IAM-protected Cloud Run controller and a five-minute reconciliation job. Save the controller URL printed by setup. Supplying a list replaces the existing authorizations. Omitting the flag on subsequent full deployments preserves the list. To authorize several projects for the same physical router, repeat its port, key and equipment subnet for each tenant. Only one community can use that router at a time. Stop affected communities before removing or changing registrations.
+
+4. On an **idle** existing hub, apply the staged startup script with `sudo google_metadata_script_runner startup` over SSH or stop and start the VM once. Setup preserves its disk, private key and original first-start hook. It does not force a restart. Verify the service and compare the public key with **Hub public key** on the manager.
+
+```sh
+sudo systemctl status agoge-wireguard-hub.timer
+sudo wg show wg-agoge-hub public-key
+```
+
+5. Configure each participating tenant using the controller URL printed by setup. Replace the project ID and URL below. The command merges the URL into `agoge-v1/admin-info/wireguard-hub` in the selected tenant. It refuses to silently switch an existing tenant to another controller.
+
+```sh
+python setup.py wireguard-hub-client --project test-dev-787001 \
+  --controller-url https://agoge-hub-controller-123456789.us-central1.run.app
+```
+
+6. From the same revision run **Application Installation and Updates → Update Main Application and Cloud Functions → All** in each tenant. In the [remote peer inventory](wireguard-provisioning.md#edit-registrations-and-saved-lab-settings), enable **Connect through the shared WireGuard hub**. Use the same peer ID, equipment subnet, router public key and assigned port as the authorization list. Enter the separately verified **hub** public key and authorize the instructor. [Existing direct connections](wireguard-provisioning.md#move-an-existing-direct-connection-to-the-hub) stay direct until migrated.
+7. A managed Pi obtains the endpoint during its normal authenticated poll. For a manually configured router, use `wg.agoge-labs.com:52001` with the assigned port, the hub public key, tunnel address `10.254.254.2/32` and `PersistentKeepalive = 25`. Route `10.254.254.1/32` and the student subnets through this peer. Ensure equipment replies return through the physical router, using a return route or source NAT on its equipment interface. See the [hub guest guide](../../build_files/server_config/shared_wireguard/README.md) for diagnostics.
+8. The instructor chooses **Physical lab (Remote peer)** while building the community or opens **Edit remote lab settings** on a stopped lab. Students start their normal Workouts. They need no WireGuard configuration.
+
+### Check startup, isolation and shutdown
+
+The first student starts the community gateway. That gateway's tenant requests a shared connection for the current Unit and boot session. The controller starts the hub if needed and waits for the guest to apply the pairing. The last student leaving that community stops its gateway. After shutdown is confirmed, the tenant releases only that session. A delayed stop cannot remove a newer session. The hub stops after the final managed community disconnects across all projects. Manual test peers on port 51820 do not hold it open.
+
+- Open **Community lab connections** on the hub dashboard. An assignment identifies the project, Unit, physical lab, port and expiration. **Connected** requires a current guest report and handshakes from both peers within three minutes. Verify equipment reachability from a student workstation separately.
+- Start another community with a different physical lab, even if it uses the same subnets. Confirm each student can reach only the assigned equipment. Stop the first community and check the other still works. Stop the second and verify both the empty list and the stopped hub VM.
+- Check that tenant maintenance and the shared reconciliation scheduler are enabled. Tenant maintenance renews active sessions up to the Unit expiry. The guest drops an unrenewed link within three hours plus its refresh interval. The shared job retries failed transitions and retires expired assignments every five minutes. If a lease lapses during a prolonged outage, restore maintenance and restart the affected community to establish a new session.
+- For maintenance, wait for the list to empty and any power transition to finish. Start the VM in Compute Engine if needed and check it out. Check it back in before admitting students. A maintenance checkout blocks new managed connections.
+
+## Track child site releases
+
+**Site releases** shows each visible tenant's last full deployment, including sites without a WireGuard connection. Expand **Git commit** for the exact revision. A component-only update leaves the last full release in place.
+
+Keep the `release/2027-spring` branch. For reproducible releases, give each tested commit an immutable version tag. One convention is `v2027.1.0` for the spring baseline, `v2027.1.1` for a fix and `v2027.2.0` for the next minor feature release. Two-part tags such as `v2026.09` also work. Fetch the tags in the deployment checkout, select the intended commit and run the full update with a clean application source tree.
+
+Setup uses an exact version tag on the deployed commit. Untagged or locally modified builds on this branch display **Spring 2027** with **Release line**. When branching for another term, update `CURRENT_VERSION` in `common/constants/project_constants.py` once for that release line. A release tag on an earlier commit never identifies a newer build.
+
+Deploying the manager imports existing shared project records. For the historical fixed value `v2025.07` or missing versions, setup tries to match the recorded commit to an exact local tag. Otherwise the dashboard shows **Release unknown** until the next full deployment. Run `git fetch --tags origin` and `python setup.py shared-servers --manager-only` to refresh this view, including changes to hidden sites. Setup publishes only site identity, visibility and deployment fields to `agoge-shared-management/site-releases`. The web service needs no access to tenant databases or the shared tenant registry.

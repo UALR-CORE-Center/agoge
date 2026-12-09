@@ -1,4 +1,5 @@
 import importlib.util
+import json
 from copy import deepcopy
 from pathlib import Path
 from unittest.mock import Mock, call
@@ -61,6 +62,7 @@ def cloud(monkeypatch):
     monkeypatch.setattr(setup, 'SharedRootRouting', Mock(return_value=routing))
     prior = Mock(return_value={})
     monkeypatch.setattr(setup, '_prior_settings', prior)
+    monkeypatch.setattr(setup, '_service_settings', Mock(return_value={}))
     def result(*args):
         if args[:2] == ('projects', 'describe'):
             return '12345'
@@ -71,6 +73,7 @@ def cloud(monkeypatch):
     gcloud = Mock(side_effect=result)
     monkeypatch.setattr(setup, '_gcloud', gcloud)
     monkeypatch.setattr(setup, 'ensure_hub_databases', Mock())
+    monkeypatch.setattr(setup, 'sync_releases', Mock())
     provision = Mock()
     monkeypatch.setattr(shared_wireguard_hub, 'provision_shared_wireguard_hub', provision)
     monkeypatch.setattr(setup, '_ensure_runtime_rights', Mock(return_value='runtime@example.com'))
@@ -101,8 +104,9 @@ def test_first_install_builds_scoped_service_after_validating_route(cloud, tmp_p
     args = setup._parser().parse_args(['--first-start-script', str(hook), '--admin', 'group:admins@example.edu',
                                       '--mqtt-instance', 'existing-broker', '--mqtt-zone', 'us-central1-b'])
     setup.deploy(args, 'operator@example.edu')
+    setup.sync_releases.assert_called_once_with('shared-project')
     provision.assert_called_once_with(project='shared-project', zone='us-central1-a', hostname='wg.agoge-labs.com',
-                                      dns_zone='managed-zone', subnet=None, network='default', first_start_script='echo test\n')
+                                      dns_zone='managed-zone', subnet=None, network='default', first_start_script='echo test\n', managed_links=False)
     calls = [call.args for call in gcloud.call_args_list]
     run = next(call for call in calls if call[:2] == ('run', 'deploy'))
     assert '--iap' in run and '--no-allow-unauthenticated' in run
@@ -376,3 +380,114 @@ def test_legacy_hub_editor_leaves_existing_sign_in_settings_alone(key, monkeypat
     EnvironmentVariables.run(settings, application_hub=True)
     settings.set_variable.assert_not_called()
     settings.db.update.assert_not_called()
+
+
+SITE = {
+    'project': 'tenant-project', 'service_account': 'agoge-service@tenant-project.iam.gserviceaccount.com',
+    'kit_id': 'water', 'port': 52002, 'equipment_subnet': '192.168.100.0/24',
+    'physical_key': 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=',
+}
+
+
+@pytest.mark.parametrize('existing', [False, True])
+def test_controller_opt_in_upgrades_hub_and_reuses_authorized_sites(cloud, monkeypatch, tmp_path, existing):
+    routing, prior, gcloud, provision, api = cloud
+    deploy = Mock()
+    monkeypatch.setattr(setup, '_deploy_controller', deploy)
+    if existing:
+        setup._service_settings.return_value = {'AGOGE_HUB_SITES': json.dumps([SITE])}
+        argv = []
+    else:
+        path = tmp_path / 'sites.json'
+        path.write_text(json.dumps([SITE]))
+        argv = ['--hub-sites', str(path)]
+    setup.deploy(setup._parser().parse_args(argv), 'admin@example.edu')
+    setup._service_settings.assert_called_once_with('shared-project', 'us-central1', setup.CONTROLLER, 'hub-controller')
+    assert provision.call_args.kwargs['managed_links']
+    deploy.assert_called_once_with('shared-project', '12345', 'us-central1', 'us-central1-a',
+                                   [SITE], 'builder@example.com', 'runtime@example.com')
+    routing.publish.assert_called_once()
+
+
+@pytest.mark.parametrize('extra', [['--manager-only'], ['--prepare-only'], []])
+def test_invalid_site_allowlist_fails_before_mutations(cloud, tmp_path, extra):
+    path = tmp_path / 'invalid.json'
+    path.write_text(json.dumps([{**SITE, 'service_account': 'agoge-service@wrong-project.iam.gserviceaccount.com'}]))
+    with pytest.raises((AgogeValidationError, ValueError)):
+        setup.deploy(setup._parser().parse_args(['--hub-sites', str(path), *extra]), 'admin@example.edu')
+    cloud[2].assert_not_called()
+    cloud[3].assert_not_called()
+
+
+def test_private_controller_deployment_and_invoker_replacement(cloud, monkeypatch):
+    _, _, gcloud, _, api = cloud
+    manager = 'manager@shared-project.iam.gserviceaccount.com'
+    controller = 'agoge-hub-controller@shared-project.iam.gserviceaccount.com'
+    scheduler = 'agoge-hub-reconcile@shared-project.iam.gserviceaccount.com'
+    setup._ensure_service_account.side_effect = [controller, scheduler]
+    audience = 'https://agoge-hub-controller-12345.us-central1.run.app'
+    services = api.projects().locations().services()
+    services.get().execute.return_value['iapEnabled'] = False
+    other = {'role': 'roles/run.viewer', 'members': ['user:alice@example.com']}
+    services.getIamPolicy().execute.return_value = {
+        'etag': 'etag', 'bindings': [
+            other, {'role': 'roles/run.invoker', 'members': ['allUsers', 'serviceAccount:stale@example.com']},
+        ],
+    }
+    api.projects().roles().get().execute.return_value = None
+    jobs = api.projects().locations().jobs()
+    jobs.get().execute.return_value = None
+    env = {}
+
+    def capture(*args):
+        if args[:2] == ('run', 'deploy'):
+            env.update(json.loads(Path(args[args.index('--env-vars-file') + 1]).read_text()))
+        return ''
+    gcloud.side_effect = capture
+    setup._deploy_controller('shared-project', '12345', 'us-central1', 'us-central1-a', [SITE],
+                             'builder@example.com', manager)
+    calls = [c.args for c in gcloud.call_args_list]
+    run = next(c for c in calls if c[:2] == ('run', 'deploy'))
+    assert run[2] == 'agoge-hub-controller'
+    assert '--invoker-iam-check' in run and '--no-allow-unauthenticated' in run
+    assert '--no-iap' in run and '--timeout=300s' in run
+    assert any('shared_manager.controller:app' in arg for arg in run)
+    assert run[run.index('--service-account') + 1] == controller
+    assert SITE['physical_key'] not in str(run)
+    assert json.loads(env['AGOGE_HUB_SITES']) == [SITE]
+    assert env['AGOGE_HUB_AUDIENCE'] == audience
+    assert env['AGOGE_HUB_SCHEDULER'] == scheduler
+    assert env['AGOGE_WIREGUARD_INSTANCE'] == setup.INSTANCE
+    grants = [c for c in calls if c[:3] == ('compute', 'instances', 'add-iam-policy-binding')]
+    assert len(grants) == 2 and all(c[3] == setup.INSTANCE for c in grants)
+    assert 'serviceAccount:' + controller in grants[0] and 'serviceAccount:' + manager in grants[1]
+    roles = [c[c.index('--permissions') + 1] for c in calls if c[:3] == ('iam', 'roles', 'create')]
+    assert roles == ['compute.instances.get,compute.instances.getGuestAttributes,compute.instances.setMetadata,'
+                     'compute.instances.start,compute.instances.stop', 'compute.instances.getGuestAttributes']
+    db = next(c for c in calls if 'roles/datastore.user' in c)
+    assert 'serviceAccount:' + controller in db and '/databases/agoge-shared-management' in db[-1]
+    policy = services.setIamPolicy.call_args.kwargs['body']['policy']
+    assert policy['etag'] == 'etag'
+    assert policy['bindings'] == [
+        other, {'role': 'roles/run.invoker',
+                'members': sorted(['serviceAccount:' + scheduler, 'serviceAccount:' + SITE['service_account']])},
+    ]
+    job = jobs.create.call_args.kwargs['body']
+    assert job['schedule'] == '*/5 * * * *'
+    assert job['httpTarget'] == {
+        'uri': audience + '/reconcile', 'httpMethod': 'POST',
+        'oidcToken': {'serviceAccountEmail': scheduler, 'audience': audience},
+    }
+
+
+def test_reconciliation_schedule_only_updates_its_own_job(cloud):
+    jobs = cloud[-1].projects().locations().jobs()
+    jobs.get().execute.return_value = {'description': 'Another job'}
+    params = ('projects/shared-project/locations/us-central1', 'https://controller.run.app', 'scheduler@example.com')
+    with pytest.raises(AgogeValidationError, match='ownership'):
+        setup._schedule_controller(*params)
+    jobs.patch.assert_not_called()
+    jobs.get().execute.return_value = {'description': setup.SCHEDULER_DESCRIPTION}
+    setup._schedule_controller(*params)
+    jobs.patch.assert_called_once()
+    jobs.create.assert_not_called()

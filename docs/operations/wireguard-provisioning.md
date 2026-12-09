@@ -15,9 +15,13 @@ proxy, one enrolled remote peer for a private remote LAN, and a workstation for
 each student who claims the lab. No catalog JSON or network
 configuration editing is needed.
 Existing WireGuard catalog templates also require a registered remote peer when building
-a new lab. The selected registration supplies the private LAN default. An
-instructor can provide a per-Lab private LAN override; the backend validates its
-RFC1918 CIDR and rejects overlaps with the student and WireGuard tunnel networks.
+a new lab. For a **Shared hub** connection, Agoge uses the registered physical
+LAN. For a **Direct** connection, an instructor can override the private LAN
+for one Lab. Agoge rejects overlaps with the student and tunnel networks.
+
+To connect through the shared server, complete [application hub setup and
+physical lab authorization](shared-server-manager.md#connect-community-labs)
+before assigning the physical lab to a community.
 
 ## Deploy this release
 
@@ -79,13 +83,19 @@ their secrets/accounts, revokes the lease, and releases the remote peer.
 1. Copy the bundled [`wireguard_pi`](../../build_files/server_config/wireguard_pi/README.md)
    directory to the Pi and run its local installer. It prints the Pi public key
    and retains its private key locally.
-2. Open **Admins → Build Manager → Remote Labs** and select **Register a remote
-   peer**. Optionally add its name and description, then enter a unique **Remote peer ID**, **Remote
+2. Open **Admins → Build Manager → Remote Labs → Add a remote lab**.
+   Optionally add its name and description, then enter a unique **Remote peer ID**, **Remote
    device identity**, **Remote LAN (IPv4 CIDR)**, **Remote peer WireGuard public
    key**, and **Authorized instructor emails**.
-3. Save the one-time enrollment token in the root-only file on the Pi and set its
+3. For a hub connection, enable **Connect through the shared WireGuard hub**.
+   Enter the **Assigned hub UDP port** (52000–52999) and **Hub WireGuard public key**
+   supplied by the shared administrator. Match the remote peer ID, physical
+   router public key and LAN to the shared registration. Leave the switch off
+   for a direct peer.
+4. Select **Register remote peer**. Save the one-time enrollment token in the
+   root-only file on the Pi and set its
    API base URL, remote peer ID, and private LAN interface as described in the Pi guide.
-4. Start the peer's bundled polling service. A remote peer can be assigned to only one lab
+5. Start the peer's bundled polling service. A remote peer can be assigned to only one lab
    at a time. The number/hostname identifies a lab; it is not a device credential.
 
 The peer must already have an address on its registered private LAN. Remote devices need a
@@ -109,6 +119,14 @@ Existing `/wireguard/kits/` requests and the Pi client's `kit_id` setting remain
 compatible with previous versions. In those older names, a "kit" means the
 registered remote peer, not a different kind of network or credential.
 
+For a hub registration, supply both `hub_port` (an integer) and `hub_public_key`.
+An update that omits both preserves the existing route. To return an unassigned
+peer to direct mode, turn off the hub switch or set both fields to `null` in
+the same PATCH. The authenticated Pi poller automatically uses the assigned
+hub port and key. Both the cloud gateway and the Pi initiate outbound WireGuard
+sessions to `wg.agoge-labs.com` on that port with a 25-second keepalive. The
+cloud VM retains its own key and address for use by the hub.
+
 ### Edit registrations and saved Lab settings
 
 An administrator can edit a remote lab's registration in the same inventory.
@@ -116,10 +134,12 @@ Registrations assigned to a Lab are protected against changes that would alter
 that Lab's connection; use that Lab's instructor settings for an assignment or
 network change. Enrollment tokens are not displayed again by editing.
 
-Instructors can choose an available authorized remote lab and an optional private
-LAN override in the build dialog. For an already built Lab, stop all student
-Workouts and the gateway, then open **Remote lab settings** on its details card.
-Save the selected peer and private LAN. The backend validates authorization,
+Instructors use **Physical lab (Remote peer)** to choose an available authorized
+lab in the build dialog. For an already built Lab, stop all student Workouts
+and the gateway and wait for any shared hub connection to be released. Open
+**Edit remote lab settings** on its details card. Save the selected peer and
+confirm its registered LAN. Only direct peers allow a LAN override. The
+backend validates authorization,
 exclusive assignment, expiration, and subnet overlap before changing records.
 It saves a new configuration secret version while the gateway is stopped; the
 next student start applies the saved configuration and reconciles its routes.
@@ -129,6 +149,32 @@ active connection. The gateway's connection ID and hostname are retained.
 This is a Lab-specific configuration. It does not change the administrator's
 registered LAN default or assign addresses on the remote physical network.
 See [the instructor steps](../guides/instructor-guide.md#change-the-remote-lab-for-an-existing-lab).
+
+### Move an existing direct connection to the hub
+
+Existing managed gateways and Pi enrollments keep working in direct mode after
+deployment. To connect an existing cloud Lab to a *different* hub-enabled
+physical lab, use **Edit remote lab settings** as described above.
+
+To move the *same* physical lab to the hub, its administrator must first be
+able to edit the registration. Stopping a Lab frees the running connection
+but keeps the physical lab reserved.
+
+1. Have the shared administrator authorize the physical lab and its tenant.
+   Record the assigned port and hub public key.
+2. Stop the community. To preserve it, switch its assignment to another
+   available, authorized peer and keep the community stopped. If no other
+   peer is available, wait for the original Lab to be retired and deleted
+   through its normal lifecycle before editing the registration.
+3. Under **Admins → Build Manager → Remote Labs**, edit the now-unassigned
+   original registration. Enable the hub switch, enter the port and hub key,
+   and save. Retain the physical key, device identity and Pi enrollment token.
+4. Select the original physical lab again in the stopped Lab's settings, or
+   choose it when building a new community. Confirm **Shared hub** and the
+   correct LAN. The next student start applies the saved settings.
+5. Confirm both peers have recent handshakes on the hub dashboard. Test access
+   from a student workstation to the intended device, then stop the Workout.
+   The hub can remain on while another community still has an active link.
 
 ### Verify the student lifecycle locally
 
@@ -146,28 +192,10 @@ Use this optional setup action when you want the WireGuard lab to appear as a
 normal reusable row in the selected site's Lab Catalog. The direct **Build
 WireGuard Lab** shortcut remains available without this step.
 
-The uploader was merged into `release/2027-spring` in [PR #16](https://github.com/UALR-CORE-Center/agoge/pull/16).
-The remote-peer terminology and connection-ID changes described here are on
-**`feature/local-backend-debug`** and have not been merged into the release.
-Use that branch for this flow, including the API and frontend deployment.
-Before running setup, stop any existing setup process and update your local
-checkout from the repository root:
-
-```sh
-git status --short --branch
-git fetch origin
-git switch feature/local-backend-debug
-git pull --ff-only origin feature/local-backend-debug
-```
-
-Preserve any local edits reported by `git status` before switching branches.
-Restart `setup.py` after pulling; an already running process keeps the menu it
-loaded at startup. The updated **Server Images & Build Specs** menu has
-**7. Upload WireGuard Community Lab Template** and **10. Back to Main Menu**.
-If **7** is still **Back to Main Menu**, the running process is using an older
-checkout. In an IDE, check that its script path and source roots point to the
-updated repository. GCP authentication, IAM permissions, and the selected
-project do not control whether this menu option appears.
+Use the same revision for setup, the API, Cloud Functions and the frontend.
+Restart `setup.py` after updating your checkout so it loads the new menu.
+If the WireGuard template option is missing, verify the script path and
+source roots used by your IDE.
 
 For repeated backend testing after uploading, use the
 [local API/Cloud Function debug runner](local-backend-debugging.md). It can build
@@ -327,7 +355,7 @@ and [image list command](https://docs.cloud.google.com/sdk/gcloud/reference/comp
 3. Click **Build** on the uploaded WireGuard template’s row. Older records
    may be named **WireGuard Factory Lab**. The template uses
    the student image chosen during upload.
-4. In the dialog, select an available **Remote peer**. Each remote peer belongs to one
+4. In the dialog, select an available **Physical lab (Remote peer)**. Each remote peer belongs to one
    lab at a time; an assigned, disabled, or unauthorized remote peer is unavailable.
 5. Set **Expires** and **Max number of students**. For the first test, choose one
    student and a short future expiration; leave **Build with LMS** disabled.
@@ -354,7 +382,7 @@ environment.
 ## Build directly without uploading a template
 
 1. Open **Teachers → Lab Catalog → Build lab**, then select **WireGuard Remote Lab**.
-2. Select an available **Remote peer** and a **Student workstation image**.
+2. Select an available **Physical lab (Remote peer)** and a **Student workstation image**.
    Choose a checked-in AMD64 student image with a password-based SSH/RDP/VNC
    display connection. If the registered Kali image is available it is selected
    by default; verify the selection before submitting.
@@ -376,7 +404,11 @@ The allocator transaction selects the first free number at its cursor, wraps at
 `wg<number>.<GCP project ID>.<configured WireGuard suffix>`. The effective
 environment suffix includes the immutable project ID, preventing collisions when
 multiple tenants share a DNS zone. Existing allocated hostnames remain unchanged.
-The public IPv4 address is ephemeral; build/start republishes its current address.
+The public IPv4 address is ephemeral and build/start republishes its current address.
+For hub connections this remains the cloud gateway's own DNS record. Lab details,
+the public locator and the Pi configuration identify the shared hub as the
+remote endpoint. The locator and Pi configuration are unavailable until the
+current gateway boot has a matching hub session.
 
 Lab details show the number, effective DNS suffix, endpoint, UDP port, assigned
 remote peer, private LAN CIDR, and connection ID. Lab build/start/stop completion
@@ -387,7 +419,9 @@ be configuring WireGuard after the VM becomes running.
 Separate **gateway service** and **remote tunnel** fields describe optional
 telemetry, not the lab lifecycle. When enabled, service health checks the current
 peer/interface, listener, and forwarding policy; tunnel health additionally checks
-a recent handshake. Reports older than 120 seconds are stale. Reporting is
+a recent handshake. With a shared hub this handshake covers the cloud-to-hub
+leg. Check the hub dashboard for the physical peer's handshake as well.
+Reports older than 120 seconds are stale. Reporting is
 disabled by default, so missing or false telemetry does not block a built lab or
 its connection details. The public resolver and authenticated Pi configuration
 API continue to refuse stopped, expired, released, or incorrectly assigned

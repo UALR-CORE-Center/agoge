@@ -76,6 +76,13 @@ already be checked in with a working password-based SSH, RDP, or VNC display
 connection. Agoge uses an official Ubuntu image for the gateway and supplies its
 WireGuard startup code automatically.
 
+In **Physical lab (Remote peer)**, choose the physical lab your students need.
+Each option shows **Shared hub** or **Direct**. A shared hub connection uses
+the physical lab's registered LAN. The first student to start a Workout
+connects the community gateway to the hub. When the last student stops,
+Agoge releases that connection and keeps the hub running if other labs still
+need it. Students use their normal workstations without configuring WireGuard.
+
 ### Use the uploaded WireGuard template
 
 Ask the deployment operator to run `python setup.py`, select your site's project,
@@ -88,14 +95,15 @@ not create a gateway or assign a remote peer.
    the operator uploads the template.
 2. Click **Build** on the uploaded WireGuard template’s row. Existing templates
    named **WireGuard Factory Lab** remain valid.
-3. Select your available **Remote peer**. The template already specifies the
+3. Select your available **Physical lab (Remote peer)**. The template already specifies the
    student workstation image; the registration supplies the private LAN CIDR.
 4. Set **Expires** and **Max number of students**. For your first test, choose one
    student and a short future expiration. Leave **Build with LMS** disabled.
 5. Click the dialog's **Build Lab** button and wait for the lab detail page.
-6. Verify the assigned remote peer, connection ID, private LAN CIDR, hostname, DNS
-   suffix, and UDP port. Each community Lab has one shared Guacamole proxy
-   for all students, with separate access to their own workstations. The
+6. Verify the assigned physical lab, connection ID, private LAN CIDR, endpoint
+   and UDP port. Hub connections show the shared endpoint at `wg.agoge-labs.com`.
+   Each community Lab has one shared Guacamole proxy for all students, with
+   separate access to their own workstations. The
    WireGuard gateway and Guacamole proxy stop when idle. The first student
    session starts both automatically; the last student stop shuts both down. Optional service/tunnel telemetry does not determine lab
    build completion.
@@ -111,7 +119,7 @@ The uploaded catalog record exists only in that selected project.
 
 1. Open **Teachers → Lab Catalog**, choose **Build lab** above the catalog, and select
    the built-in **WireGuard Remote Lab**.
-2. Select an available **Remote peer** and a checked-in **Student workstation
+2. Select an available **Physical lab (Remote peer)** and a checked-in **Student workstation
    image**. Confirm the Kali image selection if it is supplied by default.
 3. Set the student capacity and expiration, then click **Build Lab**.
 4. Complete the readiness and test-Workout checks above.
@@ -131,9 +139,10 @@ for setup prompts, private LAN registration, peer enrollment, readiness checks, 
 1. Stop every student Workout and wait for the shared gateway and Guacamole
    proxy to stop. If an
    instructor started the whole Lab manually, stop the Lab as well.
-2. On the Lab details card, open **Remote lab settings**.
-3. Select an authorized, available remote lab. Your Lab's current assignment is
-   also shown. Review or change **Remote LAN for this lab (IPv4 CIDR)**.
+2. Wait for any shared hub connection to be released. On the Lab details card,
+   open **Edit remote lab settings**.
+3. Select an authorized, available physical lab. Review **Remote LAN for this
+   lab (IPv4 CIDR)**. You can change this value for a direct connection.
 4. Choose **Save remote lab settings**. The new assignment and network are saved
    for this Lab; the administrator's registered defaults are unchanged.
 5. Start a student Workout. Agoge applies the saved gateway configuration and
@@ -148,6 +157,8 @@ Administrators add and maintain remote lab registrations under **Admins → Buil
 Manager → Remote Labs**. A registration includes a name, description, private
 LAN, device identity, public key, and authorized instructors. Private keys stay
 on the remote device, and its enrollment token is shown only at registration.
+To move an already assigned physical lab from direct mode to the shared hub,
+follow the [migration steps](../operations/wireguard-provisioning.md#move-an-existing-direct-connection-to-the-hub).
 
 ## Distribute a join-code Lab
 

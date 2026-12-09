@@ -4,9 +4,9 @@ set -euo pipefail
 umask 077
 state_dir=/etc/agoge-wireguard-hub
 bin_dir=/usr/local/lib/agoge-wireguard-hub
-if ! command -v wg >/dev/null || ! command -v nft >/dev/null || ! command -v ip >/dev/null || ! command -v python3 >/dev/null; then
+if ! command -v wg >/dev/null || ! command -v nft >/dev/null || ! command -v ip >/dev/null || ! command -v sysctl >/dev/null || ! command -v python3 >/dev/null; then
   apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=120 update
-  DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=120 install -y --no-install-recommends wireguard-tools nftables iproute2 python3
+  DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=120 install -y --no-install-recommends wireguard-tools nftables iproute2 procps python3
 fi
 install -d -m 0700 "$state_dir"
 exec 9>"$state_dir/install.lock"
@@ -41,7 +41,7 @@ Description=Refresh shared Agoge hub peer configuration
 
 [Timer]
 OnBootSec=5s
-OnUnitInactiveSec=30s
+OnUnitInactiveSec=8s
 AccuracySec=1s
 
 [Install]

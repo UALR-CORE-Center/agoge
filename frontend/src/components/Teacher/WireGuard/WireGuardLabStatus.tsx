@@ -4,12 +4,23 @@ import {WireGuardEndpoint, WireGuardLease} from "../../../services/Unit/unit.mod
 import {wireGuardDnsSuffix, wireGuardReadiness} from "../../../services/WireGuard/wireguard.utils";
 import {WorkoutStates} from "../../../types/AgogeStates";
 
+function hubStatus(idle: boolean, ready: ReturnType<typeof wireGuardReadiness>) {
+    if (idle) return "The cloud gateway is idle. No student configuration is needed.";
+    if (!ready.available) return "Check the cloud lab’s lifecycle status before testing access.";
+    if (!ready.telemetry) return "Waiting for a recent report from the cloud gateway.";
+    if (!ready.service) return "Check the cloud gateway’s WireGuard service.";
+    if (!ready.tunnel) return "The gateway has no recent handshake with the hub. Ask the hub administrator to check the connection.";
+    return "The cloud gateway has reached the hub. Check the physical router’s handshake on the hub dashboard to verify the second link.";
+}
+
 export const WireGuardLabStatus: React.FC<{
     endpoint: WireGuardEndpoint;
     lease?: WireGuardLease | null;
     unitState?: number | string;
 }> = ({endpoint, lease, unitState}) => {
     const ready = wireGuardReadiness(endpoint.status, lease);
+    const viaHub = !!lease?.hub_port;
+    const tunnel = viaHub ? "Cloud-to-hub tunnel" : "Remote tunnel";
     // Unit and workout lifecycle state codes share READY. A reserved endpoint
     // alone can also mean BUILDING/STARTING; only a completed idle lab is stopped.
     const idle = Number(unitState) === WorkoutStates.READY && endpoint.status === "reserved"
@@ -17,12 +28,17 @@ export const WireGuardLabStatus: React.FC<{
         && Number.isFinite(lease.expires) && lease.expires > Date.now() / 1000;
     return <Box sx={{mt: 1.5, overflowWrap: "anywhere"}}>
         <Typography variant="subtitle2">Remote lab telemetry</Typography>
-        <Typography variant="body2">DNS suffix: {wireGuardDnsSuffix(endpoint.hostname)}</Typography>
-        <Typography variant="body2">UDP port: {endpoint.port}</Typography>
+        {viaHub ? <Typography variant="body2">
+            The first student starts the gateway and requests the shared hub. The last student releases this lab’s
+            connection. The hub stops once all labs have disconnected.
+        </Typography> : <>
+            <Typography variant="body2">DNS suffix: {wireGuardDnsSuffix(endpoint.hostname)}</Typography>
+            <Typography variant="body2">UDP port: {endpoint.port}</Typography>
+        </>}
         <Chip sx={{mt: 1}} label={idle ? "Gateway stopped (idle)" : ready.available ? "Gateway running" : "Gateway unavailable"}
             color={ready.available ? "success" : "default"} size="small" />
         {lease ? <>
-            <Typography sx={{mt: 1}}>Remote peer: <strong>{lease.remote_peer_id || lease.kit_id}</strong> ({lease.device_id})</Typography>
+            <Typography sx={{mt: 1}}>{viaHub ? "Physical lab" : "Remote peer"}: <strong>{lease.remote_peer_id || lease.kit_id}</strong> ({lease.device_id})</Typography>
             <Typography variant="body2">Remote LAN: {lease.remote_network_cidr || lease.equipment_subnet}</Typography>
             <Typography variant="body2">Student networks: {lease.student_subnets.join(", ")}</Typography>
             <Typography variant="body2">Tunnel addresses: gateway {lease.gateway_address}, remote peer {lease.peer_address}</Typography>
@@ -30,8 +46,8 @@ export const WireGuardLabStatus: React.FC<{
                 <Chip label={!ready.telemetry ? "Gateway service status unknown"
                     : ready.service ? "Gateway service ready" : "Gateway service not ready"}
                     color={ready.service ? "success" : "default"} size="small" />
-                <Chip label={!ready.telemetry ? "Remote tunnel status unknown"
-                    : ready.tunnel ? "Remote tunnel connected" : "Remote tunnel not connected"}
+                <Chip label={!ready.telemetry ? `${tunnel} status unknown`
+                    : ready.tunnel ? `${tunnel} connected` : `${tunnel} not connected`}
                     color={ready.tunnel ? "success" : "default"} size="small" />
             </Stack>
             {lease.health_error && <Alert severity="warning" sx={{my: 1}}>Gateway telemetry: {lease.health_error}</Alert>}
@@ -39,10 +55,11 @@ export const WireGuardLabStatus: React.FC<{
                 Last gateway report: {new Date(lease.health_timestamp * 1000).toLocaleString()}{!ready.fresh ? " (stale)" : ""}
             </Typography>}
             {!!lease.latest_handshake && <Typography variant="body2">
-                Last remote peer handshake: {new Date(lease.latest_handshake * 1000).toLocaleString()}
+                {viaHub ? "Last hub handshake" : "Last remote peer handshake"}: {new Date(lease.latest_handshake * 1000).toLocaleString()}
             </Typography>}
             <Typography variant="body2">
-                {idle
+                {viaHub ? hubStatus(idle, ready)
+                    : idle
                     ? "The lab is built and its gateway is stopped while idle. The first student start starts the gateway; the last student stop stops it."
                     : !ready.available
                     ? "The gateway endpoint is unavailable. Check the lab lifecycle status."

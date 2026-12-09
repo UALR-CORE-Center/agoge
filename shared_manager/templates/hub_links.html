@@ -1,0 +1,38 @@
+<section id="links" aria-labelledby="links-title">
+  <div class="section-heading">
+    <h2 id="links-title">Community lab connections</h2>
+    <span class="status{% if hub.connected %} running{% endif %}">{{ hub.connected }} connected · {{ hub.links|length }} assigned</span>
+  </div>
+  {% if hub.error %}
+    <p class="warning" role="alert">The hub controller reported a problem. Check its logs before making changes.</p>
+  {% endif %}
+  {% if hub.links %}
+    <p>Connected means both gateways completed a handshake within the last three minutes. Refresh status for the latest report.</p>
+    <div class="link-list" role="region" aria-label="WireGuard connections" tabindex="0">
+      <table>
+        <thead><tr>
+          <th scope="col">Cloud lab</th><th scope="col">Physical lab</th><th scope="col">Status</th>
+          <th scope="col">Cloud handshake</th><th scope="col">Physical handshake</th><th scope="col">Expires</th>
+        </tr></thead>
+        <tbody>
+        {% for link in hub.links %}
+          <tr>
+            <th scope="row"><code>{{ link.unit_id }}</code><small>{{ link.project }}</small></th>
+            <td>{{ link.kit_id }}<small>UDP {{ link.port }}</small></td>
+            <td><span class="status{% if link.status == 'Connected' %} running{% else %} pending{% endif %}">{{ link.status }}</span></td>
+            <td>{{ link.cloud_handshake|utc_time or 'No current report' }}</td>
+            <td>{{ link.physical_handshake|utc_time or 'No current report' }}</td>
+            <td>{{ link.expires|utc_time }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <p>No community labs are assigned to the hub. The first student starts the connection. The hub stops when the last lab disconnects.</p>
+  {% endif %}
+  <div class="report-times">
+    {% if hub.updated_at %}<small>Assignments updated {{ hub.updated_at|utc_time }}</small>{% endif %}
+    {% if hub.refreshed_at %}<small>Last hub report {{ hub.refreshed_at|utc_time }}</small>{% endif %}
+  </div>
+</section>

@@ -6,7 +6,40 @@ from typing import Literal
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, StrictBool, computed_field, field_validator, model_validator
 
 
-class WireGuardKitCreate(BaseModel):
+HUB_HOSTNAME = 'wg.agoge-labs.com'
+
+
+def _validated_public_key(value):
+    try:
+        decoded = base64.b64decode(value, validate=True)
+    except (TypeError, ValueError) as error:
+        raise ValueError('Expected a WireGuard public key') from error
+    if len(decoded) != 32 or not any(decoded):
+        raise ValueError('Expected a nonzero 32-byte WireGuard public key')
+    return base64.b64encode(decoded).decode('ascii')
+
+
+class WireGuardHubBinding(BaseModel):
+    """The administrator assigns a physical lab its own port on the fixed hub."""
+    hub_port: int | None = Field(default=None, strict=True, ge=52000, le=52999)
+    hub_public_key: str | None = None
+
+    @field_validator('hub_public_key')
+    @classmethod
+    def hub_key(cls, value):
+        return _validated_public_key(value) if value is not None else None
+
+    @model_validator(mode='after')
+    def validate_hub(self):
+        if (self.hub_port is None) != (self.hub_public_key is None):
+            raise ValueError('Supply the hub port and public key together')
+        if self.hub_public_key and self.hub_public_key in (
+                getattr(self, 'peer_public_key', None), getattr(self, 'gateway_public_key', None)):
+            raise ValueError('The hub needs its own public key')
+        return self
+
+
+class WireGuardKitCreate(WireGuardHubBinding):
     model_config = ConfigDict(extra='forbid')
     id: str = Field(pattern=r'^[a-z][a-z0-9-]{0,39}$')
     device_id: str = Field(min_length=1, max_length=128)
@@ -42,13 +75,7 @@ class WireGuardKitCreate(BaseModel):
     @field_validator('peer_public_key')
     @classmethod
     def public_key(cls, value):
-        try:
-            decoded = base64.b64decode(value, validate=True)
-        except Exception as error:
-            raise ValueError('peer_public_key must be a WireGuard public key') from error
-        if len(decoded) != 32 or not any(decoded):
-            raise ValueError('peer_public_key must be a nonzero 32-byte WireGuard public key')
-        return base64.b64encode(decoded).decode('ascii')
+        return _validated_public_key(value)
 
     @field_validator('authorized_instructors')
     @classmethod
@@ -91,7 +118,7 @@ class WireGuardRemotePeerModel(WireGuardRemotePeerCreate):
     assigned_unit_id: str | None = None
 
 
-class WireGuardRemotePeerUpdate(BaseModel):
+class WireGuardRemotePeerUpdate(WireGuardHubBinding):
     """Administrator edits keep enrollment identity and token unchanged."""
     model_config = ConfigDict(extra='forbid')
     name: str | None = Field(default=None, max_length=128)
@@ -103,8 +130,12 @@ class WireGuardRemotePeerUpdate(BaseModel):
 
     @model_validator(mode='after')
     def no_null_settings(self):
-        if not self.model_fields_set or any(getattr(self, key) is None for key in self.model_fields_set):
-            raise ValueError('Supply at least one non-null setting')
+        # Only an explicit pair of nulls can switch an unassigned peer back to direct mode.
+        binding = {'hub_port', 'hub_public_key'}
+        if self.model_fields_set & binding and not binding <= self.model_fields_set:
+            raise ValueError('Update the hub port and public key together')
+        if not self.model_fields_set or any(getattr(self, key) is None for key in self.model_fields_set - binding):
+            raise ValueError('Supply a non-null setting or clear both hub settings')
         return self
 
 
@@ -119,7 +150,7 @@ class WireGuardLabSettingsUpdate(BaseModel):
         return WireGuardKitCreate.subnet(value)
 
 
-class WireGuardLeaseModel(BaseModel):
+class WireGuardLeaseModel(WireGuardHubBinding):
     """Only public keys and non-secret runtime information may enter Unit records."""
     model_config = ConfigDict(extra='ignore')
     unit_id: str
@@ -135,7 +166,9 @@ class WireGuardLeaseModel(BaseModel):
     secret_version_name: str
     expires: float
     status: Literal['reserved', 'released'] = 'reserved'
-    boot_id: str | None = None
+    # Boot/session nonces live on the authoritative lease, outside the Unit response.
+    hub_session: str | None = Field(default=None, exclude=True)
+    boot_id: str | None = Field(default=None, exclude=True)
     service_ready: bool = False
     tunnel_ready: bool = False
     health_timestamp: float | None = None

@@ -9,6 +9,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import logging
 import math
 import re
 import secrets
@@ -20,7 +21,7 @@ from common.constants.database import DATABASE_NAME, DatabaseTypes, DbCollection
 from common.constants.states import ServerStates, UnitStates, WorkoutStates
 from common.exceptions import BadRequest, Conflict, NotFound, NotReady, Unauthorized
 from common.models.wireguard_provisioning import (
-    WireGuardHealthReport, WireGuardKitCreate, WireGuardKitModel, WireGuardLeaseModel,
+    HUB_HOSTNAME, WireGuardHealthReport, WireGuardKitCreate, WireGuardKitModel, WireGuardLeaseModel,
     WireGuardRemotePeerCreate, WireGuardRemotePeerModel, WireGuardRemotePeerUpdate, WireGuardLabSettingsUpdate,
 )
 
@@ -49,6 +50,8 @@ def gateway_lifecycle_ready(lease, unit, unit_id, endpoint_id, now):
 
     return bool(
         lease.unit_id == unit_id and lease.endpoint_id == endpoint_id
+        and (not getattr(lease, 'hub_port', None) or
+             (lease.hub_session and lease.hub_session == lease.boot_id))
         and lease.status == 'reserved' and future(lease.expires)
         and unit and unit.get('state') in (UnitStates.READY.value, UnitStates.RUNNING.value)
         and future((unit.get('workspace_settings') or {}).get('expires'))
@@ -271,7 +274,8 @@ class WireGuardProvisioningService:
             if 'remote_network_cidr' in merged:
                 merged['equipment_subnet'] = merged.pop('remote_network_cidr')
             peer = WireGuardRemotePeerModel(**merged)
-            operational = ('equipment_subnet', 'peer_public_key', 'authorized_instructors', 'enabled')
+            operational = ('equipment_subnet', 'peer_public_key', 'authorized_instructors', 'enabled',
+                           'hub_port', 'hub_public_key')
             if current.get('assigned_unit_id') and any(getattr(peer, name) != current.get(name) for name in operational):
                 raise Conflict('This remote lab is assigned. Change its lab settings, or release it before editing its registration.')
             old_key = self._doc('wireguard-kit-peer', self._digest(current['peer_public_key']))
@@ -320,6 +324,8 @@ class WireGuardProvisioningService:
             return 'The lab or remote peer lease has expired or been released.'
         if unit.get('state') not in (UnitStates.READY.value, UnitStates.RUNNING.value):
             return 'The lab must finish building before its remote settings can be changed.'
+        if lease.hub_session:
+            return 'Wait for the shared WireGuard hub to release this lab before changing its physical lab.'
         if server.get('state') != ServerStates.STOPPED.value:
             return 'Stop all students and the gateway before changing the remote lab.'
         if endpoint.get('unit_id') != lease.unit_id or endpoint.get('status') != 'reserved':
@@ -346,6 +352,10 @@ class WireGuardProvisioningService:
         if reason:
             raise Conflict(reason)
         peer = self.get_authorized_kit(settings.remote_peer_id, requester)
+        if peer.hub_public_key == lease.gateway_public_key:
+            raise BadRequest('The shared hub and cloud gateway must have different public keys')
+        if peer.hub_port and settings.remote_network_cidr != peer.equipment_subnet:
+            raise BadRequest('Hub connections must use the registered physical lab network')
         remote = ipaddress.ip_network(settings.remote_network_cidr)
         if remote.overlaps(self.TUNNEL_NETWORK) or any(remote.overlaps(ipaddress.ip_network(subnet)) for subnet in lease.student_subnets):
             raise BadRequest('The remote LAN overlaps the existing student or tunnel networks')
@@ -356,10 +366,11 @@ class WireGuardProvisioningService:
         if len(routes) != 1 or len(rules) != 1:
             raise BadRequest('This lab does not have the managed remote LAN route and firewall rule')
         if (lease.kit_id == peer.id and lease.equipment_subnet == str(remote)
-                and lease.peer_public_key == peer.peer_public_key):
+                and lease.peer_public_key == peer.peer_public_key
+                and lease.hub_port == peer.hub_port and lease.hub_public_key == peer.hub_public_key):
             return self.lab_settings(unit_id, requester)
         payload = self.secret_store.access(lease.secret_version_name)
-        payload.update(peer_public_key=peer.peer_public_key, equipment_subnet=str(remote))
+        payload.update(self._gateway_peer(peer), equipment_subnet=str(remote))
         revision = uuid4().hex
         version = self.secret_store.stage_configuration(unit_id, revision, payload)
         expected_secret = f'projects/{self.env_dict["project"]}/secrets/agoge-wg-{unit_id}-cfg-{revision}/versions/'
@@ -367,6 +378,7 @@ class WireGuardProvisioningService:
             raise BadRequest('Secret Manager did not return an immutable configuration version')
         record = lease.model_dump()
         record.update(kit_id=peer.id, device_id=peer.device_id, peer_public_key=peer.peer_public_key,
+                      hub_port=peer.hub_port, hub_public_key=peer.hub_public_key,
                       equipment_subnet=str(remote), remote_peer_id=peer.id, remote_network_cidr=str(remote),
                       previous_secret_version_name=lease.previous_secret_version_name if lease.configuration_pending else lease.secret_version_name,
                       secret_version_name=version, configuration_revision=revision, configuration_pending=True,
@@ -407,8 +419,7 @@ class WireGuardProvisioningService:
             if old_peer.get('assigned_unit_id') != unit_id:
                 raise Conflict('The current remote peer assignment changed; refresh and try again')
             if (not new_peer.get('enabled') or new_peer.get('assigned_unit_id') not in (None, unit_id)
-                    or new_peer.get('peer_public_key') != peer.peer_public_key
-                    or new_peer.get('device_id') != peer.device_id
+                    or not self._matches_registration(new_peer, peer)
                     or (not requester.is_admin and (requester.email or '').lower() not in new_peer.get('authorized_instructors', []))):
                 raise Conflict('The selected remote lab is no longer available or authorized')
             transaction.set(lease_ref, record, merge=True)
@@ -478,10 +489,28 @@ class WireGuardProvisioningService:
         return (base64.b64encode(key.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())).decode('ascii'),
                 base64.b64encode(key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)).decode('ascii'))
 
-    def reserve(self, unit, kit_id, requester, remote_network_cidr=None):
+    @staticmethod
+    def _matches_registration(record, kit):
+        if isinstance(record, WireGuardKitModel):
+            record = record.model_dump()
+        return all(record.get(field) == getattr(kit, field) for field in (
+            'device_id', 'equipment_subnet', 'peer_public_key', 'hub_port', 'hub_public_key'))
+
+    @staticmethod
+    def _gateway_peer(kit):
+        # A hub gateway trusts only the hub. Its secret never carries a second
+        # peer that an older agent could silently use as a direct connection.
+        return {'peer_public_key': kit.hub_public_key or kit.peer_public_key,
+                'hub_public_key': kit.hub_public_key, 'hub_port': kit.hub_port}
+
+    def reserve(self, unit, kit_id, requester, remote_network_cidr=None, *, selected_kit=None):
         if not re.fullmatch(r'[a-z]{10}', unit.id):
             raise BadRequest('Invalid WireGuard lab ID')
         kit = self.get_authorized_kit(kit_id, requester)
+        # The topology was computed before endpoint allocation. Reject a mid-build
+        # registration edit instead of silently using another LAN or connection mode.
+        if selected_kit is not None and not self._matches_registration(selected_kit, kit):
+            raise Conflict('Physical lab registration changed during assignment. Refresh and try again.')
         if not unit.wireguard_endpoint:
             raise BadRequest('Allocate a WireGuard endpoint before reserving its remote peer')
         subnets = sorted({str(ipaddress.ip_network(subnet.ip_subnet, strict=True))
@@ -490,6 +519,8 @@ class WireGuardProvisioningService:
             raise BadRequest('Managed WireGuard labs require student network subnets')
         networks = [ipaddress.ip_network(value) for value in subnets]
         effective_subnet = self.validate_remote_network(remote_network_cidr or kit.equipment_subnet)
+        if kit.hub_port and effective_subnet != kit.equipment_subnet:
+            raise BadRequest('Hub connections must use the registered physical lab network')
         equipment = ipaddress.ip_network(effective_subnet)
         private_ranges = [ipaddress.ip_network(value) for value in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')]
         if any(network.version != 4 or not any(network.subnet_of(private) for private in private_ranges)
@@ -505,7 +536,7 @@ class WireGuardProvisioningService:
             raise BadRequest('wireguard_health_reporting_enabled must be a boolean')
         payload = {
             'unit_id': unit.id, 'private_key': private_key, 'gateway_public_key': public_key,
-            'peer_public_key': kit.peer_public_key, 'gateway_address': '10.254.254.1/30',
+            **self._gateway_peer(kit), 'gateway_address': '10.254.254.1/30',
             'peer_address': '10.254.254.2/32', 'equipment_subnet': effective_subnet,
             'student_subnets': subnets, 'listen_port': unit.wireguard_endpoint.port,
             'health_reporting_enabled': health_reporting,
@@ -515,7 +546,7 @@ class WireGuardProvisioningService:
         # Secret creation is idempotent; private material is never committed to Firestore.
         payload = self.secret_store.ensure(unit.id, payload)
         if any(payload.get(key) != expected for key, expected in (
-            ('unit_id', unit.id), ('peer_public_key', kit.peer_public_key),
+            ('unit_id', unit.id), *self._gateway_peer(kit).items(),
             ('equipment_subnet', effective_subnet), ('student_subnets', subnets),
             ('listen_port', unit.wireguard_endpoint.port),
         )):
@@ -524,7 +555,7 @@ class WireGuardProvisioningService:
             unit_id=unit.id, kit_id=kit.id, device_id=kit.device_id,
             endpoint_id=unit.wireguard_endpoint.id, equipment_subnet=effective_subnet,
             student_subnets=subnets, gateway_public_key=payload['gateway_public_key'],
-            peer_public_key=kit.peer_public_key,
+            peer_public_key=kit.peer_public_key, hub_port=kit.hub_port, hub_public_key=kit.hub_public_key,
             secret_version_name=f'projects/{self.env_dict["project"]}/secrets/agoge-wg-{unit.id}/versions/latest',
             expires=expires,
         )
@@ -539,11 +570,14 @@ class WireGuardProvisioningService:
                 raise NotFound('Enabled remote WireGuard peer not found')
             if not requester.is_admin and (requester.email or '').lower() not in current.get('authorized_instructors', []):
                 raise Unauthorized('Instructor authorization changed before remote peer assignment')
+            if not self._matches_registration(current, kit):
+                raise Conflict('Physical lab registration changed during assignment. Refresh and try again.')
             if current.get('assigned_unit_id') not in (None, unit.id):
                 raise Conflict('This remote peer is assigned to another lab')
             if lease_snapshot.exists:
                 stored = WireGuardLeaseModel(**lease_snapshot.to_dict())
-                if stored.status == 'released' or stored.kit_id != kit.id:
+                if (stored.status == 'released' or stored.kit_id != kit.id or stored.hub_port != kit.hub_port
+                        or stored.hub_public_key != kit.hub_public_key or stored.peer_public_key != kit.peer_public_key):
                     raise Conflict('This lab already has a different or released remote peer lease')
                 return stored
             record = lease.model_dump()
@@ -580,11 +614,22 @@ class WireGuardProvisioningService:
         document = self._doc(DbCollections.WIREGUARD_LEASE, unit_id)
         def extend(transaction):
             snapshot = document.get(transaction=transaction)
-            if not snapshot.exists or snapshot.to_dict().get('status') == 'released':
-                return False
+            record = snapshot.to_dict() if snapshot.exists else None
+            if not record or record.get('status') == 'released':
+                return None
             transaction.set(document, {'expires': expires}, merge=True)
-            return True
-        return self.db.transaction(extend)
+            return {**record, 'expires': expires}
+
+        record = self.db.transaction(extend)
+        if record and record.get('hub_port') and (record.get('hub_session') or record.get('boot_id')):
+            # Never issue a cross-project request inside a retryable transaction.
+            try:
+                from common.services.wireguard_hub import HubClient
+                HubClient(self.env_dict).refresh(WireGuardLeaseModel(**record))
+            except Exception:
+                logging.getLogger(__name__).warning(
+                    'The extended WireGuard lease for %s is pending hub reconciliation.', unit_id)
+        return record is not None
 
     def gateway_secret(self, unit_id):
         lease = self.get_lease(unit_id)
@@ -664,14 +709,19 @@ class WireGuardProvisioningService:
         now = self.clock()
         if (lease.kit_id != kit_id or lease.unit_id != kit['assigned_unit_id']
                 or lease.device_id != kit.get('device_id') or lease.peer_public_key != kit.get('peer_public_key')
+                or lease.hub_public_key != kit.get('hub_public_key') or lease.hub_port != kit.get('hub_port')
+                or (lease.hub_port and lease.equipment_subnet != kit.get('equipment_subnet'))
                 or not gateway_lifecycle_ready(lease, unit, lease.unit_id, lease.endpoint_id, now)
                 or endpoint.get('unit_id') != lease.unit_id or endpoint.get('status') != 'active'):
             raise NotReady('The assigned gateway is stopped, expired, or not ready')
         telemetry_ready = lease.is_ready(now)
         return {
             'unit_id': lease.unit_id, 'kit_id': kit_id, 'device_id': lease.device_id,
-            'endpoint_id': lease.endpoint_id, 'hostname': endpoint['hostname'], 'port': endpoint['port'],
-            'gateway_public_key': lease.gateway_public_key, 'peer_public_key': lease.peer_public_key,
+            'endpoint_id': lease.endpoint_id,
+            'hostname': HUB_HOSTNAME if lease.hub_port else endpoint['hostname'],
+            'port': lease.hub_port or endpoint['port'],
+            'gateway_public_key': lease.hub_public_key or lease.gateway_public_key,
+            'peer_public_key': lease.peer_public_key,
             'gateway_address': lease.gateway_address, 'peer_address': lease.peer_address,
             'equipment_subnet': lease.equipment_subnet, 'student_subnets': lease.student_subnets,
             'allowed_ips': [*lease.student_subnets, str(ipaddress.ip_interface(lease.gateway_address).ip) + '/32'],

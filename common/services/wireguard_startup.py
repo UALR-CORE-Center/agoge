@@ -101,7 +101,8 @@ def secret_payload():
 def key(value):
     if not isinstance(value, str) or len(value) != 44:
         raise ValueError('invalid_wireguard_key')
-    if len(base64.b64decode(value, validate=True)) != 32:
+    raw = base64.b64decode(value, validate=True)
+    if len(raw) != 32 or not any(raw):
         raise ValueError('invalid_wireguard_key')
     return value
 
@@ -119,6 +120,12 @@ def validate(payload):
     config = dict(payload)
     config['private_key'] = key(config['private_key'])
     config['peer_public_key'] = key(config['peer_public_key'])
+    port = config.get('hub_port')
+    if port is not None or config.get('hub_public_key') is not None:
+        if type(port) is not int or not 52000 <= port <= 52999:
+            raise ValueError('invalid_hub_port')
+        if key(config.get('hub_public_key')) != config['peer_public_key']:
+            raise ValueError('invalid_hub_identity')
     gateway = ipaddress.ip_interface(config['gateway_address'])
     peer = ipaddress.ip_interface(config['peer_address'])
     equipment = network(config['equipment_subnet'])
@@ -177,11 +184,16 @@ def atomic_write(path, content, mode=0o600):
 
 
 def configuration(config):
+    endpoint = ''
+    if config.get('hub_port'):
+        endpoint = ('Endpoint = wg.agoge-labs.com:' + str(config['hub_port']) +
+                    '\nPersistentKeepalive = 25\n')
     return ('[Interface]\nPrivateKey = ' + config['private_key'] +
             '\nAddress = ' + config['gateway_address'] +
             '\nListenPort = ' + str(config['listen_port']) +
             '\n\n[Peer]\nPublicKey = ' + config['peer_public_key'] +
-            '\nAllowedIPs = ' + config['peer_address'] + ', ' + config['equipment_subnet'] + '\n')
+            '\nAllowedIPs = ' + config['peer_address'] + ', ' + config['equipment_subnet'] + '\n' +
+            endpoint)
 
 
 def forwarding_rules(config):
@@ -263,6 +275,10 @@ def service_ready(config):
         return False
     if command(['wg', 'show', 'wg0', 'peers']).stdout.split() != [config['peer_public_key']]:
         return False
+    if config.get('hub_port'):
+        keepalive = command(['wg', 'show', 'wg0', 'persistent-keepalive']).stdout.split()
+        if keepalive != [config['peer_public_key'], '25']:
+            return False
     allowed = command(['wg', 'show', 'wg0', 'allowed-ips']).stdout.split()
     if not allowed or allowed[0] != config['peer_public_key']:
         return False

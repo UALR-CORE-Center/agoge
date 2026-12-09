@@ -18,8 +18,8 @@ describe("remote peer enrollment", () => {
     });
     afterEach(cleanup);
 
-    it("registers only public device material and forgets the one-time token when acknowledged", async () => {
-        const peer = {id: "remote-lab-01", device_id: "pi-01", remote_network_cidr: "172.30.0.0/24",
+    it.each([false, true])("registers only public material and forgets the enrollment token (hub %s)", async viaHub => {
+        const peer = {...(viaHub ? {hub_port: 52045, hub_public_key: "hub-key"} : {}), id: "remote-lab-01", device_id: "pi-01", remote_network_cidr: "172.30.0.0/24",
             peer_public_key: "public-key", authorized_instructors: ["teacher@example.edu", "other@example.edu"], enabled: true};
         vi.mocked(wireguardService.enrollRemotePeer).mockResolvedValue({remote_peer: peer, enrollment_token: "one-time-secret"});
         render(<WireGuardRemotePeerManager />);
@@ -29,6 +29,11 @@ describe("remote peer enrollment", () => {
         fireEvent.change(screen.getByLabelText(/Remote LAN \(IPv4 CIDR\)/), {target: {value: peer.remote_network_cidr}});
         fireEvent.change(screen.getByLabelText(/Remote peer WireGuard public key/), {target: {value: peer.peer_public_key}});
         fireEvent.change(screen.getByLabelText(/Authorized instructor emails/), {target: {value: "teacher@example.edu,\nother@example.edu"}});
+        if (viaHub) {
+            fireEvent.click(screen.getByRole("checkbox", {name: /Connect through/}));
+            fireEvent.change(screen.getByLabelText(/Assigned hub UDP port/), {target: {value: "52045"}});
+            fireEvent.change(screen.getByLabelText(/Hub WireGuard public key/), {target: {value: "hub-key"}});
+        }
         fireEvent.click(screen.getByRole("button", {name: "Register remote peer"}));
         const {enabled, ...request} = peer;
         await waitFor(() => expect(wireguardService.enrollRemotePeer).toHaveBeenCalledWith(request));
@@ -74,7 +79,8 @@ describe("remote peer enrollment", () => {
 
     it("protects the registered network and key while a remote lab is assigned", async () => {
         const peer = {id: "remote-lab-01", device_id: "pi-01", remote_network_cidr: "192.168.50.0/24",
-            peer_public_key: "public", authorized_instructors: ["teacher@example.edu"], enabled: true, assigned_unit_id: "abcdefghij"};
+            peer_public_key: "public", authorized_instructors: ["teacher@example.edu"], enabled: true, assigned_unit_id: "abcdefghij",
+            hub_port: 52027, hub_public_key: "hub-key"};
         vi.mocked(wireguardService.listRemotePeers).mockResolvedValue([peer]);
         render(<WireGuardRemotePeerManager />);
         fireEvent.click(await screen.findByRole("button", {name: "Edit remote lab remote-lab-01"}));
@@ -83,5 +89,38 @@ describe("remote peer enrollment", () => {
         expect(screen.getByLabelText(/Authorized instructor emails/)).toBeDisabled();
         expect(screen.getByRole("checkbox", {name: "Remote lab enabled"})).toBeDisabled();
         expect(screen.getByText(/Change that lab's remote connection settings/)).toBeInTheDocument();
+        expect(screen.getByRole("checkbox", {name: /Connect through/})).toBeDisabled();
+        expect(screen.getByLabelText(/Assigned hub UDP port/)).toBeDisabled();
+        expect(screen.getByLabelText(/Hub WireGuard public key/)).toBeDisabled();
+        vi.mocked(wireguardService.updateRemotePeer).mockResolvedValue({...peer, name: "Station"});
+        fireEvent.change(screen.getByLabelText("Remote lab name"), {target: {value: "Station"}});
+        fireEvent.click(screen.getByRole("button", {name: "Save remote lab"}));
+        await waitFor(() => expect(wireguardService.updateRemotePeer).toHaveBeenCalledWith(peer.id,
+            {name: "Station", description: ""}));
+    });
+
+    it("saves both hub settings together and explicitly clears them when switching to direct", async () => {
+        const peer = {id: "station", name: "Station", device_id: "router", remote_network_cidr: "192.168.50.0/24",
+            peer_public_key: "public", authorized_instructors: ["teacher@example.edu"], enabled: true};
+        const link = {hub_port: 52037, hub_public_key: "public-hub-key"};
+        vi.mocked(wireguardService.listRemotePeers).mockResolvedValue([peer]);
+        vi.mocked(wireguardService.updateRemotePeer).mockResolvedValueOnce({...peer, ...link}).mockResolvedValueOnce(peer);
+        render(<WireGuardRemotePeerManager />);
+        fireEvent.click(await screen.findByRole("button", {name: "Edit remote lab Station"}));
+        fireEvent.click(screen.getByRole("checkbox", {name: /Connect through/}));
+        fireEvent.change(screen.getByLabelText(/Assigned hub UDP port/), {target: {value: "52037"}});
+        expect(screen.getByText(/wg.agoge-labs.com:52037/)).toBeInTheDocument();
+        fireEvent.click(screen.getByRole("button", {name: "Save remote lab"}));
+        expect(wireguardService.updateRemotePeer).not.toHaveBeenCalled();
+        fireEvent.change(screen.getByLabelText(/Hub WireGuard public key/), {target: {value: link.hub_public_key}});
+        fireEvent.click(screen.getByRole("button", {name: "Save remote lab"}));
+        await waitFor(() => expect(wireguardService.updateRemotePeer).toHaveBeenCalledWith(peer.id, expect.objectContaining(link)));
+        await screen.findByText("Shared hub · wg.agoge-labs.com:52037");
+        fireEvent.click(screen.getByRole("button", {name: "Edit remote lab Station"}));
+        expect(screen.getByLabelText(/Assigned hub UDP port/)).toHaveValue(52037);
+        fireEvent.click(screen.getByRole("checkbox", {name: /Connect through/}));
+        fireEvent.click(screen.getByRole("button", {name: "Save remote lab"}));
+        await waitFor(() => expect(wireguardService.updateRemotePeer).toHaveBeenLastCalledWith(peer.id,
+            expect.objectContaining({hub_port: null, hub_public_key: null})));
     });
 });

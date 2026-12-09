@@ -7,7 +7,7 @@ from google.cloud.firestore_v1.base_query import FieldFilter
 from common.constants.build_constants import BuildConstants
 from common.constants.database import DbCollections
 from common.constants.pub_sub import PubSub
-from common.constants.states import ServerStates, WorkoutStates
+from common.constants.states import ServerStates, UnitStates, WorkoutStates
 from common.exceptions import BadRequest
 from common.utilities.timestamps import Timestamps
 from common.models.agoge import WorkoutModel, UnitModel, ServerModel, ProxyConnectionModel
@@ -235,6 +235,7 @@ class CommunityWorkout(BaseWorkout):
         # Wait for server completion state
         if not self.state_manager.are_servers_started() or not self._managed_gateways_reached(ServerStates.RUNNING):
             self.state_manager.state_transition(self.s.BROKEN)
+            self._stop_idle_hub_gateway()
             self.logger.error(f"Workout {self.workout_id}: Timed out waiting for server builds to complete!")
         else:
             self.state_manager.state_transition(self.s.RUNNING)
@@ -278,17 +279,7 @@ class CommunityWorkout(BaseWorkout):
                         if self._has_active_sibling():
                             last_one_out = False
                         continue
-                if self.debug:
-                    self.compute_manager.load(server_name=server_name)
-                    self.compute_manager.stop(**({'community_stop_claim': claim} if claim else {}))
-                else:
-                    self.pubsub_manager.msg(
-                        handler=str(PubSub.Handlers.CONTROL.value),
-                        action=str(PubSub.Actions.STOP.value),
-                        build_id=server_name,
-                        course_object=str(PubSub.CourseObjects.LAB_SERVER.value),
-                        **({'community_stop_claim': claim} if claim else {})
-                    )
+                self._send_server_stop(server_name, claim)
             if (not self.state_manager.are_servers_stopped()
                     or (last_one_out and not self._managed_gateways_reached(ServerStates.STOPPED))):
                 self.state_manager.state_transition(self.s.BROKEN)
@@ -304,12 +295,48 @@ class CommunityWorkout(BaseWorkout):
             self.state_manager.state_transition(self.s.READY)
             self.logger.info(f'No compute resources found for workout: {self.workout_id}. Ignoring stop request...')
 
+    def _send_server_stop(self, server_name, claim):
+        if self.debug:
+            self.compute_manager.load(server_name=server_name)
+            self.compute_manager.stop(**({'community_stop_claim': claim} if claim else {}))
+        else:
+            self.pubsub_manager.msg(
+                handler=str(PubSub.Handlers.CONTROL.value),
+                action=str(PubSub.Actions.STOP.value),
+                build_id=server_name,
+                course_object=str(PubSub.CourseObjects.LAB_SERVER.value),
+                **({'community_stop_claim': claim} if claim else {})
+            )
+
+    def _stop_idle_hub_gateway(self):
+        """A failed start or deleted student may bypass the normal last-out stop."""
+        lease = getattr(getattr(self, 'unit_model', None), 'wireguard_lease', None)
+        if not getattr(lease, 'hub_port', None):
+            return
+        unit = self.db.get(collection_name=DbCollections.UNIT, doc_id=self.unit_id)
+        if not unit or unit.get('state', 0) >= UnitStates.DELETING_SERVERS.value:
+            # Unit deletion owns the gateway and releases its session itself.
+            return
+        for template in self.unit_model.servers or []:
+            if not (template.community_server and getattr(template, 'wireguard_gateway', False)
+                    and getattr(template, 'wireguard_managed', False)):
+                continue
+            name = f'{self.unit_id}-{template.name}'
+            gateway = self.db.get(collection_name=DbCollections.SERVER, doc_id=name) or {}
+            if gateway.get('state') not in (ServerStates.RUNNING.value, ServerStates.STARTING.value,
+                                            ServerStates.STOPPING.value, ServerStates.STOPPED.value):
+                continue
+            # Only a transaction can establish that no sibling is starting.
+            if claim := self.__claim_shared_server_stop(name):
+                self._send_server_stop(name, claim)
+
     def delete(self):
         """Delete only the student-owned servers and release their Unit IP reservations."""
         if self.state_manager.get_state() == self.s.DELETED.value:
             return
         self._add_build_action(PubSub.Actions.DELETE.value, True)
         self.state_manager.state_transition(self.s.DELETING_SERVERS)
+        self._stop_idle_hub_gateway()
         if db := getattr(self, 'db', None):
             wait_for_pending_creates(db, DbCollections.WORKOUT, self.workout_id)
         servers_to_delete = self.db_queries.get_servers(parent_id=self.workout_id)
@@ -671,9 +698,11 @@ class CommunityWorkout(BaseWorkout):
             if (not start.get('token') or not expires or expires > now
                     or (start.get('worker_expires') or 0) > now):
                 return 'await_shared_start'
-        if state == ServerStates.STOPPED.value:
-            return None
         existing = server.get('community_stop_claim') or {}
+        if state == ServerStates.STOPPED.value:
+            if existing.get('owner') == self.workout_id and existing.get('completed') is not True:
+                return existing.get('token')
+            return None
         if state == ServerStates.STOPPING.value:
             return existing.get('token') if existing.get('owner') == self.workout_id else None
         if state != ServerStates.RUNNING.value and not recovering_start:

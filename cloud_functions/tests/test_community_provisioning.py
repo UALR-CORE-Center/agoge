@@ -1226,3 +1226,26 @@ def test_shared_server_start_does_not_overwrite_blocked_lifecycle_state(blocked_
     assert database.records[server_name] == original_server
     assert publisher.messages == []
     workout.packet_mirroring.start.assert_not_called()
+
+
+@pytest.mark.parametrize('sibling', [WorkoutStates.RUNNING, WorkoutStates.STARTING, WorkoutStates.READY])
+def test_failed_or_deleted_last_student_stops_only_an_idle_hub_gateway(sibling):
+    name = 'unit-12345-wireguard'
+    database = _TransactionalDatabase(records={
+        'unit-12345': {'state': UnitStates.RUNNING.value},
+        name: {'state': ServerStates.RUNNING.value},
+        'student-a': {'id': 'student-a', 'parent_id': 'unit-12345', 'state': WorkoutStates.DELETING_SERVERS.value},
+        'student-b': {'id': 'student-b', 'parent_id': 'unit-12345', 'state': sibling.value},
+    })
+    workout = _gateway_claim_workout(database, 'student-a')
+    workout.unit_model.wireguard_lease = SimpleNamespace(hub_port=52000)
+    workout.pubsub_manager = _RecordingPublisher()
+    workout.debug = False
+    workout._stop_idle_hub_gateway()
+    if sibling == WorkoutStates.READY:
+        message, = workout.pubsub_manager.messages
+        assert message['build_id'] == name and message['action'] == str(PubSub.Actions.STOP.value)
+        assert message['community_stop_claim'] == database.records[name]['community_stop_claim']['token']
+    else:
+        assert not workout.pubsub_manager.messages
+        assert database.records[name]['state'] == ServerStates.RUNNING.value

@@ -8,7 +8,7 @@ from common.exceptions import BadRequest, Conflict, NotFound, NotReady, Unauthor
 from common.models.response import AgogeResponse
 from common.models.wireguard import WireGuardPublicEndpointModel
 from common.models.wireguard_provisioning import (
-    WireGuardHealthReport, WireGuardKitCreate, WireGuardRemotePeerCreate,
+    HUB_HOSTNAME, WireGuardHealthReport, WireGuardKitCreate, WireGuardRemotePeerCreate,
     WireGuardRemotePeerUpdate, WireGuardLabSettingsUpdate,
 )
 from common.services.wireguard_endpoint import WireGuardEndpointRegistry
@@ -52,7 +52,10 @@ async def resolve_wireguard_endpoint(
                 raise NotFound('WireGuard endpoint is not ready')
         # Never cache readiness: a stopped/revoked gateway must disappear at once.
         response.headers['Cache-Control'] = 'no-store'
-        return AgogeResponse(data=WireGuardPublicEndpointModel.from_record(record))
+        public = WireGuardPublicEndpointModel.from_record(record)
+        if getattr(lease, 'hub_port', None):
+            public = public.model_copy(update={'hostname': HUB_HOSTNAME + '.', 'port': lease.hub_port})
+        return AgogeResponse(data=public)
     except (NotFound, BadRequest) as error:
         raise _http_error(error)
 

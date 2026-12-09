@@ -13,6 +13,7 @@ describe("WireGuard instructor API", () => {
 
     it("authenticates remote peer inventory and retains the explicit remote LAN", async () => {
         const peer = {id: "remote-lab-01", device_id: "router-01", remote_network_cidr: "192.168.8.0/24",
+            hub_port: 52037, hub_public_key: "public-hub-key",
             peer_public_key: "public-key", authorized_instructors: ["teacher@example.edu"], enabled: true};
         vi.mocked(axios.get).mockResolvedValue({data: {data: {items: [peer]}}});
         expect(await wireguardService.listRemotePeers()).toEqual([{...peer, assigned_unit_id: null}]);

@@ -40,6 +40,11 @@ def main():
         cli(sys.argv[2:])
         return
 
+    if sys.argv[1:2] == ['wireguard-hub-client']:
+        from cloud_deployment.operations.app_install_updates.wireguard_hub_client import cli
+        cli(sys.argv[2:])
+        return
+
     if sys.argv[1:2] == ['guacamole-tls']:
         from cloud_deployment.operations.guacamole_image_management.shared_tls_setup import cli
 
@@ -49,7 +54,7 @@ def main():
     # Parse arguments
     parser = ArgumentParser(
         formatter_class=ArgumentDefaultsHelpFormatter,
-        epilog='Run setup.py shared-servers --help to prepare or deploy the application hub, or '
+        epilog='Run setup.py shared-servers --help to deploy the hub, setup.py wireguard-hub-client --help to connect a tenant, or '
                'setup.py guacamole-tls --help for shared certificates.',
     )
     parser.add_argument(

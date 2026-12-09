@@ -36,6 +36,8 @@ export interface WireGuardLease {
     student_subnets: string[];
     gateway_public_key: string;
     peer_public_key: string;
+    hub_port?: number | null;
+    hub_public_key?: string | null;
     gateway_address: string;
     peer_address: string;
     expires: number;

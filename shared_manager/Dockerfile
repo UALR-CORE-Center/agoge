@@ -3,7 +3,7 @@ ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY __init__.py lifecycle.py main.py /app/shared_manager/
+COPY __init__.py lifecycle.py main.py site_releases.py hub_config.py hub_status.py hub_control.py controller.py /app/shared_manager/
 COPY templates /app/shared_manager/templates
 COPY static /app/shared_manager/static
 USER 65532:65532
