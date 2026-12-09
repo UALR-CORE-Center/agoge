@@ -8,6 +8,8 @@ Welcome to Agoge Cybersecurity Labs. Agoge gives you an isolated or shared cloud
 
 ## Before you begin
 
+If your instructor gave you a **Lab Connection ID** for a VR headset, go directly to [Join a digital twin on a headset](#join-a-digital-twin-on-a-headset).
+
 Have the following ready:
 
 - The claim link or direct Workout link supplied by your instructor.
@@ -17,6 +19,12 @@ Have the following ready:
 - An RDP or SSH client if you plan to connect directly. Browser-based Guacamole is available when local clients are restricted.
 
 Lab usernames and passwords are temporary exercise credentials. Do not reuse your personal, institutional, or workplace passwords in Agoge.
+
+## Join a digital twin on a headset
+
+1. Open the headset's browser and go to the join link your instructor shared. Each Agoge site has its own link ending in `/digital-twins/join/`.
+2. Enter the five-digit **Lab Connection ID** and join. You can join without an Agoge account or email address.
+3. Keep the page open to receive live telemetry. If the code is unavailable, confirm the site and current code with your instructor.
 
 ## Claim your Lab
 

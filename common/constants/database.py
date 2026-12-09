@@ -79,6 +79,7 @@ class DbCollections(str, Enum):
     WIREGUARD_LEASE = 'wireguard-lease'
     DIGITAL_TWIN_SESSION = 'digital-twin-session'
     DIGITAL_TWIN_CONNECTION = 'digital-twin-connection'
+    DIGITAL_TWIN_JOIN_LIMIT = 'digital-twin-join-limit'
     CTF = 'agoge-ctf'
     CTF_BOARD = 'agoge-ctf-board'
     CTF_DIGEST = 'agoge-ctf-digest'

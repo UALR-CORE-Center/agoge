@@ -14,7 +14,7 @@ An existing broker VM in the shared project can be registered in the [shared ser
 
 1. Provide a native MQTT listener over TLS, typically on port 8883 with a DNS
    name and certificate trusted by Cloud Run and the publisher. For
-   browser-based headsets, optionally expose MQTT over secure WebSockets
+   browser-based headsets, expose MQTT over secure WebSockets
    (`wss://`) on the same broker using the same authentication and topic
    permissions.
 2. Enable the Mosquitto Dynamic Security plugin and initialize a writable,
@@ -48,8 +48,9 @@ Expiry Interval. See the [Mosquitto configuration reference](https://mosquitto.o
 ## Configure Digital Twin in Project Settings
 
 Open **Admin → Project Settings → Digital Twin → Edit** for the Agoge site.
-Enter the broker URL, optional headset WebSocket URL, and broker management
-username and password. Generate a random **Session credential key** of at
+Enter the broker URL and broker management username and password. Set the
+headset WebSocket URL to the broker's `wss://` listener for students using
+the browser join page. Generate a random **Session credential key** of at
 least 32 bytes once for the site, for example with `openssl rand -hex 32`.
 Keep this key stable while sessions are open. Password and key fields show
 whether a value is configured. Leave a field blank while editing to keep its
@@ -81,7 +82,7 @@ saved for the site. The cleanup token is managed by the deployment.
 | `AGOGE_MQTT_ADMIN_USERNAME` | Dynamic Security administrator username |
 | `AGOGE_MQTT_ADMIN_PASSWORD` | Dynamic Security administrator password from Secret Manager |
 | `AGOGE_MQTT_CREDENTIAL_KEY` | Stable key of at least 32 bytes from Secret Manager. Generate it once with `openssl rand -hex 32` |
-| `AGOGE_MQTT_WSS_URL` | Optional secure WebSocket URL for subscribers |
+| `AGOGE_MQTT_WSS_URL` | Secure WebSocket URL for subscribers, required for the headset browser join page |
 | `AGOGE_MQTT_CLEANUP_TOKEN` | Random bearer token from Secret Manager for the cleanup job |
 
 Grant the Cloud Run runtime identity access to the referenced secrets and pin
@@ -105,21 +106,28 @@ See [Cloud Scheduler HTTP targets](https://cloud.google.com/scheduler/docs/creat
 ## Connect a publisher and headsets
 
 1. The instructor starts a session in **Teachers → Connected Labs** or adds
-   one to a WireGuard cloud lab. Enter the students' Agoge sign-in emails
-   under **Viewer emails**.
+   one to a WireGuard cloud lab.
 2. The lab operator retrieves the publisher settings on the instructor page.
    The equipment or simulator connects with TLS certificate validation and
    publishes to a topic under the supplied `topic_root`, for example
    `<topic_root>/state`.
-3. The instructor shares the **Lab Connection ID** with students. A compatible
-   headset client uses the student's Firebase ID token for the configured
-   Agoge site and sends `POST /digital-twins/join/` with a JSON body such as
-   `{"connection_id":"10042"}`.
-4. The API returns `broker_url`, `topic_root`, `username`, `password`, and
-   `expires_at` to the authorized viewer. Use the returned TLS endpoint and a
+3. The instructor shares the site's headset join link and five-digit **Lab
+   Connection ID**. For UALR, students open
+   `https://app.agoge-labs.com/ualr/digital-twins/join/` in their headset
+   browser and enter the code. Anyone with the site's active code can join
+   as a viewer without an account.
+4. A native viewer can make the same join request to the **site API**.
+   For UALR this is `POST https://api.agoge-labs.com/ualr/digital-twins/join/`
+   with JSON `{"connection_id":"10042"}` and no Authorization header.
+   The response's `data` object contains `broker_url`, `topic_root`,
+   `username`, `password`, and `expires_at`. Use the returned TLS endpoint and a
    unique MQTT client ID on each headset. Subscribe to `<topic_root>/#` with
    the returned receive-only credentials. Leave Mosquitto’s
    `use_username_as_clientid` setting disabled to preserve the unique headset IDs.
+
+If a client receives HTTP 429 after repeated incorrect codes, pause for the
+indicated retry interval and confirm the current site and code with the
+instructor.
 
 ## Monitor a session
 
@@ -137,13 +145,14 @@ broker-side connection counts marked unavailable.
 
 To show its own activity in the monitor, the headset generates a random
 32-character lowercase hexadecimal `device_id` once per installation and
-includes it in the join request. The response adds `session_id` and `client_id`.
-Use the returned `client_id` for MQTT. After a successful subscription, send
-this HTTPS request with the approved viewer's current Firebase ID token.
+includes it in the join request. The response adds `session_id`, `client_id`,
+and `receipt_token`. Use the returned `client_id` for MQTT. After a successful
+subscription, report activity to the site API with the receipt token for this
+headset and session.
 
 ```http
 POST /digital-twins/<session_id>/receipt/
-Authorization: Bearer <Firebase ID token>
+Authorization: Bearer <receipt_token returned by join>
 Content-Type: application/json
 
 {"device_id":"<same device_id used to join>","state":"connected"}
@@ -159,11 +168,10 @@ Content-Type: application/json
 
 ### Verify with two viewers
 
-Start a short Digital Twin Only session with an approved viewer and connect
-the lab publisher. With the monitor open, run two headsets or two instances of
-the test viewer from the repository root. Each run registers a distinct test
-device and prompts for an approved viewer's Firebase ID token.
-Use the site's API base URL, including its site path.
+Start a short Digital Twin Only session and connect the lab publisher. With
+the monitor open, enter the same code on two headsets, or run two instances
+of the test viewer from the repository root. Each run registers a distinct
+test device. Use the site's API base URL, including its site path.
 
 ```sh
 python -m tools.functional_tests.digital_twin_headset \
