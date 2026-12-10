@@ -12,6 +12,9 @@ import pytest
 from build_files.server_config.shared_wireguard import hub_agent as hub
 
 
+BOOT_ID = '2df06bc5-fd13-4bdc-b0cc-1f962835afa3'
+
+
 def key(byte):
     return base64.b64encode(bytes([byte]) * 32).decode()
 
@@ -61,9 +64,12 @@ class Kernel:
                 assert args[6] in ns['interfaces']
                 assert args[7] == '/dev/stdin'
                 ns['config'] = data
-            elif args[-1] == 'latest-handshakes':
+            elif args[-1] in ('latest-handshakes', 'transfer'):
                 keys = [line.split(' = ')[1] for line in ns['config'].splitlines() if line.startswith('PublicKey')]
-                return f'{keys[0]}\t960\n{keys[1]}\t980'
+                if args[-1] == 'latest-handshakes':
+                    return f'{keys[0]}\t960\n{keys[1]}\t980'
+                cloud, physical = ns.get('rx', (320, 640))
+                return f'{keys[1]}\t{physical}\t32\n{keys[0]}\t{cloud}\t64'
             else:
                 raise AssertionError(args)
         elif args[:2] == ('ip', '-n'):
@@ -87,6 +93,9 @@ class Kernel:
 def relay(tmp_path, monkeypatch):
     kernel = Kernel()
     monkeypatch.setattr(hub, 'RUN_DIR', tmp_path)
+    boot_id_path = tmp_path / 'boot-id'
+    boot_id_path.write_text(BOOT_ID + '\n', encoding='ascii')
+    monkeypatch.setattr(hub, 'BOOT_ID_PATH', boot_id_path)
     monkeypatch.setattr(hub, 'apply', Mock(return_value=(key(1), key(2), 51820)))
     monkeypatch.setattr(hub, 'read_links', Mock(return_value={'revision': 'b' * 64, 'links': [pair(), pair(1)]}))
     monkeypatch.setattr(hub, 'publish_status', Mock())
@@ -111,10 +120,24 @@ def test_identical_lab_cidrs_are_routed_inside_distinct_namespaces(tmp_path, rel
         assert 'ip daddr 192.168.5.0/24 ct state new,established,related accept' in ns['filter']
         assert 'ip saddr 192.168.5.0/24 ip daddr { 10.0.0.0/24, 10.1.2.0/24 } ct state established,related accept' in ns['filter']
     report = hub.publish_status.call_args.args[0]
-    assert report == {'revision': 'b' * 64, 'refreshed_at': 1000, 'public_key': key(2), 'links': [
-        {'port': port, 'cloud_handshake': 960, 'physical_handshake': 980} for port in (52000, 52001)
+    assert report == {'revision': 'b' * 64, 'refreshed_at': 1000, 'public_key': key(2), 'boot_id': BOOT_ID, 'links': [
+        {'port': port, 'cloud_handshake': 960, 'physical_handshake': 980,
+         'cloud_received_bytes': 320, 'physical_received_bytes': 640} for port in (52000, 52001)
     ]}
     assert key(1) not in json.dumps(report)
+
+
+def test_report_tracks_received_keepalives_without_a_new_handshake(tmp_path, relay):
+    hub.refresh(tmp_path)
+    relay_namespace = next(name for name in relay.spaces if name.startswith('agoge-hub-52000-'))
+    relay.spaces[relay_namespace]['rx'] = (320, 672)
+    hub.refresh(tmp_path)
+    report = hub.publish_status.call_args.args[0]
+    cloud, other = report['links']
+    assert report['boot_id'] == BOOT_ID
+    assert cloud['physical_received_bytes'] == 672
+    assert other['physical_received_bytes'] == 640
+    assert cloud['physical_handshake'] == other['physical_handshake'] == 980
 
 
 def test_renew_replace_expire_and_revoke_are_scoped(tmp_path, relay):

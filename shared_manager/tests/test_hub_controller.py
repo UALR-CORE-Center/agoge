@@ -1,8 +1,9 @@
 """Offline control-plane and data-plane contract tests for overlapping community labs."""
 import base64
 from copy import deepcopy
+from datetime import datetime, timezone
 import json
-import time
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -45,7 +46,7 @@ class FakeRegistry:
 
 
 class Compute:
-    def __init__(self):
+    def __init__(self, clock):
         self.vm = dict(status='TERMINATED', labels={'agoge-role': 'wireguard-hub'},
                        metadata=dict(fingerprint='abcd', items=[
                            dict(key='enable-guest-attributes', value='TRUE'),
@@ -53,6 +54,9 @@ class Compute:
         self.power = []
         self.writes = 0
         self.applied = True
+        self.telemetry = True
+        self.clock = clock
+        self.counters = {}
 
     def instances(self):
         return self
@@ -68,16 +72,17 @@ class Compute:
 
     @property
     def manifest(self):
-        return json.loads(next(i['value'] for i in self.vm['metadata']['items'] if i['key'] == control.METADATA_KEY))
+        value = next((i['value'] for i in self.vm['metadata']['items'] if i['key'] == control.METADATA_KEY), None)
+        return json.loads(value) if value else dict(revision='', links=[])
 
     def start(self, **kwargs):
         assert self.manifest['links']
         self.vm['status'] = 'RUNNING'
+        self.vm['lastStartTimestamp'] = datetime.fromtimestamp(self.clock(), tz=timezone.utc).isoformat()
         self.power.append('start')
         return Mock()
 
     def stop(self, **kwargs):
-        assert not self.manifest['links']
         self.vm['status'] = 'TERMINATED'
         self.power.append('stop')
         return Mock()
@@ -85,21 +90,27 @@ class Compute:
     def getGuestAttributes(self, queryPath, **kwargs):
         assert queryPath == 'agoge-hub/status'
         payload = dict(revision=self.manifest['revision'] if self.applied else 'stale',
-                       public_key=key(77), refreshed_at=int(time.time()),
+                       public_key=key(77), refreshed_at=int(self.clock()),
                        links=[dict(port=x['port'], cloud_handshake=0, physical_handshake=0)
-                              for x in self.manifest['links']])
+                              for x in self.manifest['links'] if x['expires'] > self.clock()])
+        if self.telemetry:
+            payload['boot_id'] = f'00000000-0000-4000-8000-{self.power.count("start") + 1:012}'
+            for row in payload['links']:
+                cloud, physical = self.counters.get(row['port'], (0, 0))
+                row.update(cloud_received_bytes=cloud, physical_received_bytes=physical)
         return Mock(execute=lambda: {'queryValue': {'items': [
             {'namespace': 'agoge-hub', 'key': 'status', 'value': json.dumps(payload)}]}})
 
 
 @pytest.fixture
-def env():
+def env(monkeypatch):
     now = [1000]
     clock = lambda: now[0]
     def wait(seconds):
         now[0] += seconds
     db = FakeRegistry()
-    api = Compute()
+    api = Compute(clock)
+    monkeypatch.setattr(hub_status, 'time', SimpleNamespace(time=clock))
     target = Target('wireguard', 'central', 'us-central1-a', 'agoge-wireguard-hub')
     machine = control.Machine(target, api, clock, wait)
     hub = control.Hub(validate_sites([site(1), site(2)]), db, machine, clock)
@@ -110,8 +121,8 @@ def env():
     return invoke, db.state, api, now, hub
 
 
-def test_overlapping_sites_first_on_last_off_without_resetting_other_labs(env):
-    invoke, state, api, _, _ = env
+def test_overlapping_sites_keep_hub_running_until_idle(env):
+    invoke, state, api, now, _ = env
     invoke('acquire')
     invoke('acquire')
     assert api.writes == 1 and len(state['hub_links']) == 1
@@ -125,10 +136,79 @@ def test_overlapping_sites_first_on_last_off_without_resetting_other_labs(env):
     assert api.manifest['links'][0]['cloud_key'] == link(2)['cloud_key']
     invoke('release', 2)
     invoke('reconcile')
+    assert api.power == ['start'] and not api.manifest['links']
+    now[0] += control.IDLE_SECONDS - 1
+    invoke('reconcile')
+    assert api.power == ['start']
+    now[0] += 1
+    invoke('reconcile')
     assert api.power == ['start', 'stop']
     assert state['hub_links'] == {} and not state['hub_pending']
     assert state['revision'] == 11 and state['mqtt'] == 'unchanged'
     assert dict(key='startup-script', value='keep this') in api.vm['metadata']['items']
+
+
+@pytest.mark.parametrize('counters', [(64, 0), (0, 64)])
+def test_either_peer_keepalive_delays_shutdown_until_full_idle_window(env, counters):
+    invoke, state, api, now, _ = env
+    invoke('acquire', expires=20000)
+    invoke('reconcile')
+    now[0] += control.IDLE_SECONDS - 1
+    api.counters[52001] = counters
+    invoke('reconcile')
+    assert state['hub_idle']['last_activity_at'] == now[0]
+    now[0] += control.IDLE_SECONDS - 1
+    invoke('reconcile')
+    assert api.power == ['start']
+    now[0] += 1
+    invoke('reconcile')
+    assert api.power == ['start', 'stop']
+    assert len(state['hub_links']) == 1
+
+    # Neither a maintenance heartbeat nor a scheduler tick wakes the hub.
+    invoke('refresh', expires=20000)
+    invoke('reconcile')
+    assert api.power == ['start', 'stop']
+    invoke('acquire', expires=20000)
+    assert api.power == ['start', 'stop', 'start']
+    invoke('reconcile')
+    assert state['hub_idle']['last_activity_at'] == now[0]
+
+
+def test_existing_running_hub_with_no_leases_stops_after_healthy_idle(env):
+    invoke, state, api, now, _ = env
+    api.vm['status'] = 'RUNNING'
+    invoke('reconcile')
+    assert state['hub_idle']['received'] == {}
+    now[0] += control.IDLE_SECONDS
+    invoke('reconcile')
+    assert api.power == ['stop']
+
+
+def test_missing_counter_telemetry_never_stops_the_hub(env):
+    invoke, state, api, now, _ = env
+    api.vm['status'] = 'RUNNING'
+    invoke('reconcile')
+    observed = deepcopy(state['hub_idle'])
+    api.telemetry = False
+    now[0] += 3 * 3600
+    invoke('reconcile')
+    assert state['hub_idle'] == observed
+    assert not api.power and api.vm['status'] == 'RUNNING'
+
+
+def test_previous_boot_report_is_never_used_before_current_telemetry(env, monkeypatch):
+    invoke, state, api, now, hub = env
+    api.vm['status'] = 'RUNNING'
+    invoke('reconcile')
+    now[0] += control.IDLE_SECONDS + 2
+    before_restart = api.getGuestAttributes('agoge-hub/status').execute()
+    api.vm['lastStartTimestamp'] = datetime.fromtimestamp(now[0] + 1, tz=timezone.utc).isoformat()
+    now[0] += 5
+    monkeypatch.setattr(api, 'getGuestAttributes', Mock(return_value=Mock(execute=lambda: before_restart)))
+    assert hub.machine.observe() == ('RUNNING', {})
+    invoke('reconcile')
+    assert not api.power
 
 
 def test_stale_stop_refresh_and_delayed_first_in_cannot_reopen_or_displace(env):
@@ -142,7 +222,7 @@ def test_stale_stop_refresh_and_delayed_first_in_cannot_reopen_or_displace(env):
     invoke('release')
     invoke('refresh', expires=9999)
     assert len(state['hub_links']) == 1 and api.manifest['links'][0]['expires'] == 2000
-    assert api.power == ['start', 'stop', 'start']
+    assert api.power == ['start']
 
 
 def test_expiry_heartbeat_and_removed_site_reconcile(env):
@@ -152,14 +232,19 @@ def test_expiry_heartbeat_and_removed_site_reconcile(env):
     now[0] = 2100
     invoke('reconcile')
     assert len(state['hub_links']) == 1 and api.power == ['start']
+    invoke('reconcile')
     now[0] = 7000
     invoke('refresh', 2, expires=100000)
     assert api.manifest['links'][0]['expires'] == 7000 + control.HEARTBEAT_LIMIT
     now[0] += control.HEARTBEAT_LIMIT + 1
     invoke('reconcile')
+    invoke('reconcile')
     assert api.power[-1] == 'stop'
     invoke('acquire', 2, session='z'*32, expires=100000)
     hub.sites.clear()
+    invoke('reconcile')
+    invoke('reconcile')
+    now[0] += control.IDLE_SECONDS
     invoke('reconcile')
     assert api.power == ['start', 'stop'] * 2
 
@@ -193,14 +278,18 @@ def test_partial_failure_retries_guest_confirmation_without_duplicate_start(env)
     assert list(state['hub_links'].values())[0]['phase'] == 'active'
 
 
-def test_interrupted_last_stop_retries_even_when_registry_is_empty(env):
-    invoke, state, api, _, _ = env
+def test_interrupted_link_release_repairs_manifest_and_keeps_hub_on(env):
+    invoke, state, api, now, _ = env
     invoke('acquire')
     api.vm['labels'] = {}
     with pytest.raises(control.Unavailable):
         invoke('release')
     assert state['hub_pending'] and not state['hub_links'] and 'stop' not in api.power
     api.vm['labels'] = {'agoge-role': 'wireguard-hub'}
+    invoke('reconcile')
+    invoke('reconcile')
+    assert api.power == ['start'] and not api.manifest['links']
+    now[0] += control.IDLE_SECONDS
     invoke('reconcile')
     assert api.power == ['start', 'stop'] and not state['hub_pending']
 
@@ -354,7 +443,7 @@ def test_tenant_to_guest_pairing_contract(monkeypatch, env):
     for email, client, lease in sessions:
         monkeypatch.setattr(tenant.id_token, 'fetch_id_token', Mock(return_value=email))
         client.release(lease)
-    assert api.power == ['start', 'stop']
+    assert api.power == ['start']
     assert not validate_links(api.manifest, key(77), 51820, now[0])[1]
 
 

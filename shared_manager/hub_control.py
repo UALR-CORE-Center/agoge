@@ -1,5 +1,6 @@
 """Serialized desired state for one shared VM, with one lease per community Unit."""
 
+from datetime import datetime
 import hashlib
 import json
 import math
@@ -17,6 +18,7 @@ from .physical_labs import LABS_FIELD, authorized_sites, validate_tenants
 METADATA_KEY = 'agoge-hub-links'
 LOCK_SECONDS = 210
 APPLY_SECONDS = 135
+IDLE_SECONDS = 30 * 60
 # Tenant maintenance renews active links. Bound the lifetime of an orphaned
 # connection even when the original course expiration is months away.
 HEARTBEAT_LIMIT = 3 * 3600
@@ -69,6 +71,42 @@ def desired(links):
     if len(value.encode()) > 240 * 1024:
         raise Conflict('The shared hub has reached its link limit.')
     return revision, value
+
+
+def idle_sample(previous, report, revision, links, now):
+    """Observe only fresh counters for the guest's running boot and manifest."""
+    boot = report.get('boot_id')
+    sampled = report.get('refreshed_at')
+    if (not boot or report.get('revision') != (revision or '')
+            or type(sampled) not in (int, float) or not -10 <= now - sampled <= 60):
+        return None
+    active = {row['port']: row['session'] for row in links.values()}
+    pairs = report.get('links', [])
+    if len(pairs) != len(active) or {row['port'] for row in pairs} != active.keys():
+        return None
+    received = {
+        active[row['port']]: [row.get('cloud_received_bytes'), row.get('physical_received_bytes')]
+        for row in pairs
+    }
+    if any(type(value) is not int or value < 0 for counters in received.values() for value in counters):
+        return None
+    same_boot = previous.get('boot_id') == boot
+    if same_boot and sampled <= previous['sampled_at']:
+        return None
+    sampled = min(sampled, now)
+    last_activity = previous.get('last_activity_at', sampled) if same_boot else sampled
+    if same_boot:
+        previous_counters = previous.get('received', {})
+        # Counter decreases imply an interface recreation, so allow the new
+        # interface a full idle window even if its counters have reset to zero.
+        if any(counters != previous_counters.get(session, [0, 0])
+               for session, counters in received.items()):
+            last_activity = max(last_activity, sampled)
+    last_handshake = max((row[name] for row in pairs
+                          for name in ('cloud_handshake', 'physical_handshake')
+                          if 0 < row[name] <= sampled), default=0)
+    return {'boot_id': boot, 'sampled_at': sampled, 'received': received,
+            'last_activity_at': max(last_activity, last_handshake)}
 
 
 class Registry:
@@ -188,8 +226,10 @@ class Hub:
                 if type(expires) not in (int, float) or not math.isfinite(expires) or int(expires) <= self.clock():
                     raise ValueError('Invalid lab expiry.')
         token = uuid.uuid4().hex
+        previous = {}
 
         def claim(state):
+            nonlocal previous
             now = int(self.clock())
             original = state.get('hub_links', {})
             projects = {row['project'] for row in original.values()}
@@ -217,6 +257,7 @@ class Hub:
                 return None
             links = {k: v for k, v in original.items() if v['expires'] > now and self._authorized(sites, v)}
             closed = {k: v for k, v in state.get('hub_closed', {}).items() if v > now}
+            idle = state.get('hub_idle', {})
             if action != 'reconcile':
                 current = links.get(key)
                 matched = current and current['session'] == generation
@@ -224,6 +265,8 @@ class Hub:
                     # A delayed last-out or a retry can only retire the exact generation it owns.
                     if matched:
                         del links[key]
+                        if idle:
+                            idle = dict(idle, last_activity_at=now)
                     closed[generation] = now + 3600
                 elif action == 'refresh' and not matched:
                     return None
@@ -245,20 +288,32 @@ class Hub:
                         return None  # Coalesce the routine tenant maintenance ticks.
                     links[key] = dict(incoming, unit_id=unit, session=generation, updated_at=now,
                                       phase=(current or {}).get('phase', 'starting'), expires=expiry)
-            if not links and not original and not state.get('hub_pending'):
+                    if action == 'acquire' and not matched and idle:
+                        idle = dict(idle, last_activity_at=now)
+            if action != 'reconcile' and not links and not original and not state.get('hub_pending'):
                 return {'hub_closed': closed} if closed != state.get('hub_closed', {}) else None
             revision, _ = desired(links)
+            previous = {'revision': state.get('hub_revision'), 'links': original, 'idle': idle}
             return dict(hub_links=links, hub_closed=closed, hub_busy=token, hub_busy_until=now+LOCK_SECONDS,
-                        hub_revision=revision, hub_pending=True, hub_updated_at=now)
+                        hub_revision=revision, hub_pending=True, hub_updated_at=now, hub_idle=idle)
 
         patch = self.registry.change(claim)
         if not patch or 'hub_busy' not in patch:
             return
         links = patch['hub_links']
         report = {}
+        sample = None
         failure = True
         try:
-            report = self.machine.apply(links, patch['hub_busy_until'] - 30)
+            stop = False
+            if action == 'reconcile':
+                status, observed = self.machine.observe()
+                if status == 'RUNNING':
+                    sample = idle_sample(
+                        previous['idle'], observed, previous['revision'], previous['links'], self.clock(),
+                    )
+                    stop = sample is not None and sample['sampled_at'] - sample['last_activity_at'] >= IDLE_SECONDS
+            report = self.machine.apply(links, patch['hub_busy_until'] - 30, start=action == 'acquire', stop=stop)
             failure = False
         finally:
             def finish(state):
@@ -266,10 +321,11 @@ class Hub:
                     raise Busy()
                 changes = dict(hub_busy=None, hub_busy_until=0, hub_updated_at=int(self.clock()),
                                hub_pending=failure, hub_error='Hub synchronization pending' if failure else None)
-                if not failure:
+                if sample is not None:
+                    changes['hub_idle'] = sample
+                if not failure and report:
                     changes['hub_links'] = {k: dict(v, phase='active') for k, v in links.items()}
-                    if links:
-                        changes['hub_public_key'] = report['public_key']
+                    changes['hub_public_key'] = report['public_key']
                 return changes
             self.registry.change(finish)
 
@@ -281,19 +337,31 @@ class Machine:
         self.scope = dict(project=target.project, zone=target.zone, instance=target.instance)
 
     def observe(self):
-        vm = self.client.instances().get(**self.scope, fields='labels,status').execute()
+        vm = self.client.instances().get(**self.scope, fields='labels,status,lastStartTimestamp').execute()
         if vm.get('labels', {}).get('agoge-role') != 'wireguard-hub':
             raise Unavailable('Unverified WireGuard instance.')
         status = vm['status']
-        return status, read_status(self.target, self.client) if status == 'RUNNING' else {}
+        return status, self._running_report(vm) if status == 'RUNNING' else {}
 
-    def apply(self, links, fence):
+    def _running_report(self, vm):
+        report = read_status(self.target, self.client)
+        started = vm.get('lastStartTimestamp')
+        if started and report:
+            try:
+                boot = datetime.fromisoformat(started.replace('Z', '+00:00'))
+                if boot.tzinfo is None or report['refreshed_at'] < int(boot.timestamp()):
+                    return {}
+            except (ValueError, AttributeError, OverflowError):
+                return {}
+        return report
+
+    def apply(self, links, fence, *, start=False, stop=False):
         deadline = min(fence, self.clock() + APPLY_SECONDS)
         revision, value = desired(links)
         instances = self.client.instances()
         requested = set()
         while self.clock() < deadline:
-            vm = instances.get(**self.scope, fields='id,status,labels,metadata').execute()
+            vm = instances.get(**self.scope, fields='id,status,labels,metadata,lastStartTimestamp').execute()
             if vm.get('labels', {}).get('agoge-role') != 'wireguard-hub':
                 raise Unavailable('Unverified WireGuard instance.')
             status = vm['status']
@@ -311,18 +379,20 @@ class Machine:
                                 'items': [{'key': k, 'value': v} for k, v in items.items()]}
                         instances.setMetadata(**self.scope, body=body).execute()
                         requested.add('metadata')
-                elif not links and status == 'TERMINATED':
-                    return {}
-                elif not links:
-                    if 'stop' not in requested:
-                        instances.stop(**self.scope).execute()
-                        requested.add('stop')
                 elif status == 'TERMINATED':
+                    if not start or not links:
+                        return {}
                     if 'start' not in requested:
                         instances.start(**self.scope).execute()
                         requested.add('start')
+                elif stop:
+                    if 'stop' not in requested:
+                        instances.stop(**self.scope).execute()
+                        requested.add('stop')
+                elif not links:
+                    return {}
                 else:
-                    report = read_status(self.target, self.client)
+                    report = self._running_report(vm)
                     if report.get('revision') == revision:
                         if any(v['hub_public_key'] != report['public_key'] for v in links.values()):
                             raise Unavailable('Unexpected hub public key.')

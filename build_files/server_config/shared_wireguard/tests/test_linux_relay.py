@@ -95,6 +95,17 @@ def isolated_child():
                 if time.monotonic() >= deadline:
                     raise RuntimeError('All four real WireGuard handshakes are required.')
                 time.sleep(1)
+            initial = {row['port']: row for row in observed}
+            deadline = time.monotonic() + 5
+            while True:
+                hub.refresh(state)
+                observed = publish.call_args.args[0]['links']
+                if all(row[key] > initial[row['port']][key] for row in observed
+                       for key in ('cloud_received_bytes', 'physical_received_bytes')):
+                    break
+                if time.monotonic() >= deadline:
+                    raise RuntimeError('Keepalives should advance counters before any lab traffic.')
+                time.sleep(1)
             with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
                 def check(i):
                     assert ping(f'cloud{i}', equipment[i]), 'Assigned equipment was unreachable'

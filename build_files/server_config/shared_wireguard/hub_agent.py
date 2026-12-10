@@ -15,10 +15,12 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from uuid import UUID
 
 
 STATE = Path("/etc/agoge-wireguard-hub")
 RUN_DIR = Path("/run")
+BOOT_ID_PATH = Path("/proc/sys/kernel/random/boot_id")
 INTERFACE = "wg-agoge-hub"
 PRIVATE_RANGES = tuple(map(ipaddress.IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
 
@@ -310,12 +312,28 @@ def create_pair(namespace, link, private_key):
 
 def pair_status(namespace, link):
     device = f"agwg{link['port']}"
-    output = run("ip", "netns", "exec", namespace, "wg", "show", device, "latest-handshakes")
-    handshakes = dict(line.split() for line in output.splitlines())
-    if set(handshakes) != {link["cloud_key"], link["physical_key"]}:
+    inspect = ("ip", "netns", "exec", namespace, "wg", "show", device)
+    handshakes = dict(line.split() for line in run(*inspect, "latest-handshakes").splitlines())
+    # Linux WireGuard adds received keepalives to each peer's transfer
+    # counter. Plaintext interface counters miss empty transport packets.
+    received = {key: int(rx) for key, rx, _ in
+                (line.split() for line in run(*inspect, "transfer").splitlines())}
+    cloud = link["cloud_key"]
+    physical = link["physical_key"]
+    if handshakes.keys() != {cloud, physical} or received.keys() != handshakes.keys():
         raise ValueError("unexpected relay peers")
-    return {"port": link["port"], "cloud_handshake": int(handshakes[link["cloud_key"]]),
-            "physical_handshake": int(handshakes[link["physical_key"]])}
+    return {
+        "port": link["port"],
+        "cloud_handshake": int(handshakes[cloud]),
+        "physical_handshake": int(handshakes[physical]),
+        "cloud_received_bytes": received[cloud],
+        "physical_received_bytes": received[physical],
+    }
+
+
+def read_boot_id():
+    # The kernel changes this ID whenever counters reset after a VM reboot.
+    return str(UUID(BOOT_ID_PATH.read_text(encoding="ascii").strip()))
 
 
 def refresh(state):
@@ -345,7 +363,7 @@ def refresh(state):
                 raise
         try:
             publish_status({"revision": revision, "public_key": public_key, "links": links,
-                            "refreshed_at": int(time.time())})
+                            "refreshed_at": int(time.time()), "boot_id": read_boot_id()})
         except urllib.error.HTTPError as error:
             # An older manually managed hub can have guest attributes disabled.
             if manifest is not None or error.code not in (403, 404):
