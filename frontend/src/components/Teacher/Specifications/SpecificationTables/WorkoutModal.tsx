@@ -65,6 +65,7 @@ export const WorkoutModal: React.FC<WorkoutModalProps> = (props) => {
     const [displayedCourses, setDisplayedCourses] = useState([{ value: '', label: '-- Select a LMS --' }]);
     const [displayedCodes, setDisplayedCodes] = useState([{ value: '', label: '-- Select a Course Code --' }]);
     const [remotePeerId, setRemotePeerId] = useState("");
+    const [viaHub, setViaHub] = useState(false);
     const [remoteNetworkCidr, setRemoteNetworkCidr] = useState("");
     const [remotePeersAvailable, setRemotePeersAvailable] = useState(false);
     const [studentImage, setStudentImage] = useState("");
@@ -260,11 +261,15 @@ export const WorkoutModal: React.FC<WorkoutModalProps> = (props) => {
                 >
                     {wireguardLab && <WireGuardRemotePeerSelector open={open} value={remotePeerId}
                         onChange={setRemotePeerId} onAvailabilityChange={setRemotePeersAvailable}
-                        onPeerChange={peer => setRemoteNetworkCidr(peer?.remote_network_cidr || "")} />}
+                        onPeerChange={peer => {
+                            setRemoteNetworkCidr(peer?.remote_network_cidr || "");
+                            setViaHub(!!peer?.hub_port);
+                        }} />}
                     {wireguardLab && <TextField label="Remote LAN for this lab (IPv4 CIDR)"
-                        value={remoteNetworkCidr} disabled={!remotePeerId} margin="normal"
+                        value={remoteNetworkCidr} disabled={!remotePeerId || viaHub} margin="normal"
                         onChange={event => setRemoteNetworkCidr(event.target.value)}
-                        helperText="Defaults to the remote lab's registered LAN. Changing this value affects this Agoge lab only; the server checks network overlap." />}
+                        helperText={viaHub ? "The shared hub uses the physical lab’s registered network."
+                            : "Defaults to the registered LAN. Changing it applies only to this cloud lab."} />}
                     {managedWireguardLab && <WireGuardStudentImageSelector open={open} value={studentImage}
                         onChange={setStudentImage} onAvailabilityChange={setStudentImagesAvailable} />}
                     {canBuildAssessmentTest && <FormGroup>

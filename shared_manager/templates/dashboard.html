@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% block main %}
+<div class="heading">
+  <div><h1>Child sites</h1><p>Application health, lab deployments, and usage across {{ project }}</p></div>
+  <a class="button secondary" href="{{ url_for('dashboard') }}">Refresh status</a>
+</div>
+{% if sites %}
+<div class="table-wrap" role="region" aria-label="Child site status" tabindex="0">
+  <table>
+    <thead><tr><th scope="col">Site</th><th scope="col">Status</th><th scope="col">Version</th>
+      <th scope="col">Deployed labs</th><th scope="col">Month to date</th>
+      <th scope="col">Administrator</th><th scope="col">Build issues</th></tr></thead>
+    <tbody>
+    {% for site in sites %}
+      <tr>
+        <th scope="row">
+          {% if site.url %}<a href="{{ site.url }}">{{ site.name }}</a>{% else %}{{ site.name }}{% endif %}
+          <small>{{ site.project }}</small>
+          {% if site.unavailable %}<small>Unavailable: {{ site.unavailable|join(', ') }}</small>{% endif %}
+        </th>
+        <td><span class="status {{ 'running' if site.status|lower in ('ready', 'healthy') }}">{{ site.status }}</span></td>
+        <td>
+          {% set source = site.release_details|default({}) %}
+          {% set report = releases_by_project.get(site.project, {}) %}
+          {% set baseline = source.get('release') or source.get('commit', '')[:12] %}
+          {% set matches_full_release = site.version and site.version == baseline %}
+          {% set matching_report = matches_full_release and source.get('commit') and source.get('commit') == report.get('commit') %}
+          {{ (report.get('release') if matching_report else none) or site.version or 'Unavailable' }}
+          {% if matches_full_release %}
+            {% set revision = report if matching_report and report.get('git_date') else source %}
+            {% if revision.get('git_date') %}<small>{{ revision.git_date_label }} {{ revision.git_date }} UTC</small>{% endif %}
+          {% endif %}
+          {% if site.component_versions %}
+            <details><summary>Components</summary>
+              {% for label, version in site.component_versions.items() %}
+                <small>{{ label }} · {{ version or 'Unavailable' }}</small>
+              {% endfor %}
+            </details>
+          {% endif %}
+        </td>
+        <td>{{ site.deployed_labs if site.deployed_labs is not none else 'Unavailable' }}</td>
+        <td>
+          {% if site.estimated_cost_usd is not none %}<strong>${{ '%.2f'|format(site.estimated_cost_usd) }}</strong>{% else %}Unavailable{% endif %}
+          {% if site.runtime_hours is not none %}<small>{{ '%.1f'|format(site.runtime_hours) }} recorded hours</small>{% endif %}
+          {% if site.priced_runtime_hours is defined and site.priced_runtime_hours is not none and site.runtime_hours is not none and site.priced_runtime_hours < site.runtime_hours %}
+            <small>Rates available for {{ '%.1f'|format(site.priced_runtime_hours) }} hours</small>
+          {% endif %}
+        </td>
+        <td>{{ site.admin_email or 'Unavailable' }}</td>
+        <td>
+          {% if site.quota_hold %}<span class="status issue">Quota hold</span>{% endif %}
+          {% if site.active_incidents is not none and site.active_incidents %}<span class="status issue">{{ site.active_incidents }} open</span>{% endif %}
+          {% if site.quota_incidents is not none and site.quota_incidents %}<small>{{ site.quota_incidents }} recent quota issues</small>{% endif %}
+          {% if site.incidents %}
+            <details><summary>Recent issues</summary><ul class="issue-list">
+              {% for incident in site.incidents %}
+                <li>{{ incident.category }} · {{ incident.status }}<small>{{ incident.occurred_at|utc_time }}</small></li>
+              {% endfor %}
+            </ul></details>
+          {% elif site.active_incidents is none and not site.quota_hold %}Unavailable
+          {% elif not site.quota_hold %}No recent issues{% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+<p class="muted">Month-to-date estimates use recorded runtime and configured hourly rates. Google Cloud billing may differ.</p>
+{% elif sites is none %}
+<section class="empty" role="alert"><h2>Child site inventory unavailable</h2><p>Refresh status to try again.</p></section>
+{% else %}
+<section class="empty"><h2>No child sites</h2><p>Child sites appear here after they are registered in the application hub.</p></section>
+{% endif %}
+{% with sites=site_releases %}{% include "site_releases.html" %}{% endwith %}
+{% endblock %}

@@ -457,7 +457,8 @@ def test_wireguard_delete_retains_address_when_vm_deletion_is_not_confirmed():
     result = manager.delete()
 
     assert result is False
-    manager.state_manager.state_transition.assert_any_call(ServerStates.BROKEN)
+    # Incomplete teardown stays retryable and must block delayed starts.
+    manager.state_manager.state_transition.assert_called_once_with(ServerStates.DELETING)
     manager._mark_wireguard_endpoint_error.assert_called_once_with()
     manager._release_reserved_external_addresses.assert_not_called()
     manager._release_wireguard_endpoint.assert_not_called()
@@ -494,7 +495,8 @@ def test_wireguard_delete_retains_address_when_dns_deletion_fails():
         resource_name="unit-123-wireguard",
         wait=True,
     )
-    manager.state_manager.state_transition.assert_any_call(ServerStates.BROKEN)
+    # Incomplete teardown stays retryable and must block delayed starts.
+    manager.state_manager.state_transition.assert_called_once_with(ServerStates.DELETING)
     manager._mark_wireguard_endpoint_error.assert_called_once_with()
     manager._release_reserved_external_addresses.assert_not_called()
     manager._release_wireguard_endpoint.assert_not_called()

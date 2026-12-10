@@ -44,17 +44,28 @@ class EnvironmentVariables:
         self.env = self.db.get(collection_name=DbCollections.ADMIN_INFO, doc_id=ADMIN_INFO_DOCUMENT) or {}
         self.secret_client = secretmanager.SecretManagerServiceClient()
 
-    def run(self):
+    def run(self, *, application_hub=False):
+        # The legacy shared maintenance command also uses this editor. Only
+        # tenant deployments use local application users or sign-in secrets.
+        excluded = set()
+        if application_hub:
+            excluded = {'admin_email', 'api_key', 'firebase_auth_domain', 'firebase_auth_subdomain',
+                        'jwt_private_key', 'jwt_public_key'}
+            print('The application hub uses Google IAP. Manage access with setup.py shared-servers --admin.')
         reply = str(input(f"Do you want to update a specific environment variable or ALL environmental variables "
                           f"for {self.project}? [s]pecific/[A]ll ")).upper()
         if reply in ["S", "SPECIFIC"]:
-            print('Use shared_api_secrets to configure SendGrid, OpenAI, and Shodan key sources.\n'
-                  f'Use api_key to replace the Firebase Web API key for {self.project}; it must belong to this child.\n'
-                  'Firebase checklist: docs/operations/firebase-authentication.md\n'
-                  'Use ctf_enabled to turn the CTF game master on or off; enabling creates ctf_flag_seed once.\n'
-                  'Legacy domain overrides remain editable here for existing deployments.')
+            if not application_hub:
+                print('Use shared_api_secrets to configure SendGrid, OpenAI, and Shodan key sources.\n'
+                      f'Use api_key to replace the Firebase Web API key for {self.project}; it must belong to this child.\n'
+                      'Firebase checklist: docs/operations/firebase-authentication.md\n'
+                      'Use ctf_enabled to turn the CTF game master on or off; enabling creates ctf_flag_seed once.\n'
+                      'Legacy domain overrides remain editable here for existing deployments.')
             while True:
                 var = str(input(f"Which variable do you want to update? "))
+                if var in excluded:
+                    print('This setting only applies to tenant sign-in. Hub access is managed by Google IAP.')
+                    return
                 self.set_variable(var)
                 response = str(input("Would you like to set another variable? (y/N) ")).upper()
                 if not response or response == "N":
@@ -62,22 +73,24 @@ class EnvironmentVariables:
                                    data=self.env)
                     break
         else:
-            print(
-                "Configure parent_project, parent_dnszone, parent_dns_suffix, and project_path for shared hosting.\n"
-                "App URLs and DNS settings are derived from the parent; Firebase defaults to this project's firebaseapp.com domain.\n"
-                f"For api_key, use the Firebase Web app registered in {self.project}:\n"
-                f"  https://console.firebase.google.com/project/{self.project}/settings/general\n"
-                "Copy apiKey from Your apps → Web app → SDK setup and configuration → Config.\n"
-                "A Firebase key selects exactly one project; it cannot be shared with other tenants.\n"
-                "Provider, authorized-domain, and OAuth steps: docs/operations/firebase-authentication.md"
-            )
+            if not application_hub:
+                print(
+                    "Configure parent_project, parent_dnszone, parent_dns_suffix, and project_path for shared hosting.\n"
+                    "App URLs and DNS settings are derived from the parent; Firebase defaults to this project's firebaseapp.com domain.\n"
+                    f"For api_key, use the Firebase Web app registered in {self.project}:\n"
+                    f"  https://console.firebase.google.com/project/{self.project}/settings/general\n"
+                    "Copy apiKey from Your apps → Web app → SDK setup and configuration → Config.\n"
+                    "A Firebase key selects exactly one project; it cannot be shared with other tenants.\n"
+                    "Provider, authorized-domain, and OAuth steps: docs/operations/firebase-authentication.md"
+                )
             self.set_variable("project", self.project)
             self._set_region()
             self._set_zone()
             self._set_timezone()
             self._set_guacamole_variables()
             for var in self.VARIABLES + self.SECRET_VARIABLES:
-                self.set_variable(var)
+                if var not in excluded:
+                    self.set_variable(var)
 
     def ensure_wireguard_defaults(self) -> dict:
         """Backfill non-secret WireGuard settings for an existing installation.
@@ -352,7 +365,9 @@ class EnvironmentVariables:
                           f"run the project's database? Default is {self.DEFAULT_REGION}")
             region = region_options[int(reply)] if reply.isnumeric() else self.DEFAULT_REGION
 
-            command = ShellCommands.FireStore.CREATE_FIRESTORE.value.format(region=region, database=DATABASE_NAME)
+            command = ShellCommands.FireStore.CREATE_FIRESTORE.value.format(
+                project=self.project, region=region, database=DATABASE_NAME,
+            )
             print(f"Running: {command}")
             ret = subprocess.run(command, capture_output=True, shell=True)
             print(ret.stderr.decode())

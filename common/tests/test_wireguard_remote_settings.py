@@ -143,6 +143,27 @@ def test_ownership_and_selected_peer_authorization_are_checked(stopped):
     assert not stopped.secrets.versions
 
 
+def test_route_status_checks_ownership_and_current_gateway_lifecycle(stopped):
+    outsider = SimpleNamespace(is_admin=False, email='outsider@example.edu')
+    unit_id = stopped.target.id
+    with pytest.raises(Unauthorized):
+        stopped.service.lab_route_status(unit_id, outsider)
+    assert stopped.service.lab_route_status(unit_id, stopped.instructor)['gateway'] == 'idle'
+    gateway = stopped.db.collections[DbCollections.SERVER.value][f'{unit_id}-wireguard']
+    gateway['state'] = ServerStates.RUNNING.value
+    lease = stopped.service.get_lease(unit_id)
+    endpoint = stopped.db.collections[DbCollections.WIREGUARD_ENDPOINT.value][lease.endpoint_id]
+    endpoint['status'] = 'active'
+    record = stopped.db.collections[DbCollections.WIREGUARD_LEASE.value][unit_id]
+    record.update(health_timestamp=999, latest_handshake=998, service_ready=True)
+    route = stopped.service.lab_route_status(unit_id, stopped.instructor)
+    assert route == {'gateway': 'running', 'gateway_service': 'ready', 'gateway_reported_at': 999,
+                     'hub': None, 'direct_handshake': 998}
+    gateway['state'] = ServerStates.STOPPING.value
+    route = stopped.service.lab_route_status(unit_id, stopped.instructor)
+    assert route['gateway'] == 'stopping' and route['direct_handshake'] is None
+
+
 def test_student_start_between_preflight_and_commit_preserves_old_configuration(stopped):
     original = stopped.db.transaction
     old_lease = stopped.service.get_lease(stopped.target.id)

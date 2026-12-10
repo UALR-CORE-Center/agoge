@@ -12,7 +12,6 @@ class SetupCategories(Enum):
     IMAGES_AND_SPECS = 2
     ENV_AND_QUOTAS = 3
     PROJECTS = 4
-    SHARED_LAB_MANAGEMENT = 5
     BACK = 6
     EXIT = 99
 
@@ -57,9 +56,6 @@ class SetupOptions(bytes, Enum):
     PROJECT_EDIT = (15, "Edit Settings for an Existing GCP Production Project")
     PROJECT_DELETE = (16, "Delete a GCP Production Project")
     PROJECT_MAINTENANCE = (17, "Perform Maintenance Operations on a GCP Production Project")
-
-    # Shared Labs
-    SHARED_LAB_MANAGEMENT = (20, "Managed Shared Labs")
 
     # Back
     BACK = (30, "Back to Main Menu")
@@ -140,12 +136,6 @@ category_menu = {
             (SetupOptions.PROJECT_DELETE, SetupOptions.PROJECT_DELETE.description),
             (SetupOptions.PROJECT_MAINTENANCE, SetupOptions.PROJECT_MAINTENANCE.description),
             (SetupOptions.BACK, SetupOptions.BACK.description),
-        ],
-    },
-    SetupCategories.SHARED_LAB_MANAGEMENT: {
-        "label": "Shared Lab Management",
-        "options": [
-            (SetupOptions.SHARED_LAB_MANAGEMENT, SetupOptions.SHARED_LAB_MANAGEMENT.description),
         ],
     },
     SetupCategories.BACK: {

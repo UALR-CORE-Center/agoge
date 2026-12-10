@@ -23,8 +23,9 @@ class SharedLoadBalancer:
     gcloud project, grants IAM roles, or exposes the Pub/Sub function over HTTP.
     """
 
-    def __init__(self, project: str):
+    def __init__(self, project: str, *, noninteractive: bool = False):
         self.project = project
+        self.noninteractive = noninteractive
         self.env = CloudEnv(project=project)
         self.config = dict(self.env.get_env().get('shared_load_balancer') or {})
         self.services = {
@@ -194,6 +195,8 @@ class SharedLoadBalancer:
                 'Deploy/fix these resources in another terminal, or provide their actual service names. '
                 'Use names, not run.app URLs. The function is a background dependency, not an HTTP backend.'
             )
+            if self.noninteractive:
+                return False
             choice = input('[R]etry checks / [N] Enter resource names / [Enter] Defer routing: ').strip().upper()
             if choice == 'N':
                 for role, name in self.services.items():
@@ -245,6 +248,8 @@ class SharedLoadBalancer:
                     'If app/API use separate URL maps, configure their routing manually. '
                     'Entering a map confirms both hosts use it; any missing exact host rules will be added.'
                 )
+                if self.noninteractive:
+                    raise ValueError('Save the shared URL-map name in tenant setup before deploying in CI.')
                 name = input('Shared URL-map name [Enter to defer]: ').strip()
                 if not name:
                     return None
@@ -352,6 +357,9 @@ class SharedLoadBalancer:
             for host, backend in backends.items()
             for suffix, rewritten in [('', '/'), ('/', '/'), ('/__agoge_route_probe__', '/__agoge_route_probe__')]
         ]
+        self._validate_probes(candidate, probe_tests)
+
+    def _validate_probes(self, candidate, probe_tests):
         existing = candidate.get('tests', [])
         # The API allows at most 100 tests. Preserve every existing test in the
         # saved map; temporary rewrite probes are used only for validation.
@@ -365,15 +373,18 @@ class SharedLoadBalancer:
             if not response.get('loadSucceeded') or not response.get('testPassed') or response.get('loadErrors') or response.get('testFailures'):
                 raise ValueError(f'URL-map validation failed: {response}')
 
+    def _merge_routes(self, current, backends):
+        return merge_tenant_routes(current, project_path=self.path, backends=backends)
+
     def _publish(self, current: dict, backends: dict):
         for attempt in range(3):
-            candidate = merge_tenant_routes(current, project_path=self.path, backends=backends)
+            candidate = self._merge_routes(current, backends)
             changed = candidate != current
             for key in ('id', 'kind', 'creationTimestamp', 'selfLink', 'region'):
                 candidate.pop(key, None)
             self._validate(candidate, backends)
             if not changed:
-                print('The tenant routes are already configured; no URL-map update needed.')
+                print('The routes are already configured; no URL-map update needed.')
                 return
             if not candidate.get('fingerprint'):
                 raise ValueError('URL map has no fingerprint; refusing an unguarded update.')

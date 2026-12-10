@@ -62,7 +62,7 @@ operation timing still need the live workflow below.
    private LAN under **Admins → Build Manager → Remote Labs**, including its
    **Remote LAN (IPv4 CIDR)** and authorized instructor emails. Routing comes from
    that saved registration.
-6. Prepare the [project settings and permissions](wireguard-provisioning.md#deploy-this-release)
+6. Prepare the [project settings and permissions](wireguard-provisioning.md#prepare-the-tenant-deployment)
    before building. Install/enroll the [Pi client](../../build_files/server_config/wireguard_pi/README.md)
    when the physical device is available; it is not required for the cloud lifecycle test.
    Running a build locally does not enable missing APIs or grant operator IAM

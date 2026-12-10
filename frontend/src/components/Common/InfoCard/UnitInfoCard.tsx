@@ -5,6 +5,7 @@ import React, {useState} from "react";
 import {useClipboard} from "../../../hooks/useClipboard";
 import {URL_STUDENT_JOIN} from "../../../router/urls";
 import {absoluteUrl} from "../../../utilities/appContext";
+import {wireGuardHubEndpoint} from "../../../services/WireGuard/wireguard.utils";
 import {WireGuardLabStatus} from "../../Teacher/WireGuard/WireGuardLabStatus";
 import {WireGuardLabSettingsDialog} from "../../Teacher/WireGuard/WireGuardLabSettingsDialog";
 
@@ -20,6 +21,10 @@ export const UnitInfoCard: React.FC<UnitInfoCardProps> = (props) => {
     const [editingRemoteLab, setEditingRemoteLab] = useState(false);
     const [settingsSaved, setSettingsSaved] = useState(false);
     const {summary, workspace_settings, join_code, roster, wireguard_endpoint, wireguard_lease} = props.data;
+    const hubPort = wireguard_lease?.hub_port;
+    const peerEndpoint = hubPort ? wireGuardHubEndpoint(hubPort)
+        : wireguard_endpoint ? `${wireguard_endpoint.hostname.replace(/\.$/, "")}:${wireguard_endpoint.port}` : "";
+    const copyEndpointLabel = hubPort ? "Copy shared hub endpoint" : "Copy gateway DNS and port";
     const totalCapacity = workspace_settings ? workspace_settings.count : 0;
     const joinUrl = absoluteUrl(URL_STUDENT_JOIN);
     const unitId = props.buildId || props.data.id;
@@ -199,23 +204,24 @@ export const UnitInfoCard: React.FC<UnitInfoCardProps> = (props) => {
 
                         <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1 }}>
                             <Typography component="p" sx={{ fontWeight: 800, m: 0 }}>
-                                Gateway DNS:
+                                {hubPort ? "Shared hub endpoint" : "Gateway DNS:"}
                             </Typography>
                             <Typography component="span" sx={{ fontFamily: 'monospace', overflowWrap: 'anywhere', minWidth: 0 }}>
-                                {wireguard_endpoint.hostname.replace(/\.$/, "")}:{wireguard_endpoint.port}
+                                {peerEndpoint}
                             </Typography>
-                            <Tooltip title="Copy gateway DNS and port" leaveDelay={200} arrow describeChild>
+                            <Tooltip title={copyEndpointLabel} leaveDelay={200} arrow describeChild>
                                 <span>
                                     <IconButton
-                                        aria-label="Copy gateway DNS and port"
-                                        onClick={() => copy(`${wireguard_endpoint.hostname.replace(/\.$/, "")}:${wireguard_endpoint.port}`)}
+                                        aria-label={copyEndpointLabel}
+                                        onClick={() => copy(peerEndpoint)}
                                     >
                                         <CopyAll />
                                     </IconButton>
                                 </span>
                             </Tooltip>
                         </Box>
-                        <WireGuardLabStatus endpoint={wireguard_endpoint} lease={wireguard_lease} unitState={props.data.state} />
+                        <WireGuardLabStatus endpoint={wireguard_endpoint} lease={wireguard_lease}
+                            unitState={props.data.state} unitId={unitId} />
                         {settingsSaved && <Alert severity="success" sx={{my: 1}}>
                             Remote lab settings saved. They will be applied before the gateway next starts.
                         </Alert>}

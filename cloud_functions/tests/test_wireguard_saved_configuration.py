@@ -1,4 +1,5 @@
 """Saved remote settings are applied only to an authorized stopped gateway."""
+import base64
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -24,7 +25,7 @@ def saved_lease(**changes):
 def test_stopped_gateway_accepts_saved_secret_transition_and_updates_metadata_after_network():
     value = manager()
     value.compute_instance.get.return_value = existing(status='TERMINATED')
-    lease = saved_lease()
+    lease = saved_lease(hub_port=52004, hub_public_key=base64.b64encode(b'H' * 32).decode())
     service = value._wireguard_provisioning.return_value
     service.get_lease.return_value = lease
     with patch('cloud_fn_utilities.server_specific.wireguard_configuration.apply_saved_wireguard_network') as apply, \
@@ -35,6 +36,9 @@ def test_stopped_gateway_accepts_saved_secret_transition_and_updates_metadata_af
     service.configuration_applied.assert_called_once_with(UNIT, 'revision')
     metadata = value.compute_instance.replace_metadata.call_args.args[1]
     assert any(item.get('value') == lease.secret_version_name for item in metadata['items'])
+    # A stopped, pre-hub gateway has a previous script in instance metadata.
+    script = next(item['value'] for item in metadata['items'] if item['key'] == 'startup-script')
+    assert 'wg.agoge-labs.com' in script and lease.hub_public_key not in script
 
 
 @pytest.mark.parametrize('status,pending', [('RUNNING', True), ('TERMINATED', False)])

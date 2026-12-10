@@ -6,9 +6,9 @@ import threading
 import pytest
 from pydantic import ValidationError
 
-from common.exceptions import BadRequest, Conflict, NotReady, Unauthorized
+from common.exceptions import BadRequest, Conflict, NotFound, NotReady, Unauthorized
 from common.constants.states import UnitStates
-from common.models.wireguard_provisioning import WireGuardKitCreate, WireGuardHealthReport
+from common.models.wireguard_provisioning import WireGuardHubLab, WireGuardKitCreate, WireGuardHealthReport
 from common.services.wireguard_provisioning import WireGuardProvisioningService
 from common.tests.test_wireguard_endpoint_registry import _FakeDatabase
 
@@ -101,6 +101,60 @@ def test_enrollment_only_returns_token_once_and_lists_safe_records(context):
     assert context.service.list_kits(outsider) == []
     with pytest.raises(Unauthorized):
         context.service.enroll(kit_data('second', key_number=2), outsider)
+
+
+@pytest.fixture
+def hub_lab():
+    physical = kit_data(key_number=2)
+    return WireGuardHubLab(
+        kit_id='shared-sorting-line', name='Sorting line', port=52019,
+        equipment_subnet=physical['equipment_subnet'], physical_key=physical['peer_public_key'],
+        hub_public_key=kit_data(key_number=3)['peer_public_key'], available=True,
+    )
+
+
+def test_hub_lab_is_selectable_without_enrolling_a_local_device(context, hub_lab, monkeypatch):
+    context.instructor.is_authorized = True
+    monkeypatch.setattr(context.service, '_hub_labs', lambda: [hub_lab])
+    peers = context.service.list_remote_peers(context.instructor)
+    assert [peer.id for peer in peers] == ['kit-one', hub_lab.kit_id]
+    assert peers[1].managed_by_hub and peers[1].hub_available is True
+    assert hub_lab.kit_id not in context.db.collections['wireguard-kit']
+
+    target = unit(context)
+    lease = context.service.reserve(target, hub_lab.kit_id, context.instructor)
+    assert lease.hub_port == hub_lab.port
+    assert lease.peer_public_key == hub_lab.physical_key
+    assert context.secrets.payloads[target.id]['peer_public_key'] == hub_lab.hub_public_key
+    local = context.db.collections['wireguard-kit'][hub_lab.kit_id]
+    assert local['assigned_unit_id'] == target.id
+    assert 'token_digest' not in local
+    with pytest.raises(Unauthorized):
+        context.service.pi_configuration(hub_lab.kit_id, 'arbitrary-device-token')
+    with pytest.raises(Conflict, match='application hub'):
+        context.service.update_remote_peer(hub_lab.kit_id, {'name': 'Tenant override'}, context.admin)
+
+    monkeypatch.setattr(context.service, '_hub_labs', lambda: [])
+    assert [peer.id for peer in context.service.list_remote_peers(context.instructor)] == ['kit-one']
+    with pytest.raises(NotFound):
+        context.service.get_authorized_kit(hub_lab.kit_id, context.instructor)
+    # Revoking central access does not prevent the tenant from releasing its lease.
+    context.service.release(target.id)
+    assert local['assigned_unit_id'] is None
+
+
+def test_busy_hub_lab_cannot_be_assigned_or_overwrite_a_direct_peer(context, hub_lab, monkeypatch):
+    context.instructor.is_authorized = True
+    busy = hub_lab.model_copy(update={'available': False})
+    monkeypatch.setattr(context.service, '_hub_labs', lambda: [busy])
+    assert context.service.list_remote_peers(context.instructor)[1].hub_available is False
+    with pytest.raises(Conflict, match='in use'):
+        context.service.get_authorized_kit(hub_lab.kit_id, context.instructor)
+    direct = context.service.get_authorized_kit('kit-one', context.instructor)
+    conflict = hub_lab.model_copy(update={'kit_id': direct.id})
+    monkeypatch.setattr(context.service, '_hub_labs', lambda: [conflict])
+    assert [peer.id for peer in context.service.list_remote_peers(context.instructor)] == [direct.id]
+    assert context.service.get_authorized_kit(direct.id, context.instructor) == direct
 
 
 @pytest.mark.parametrize('change', [

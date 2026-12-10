@@ -83,8 +83,8 @@ class ShellCommands:
 
     class FireStore(str, Enum):
         CHECK_FIRESTORE = "gcloud firestore databases describe --project={project} --database={database}"
-        CREATE_FIRESTORE = "gcloud firestore databases create --database={database} --location={region} " \
-                           "--type=firestore-native"
+        CREATE_FIRESTORE = "gcloud firestore databases create --project={project} --database={database} " \
+                           "--location={region} --type=firestore-native"
 
     class SharedResourcePermissions(str, Enum):
         # Give a service account permission to launch from every image in the shared resource project

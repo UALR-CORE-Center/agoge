@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 import React from "react";
 import {cleanup, render, screen} from "@testing-library/react";
-import {afterEach, describe, expect, it} from "vitest";
+import {afterEach, describe, expect, it, vi} from "vitest";
 import "@testing-library/jest-dom/vitest";
 import {WireGuardLabStatus} from "./WireGuardLabStatus";
 import {WireGuardEndpoint, WireGuardLease} from "../../../services/Unit/unit.model";
 import {WorkoutStates} from "../../../types/AgogeStates";
+
+vi.mock("../../../services/WireGuard/wireguard.service", () => ({wireguardService: {getLabRouteStatus: vi.fn()}}));
 
 const endpoint: WireGuardEndpoint = {id: "10000", hostname: "wg10000.example.edu.",
     server_name: "gateway", port: 51820, status: "active"};
@@ -71,5 +73,14 @@ describe("remote lab telemetry", () => {
         expect(screen.getByText("Gateway unavailable")).toBeInTheDocument();
         expect(screen.queryByText("Gateway running")).not.toBeInTheDocument();
         expect(screen.queryByText("Remote tunnel connected")).not.toBeInTheDocument();
+    });
+
+    it("never reports a physical peer handshake based only on cloud gateway telemetry", () => {
+        render(<WireGuardLabStatus endpoint={endpoint} lease={{...lease, hub_port: 52037, hub_public_key: "public-key"}} />);
+        expect(screen.getByText("Cloud-to-hub tunnel connected")).toBeInTheDocument();
+        expect(screen.getByText(/Last hub handshake/)).toBeInTheDocument();
+        expect(screen.getByText(/verify the second link/)).toBeInTheDocument();
+        expect(screen.queryByText("Remote tunnel connected")).toBeNull();
+        expect(screen.queryByText(/Last remote peer handshake:/)).toBeNull();
     });
 });

@@ -307,10 +307,8 @@ class Unit:
                         equipment_subnet = provisioning.validate_remote_network(data['remote_network_cidr'])
                     configure_kit_topology(unit, equipment_subnet, int(self.env_dict.get('wireguard_port') or 51820))
                     endpoint_registry = self._allocate_wireguard_endpoint(unit)
-                    if data.get('remote_network_cidr') is not None:
-                        provisioning.reserve(unit, kit_id, requester, remote_network_cidr=equipment_subnet)
-                    else:
-                        provisioning.reserve(unit, kit_id, requester)
+                    provisioning.reserve(unit, kit_id, requester, remote_network_cidr=equipment_subnet,
+                                         selected_kit=kit)
                     gateways[0].wireguard_managed = True
                 if lms_integration:
                     build_spec = self._lms_integrate(requester=requester, build_spec=unit, data=data)

@@ -1,6 +1,10 @@
 # Shared project setup and API secrets
 
-Run `python setup.py`, select the tenant project, and open **Environment & Quotas → Synchronize Environment Variables**. Choose **All** for a new installation or **Specific** to change one setting.
+For the shared project, run `python setup.py` and choose **Manage the application hub** at the end of the environment list. Start with [Prepare the application hub](shared-server-manager.md#prepare-the-application-hub) to initialize a new project. The same menu manages shared labs and the WireGuard and MQTT servers.
+
+For a tenant, select its project in `python setup.py` and open **Environment & Quotas → Synchronize Environment Variables**. Choose **All** for a new installation or **Specific** to change one setting.
+
+To deploy the administrator interface on its dedicated hub hostname and provision the central WireGuard VM, follow the [Agoge Hub setup guide](shared-server-manager.md).
 
 ## Shared hosting settings
 
@@ -66,7 +70,7 @@ When adopting this repair, deploy the updated **API and Cloud Function**, so the
 
 ## Rename or remove setup menu entries
 
-The menu reads `project-info` documents in the shared project's `agoge-v1` Firestore database. The legacy `environments.json` file does not control this menu. Use the following commands with your normal setup credentials:
+The picker excludes the shared project by project ID, even if its record has a custom label. It leaves that record intact. The menu reads `project-info` documents in the shared project's `agoge-v1` Firestore database. The legacy `environments.json` file does not control this menu. Use the following commands with your normal setup credentials:
 
 ```shell
 python setup.py --hide-environment "Old Test" --rename-environment tenant-project test-dev

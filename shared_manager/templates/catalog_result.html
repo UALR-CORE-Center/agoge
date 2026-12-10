@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Distribution complete{% endblock %}
+{% block main %}
+<h1>Distribution complete</h1>
+<section class="empty">
+  <h2><code>{{ site }}</code></h2>
+  <dl><dt>Images published</dt><dd>{{ result.images }}</dd>
+    <dt>Lab templates copied</dt><dd>{{ result.labs }}</dd>
+    <dt>Existing entries kept</dt><dd>{{ result.unchanged }}</dd></dl>
+  <a class="button secondary" href="{{ url_for('catalog') }}">Back to shared catalog</a>
+</section>
+{% endblock %}

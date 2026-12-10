@@ -20,8 +20,11 @@ belongs to the instructor's Lab. A standard cloud lab uses the existing
 ## Connected cloud lab
 
 A Cloud Connection extends a cloud lab to its assigned external environment.
-WireGuard carries traffic between the cloud gateway and the enrolled remote peer.
-Learners access their own cloud workstations through the normal Agoge interface.
+WireGuard carries traffic from the cloud gateway to the physical router. A
+shared connection routes through the WireGuard hub, while a direct connection
+reaches the enrolled peer. Learners access their own cloud workstations through
+the normal Agoge interface. Instructors can inspect the route and peer status in
+the Lab details. [Instructor route checks](../guides/instructor-guide.md#check-the-wireguard-route)
 
 [![Learners reach the lab from a cloud workstation through the cloud gateway and lab WireGuard peer.](../assets/connected-lab-architecture/cloud-connection.png)](../assets/connected-lab-architecture/cloud-connection.png)
 

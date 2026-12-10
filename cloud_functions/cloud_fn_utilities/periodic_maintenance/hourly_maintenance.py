@@ -9,6 +9,7 @@ from common.services.wireguard_endpoint import WireGuardEndpointRegistry
 from common.utilities.gcp.pubsub_manager import PubSubManager
 from common.utilities.gcp.cloud_env import CloudEnv
 from common.utilities.gcp.cloud_logger import Logger, LoggerNames
+from ..server_specific.wireguard_hub import refresh_links
 from ..course_objects.unit.factory_unit import UnitFactory
 from ..course_objects.workout.factory_workout import WorkoutFactory
 from ..course_objects.compute.factory import ComputeManagerFactory
@@ -49,6 +50,10 @@ class HourlyMaintenance:
         self._delete_expired_snapshots()
         self.logger.info(f"{self.class_name} - Completed deleting expired workout snapshots")
         self._purge_wireguard_endpoint_tombstones()
+        try:
+            refresh_links(self.db, self.env_dict, self.logger, ComputeManagerFactory.create_manager_object)
+        except Exception as error:
+            self.logger.error(f'Failed checking active WireGuard hub sessions ({type(error).__name__})')
         self.logger.info(f"{self.class_name} - Beginning to sync LMS students with active workouts")
         self._lms_sync()
         self.logger.info(f"{self.class_name} - Completed syncing LMS students")

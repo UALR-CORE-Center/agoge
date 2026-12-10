@@ -78,6 +78,19 @@ def test_remote_lab_edit_routes_require_role_authentication(http):
     http.service.update_lab_settings.assert_not_called()
 
 
+def test_route_status_requires_instructor_authentication_and_is_not_cacheable(http):
+    path = '/wireguard/labs/abcdefghij/route-status/'
+    assert http.client.get(path).status_code == 403
+    http.service.lab_route_status.assert_not_called()
+    instructor = SimpleNamespace(email='instructor@example.edu')
+    http.app.dependency_overrides[teacher_required] = lambda: instructor
+    http.service.lab_route_status.return_value = {'gateway': 'running', 'hub': {'status': 'awaiting_report'}}
+    response = http.client.get(path)
+    assert response.status_code == 200 and response.headers['Cache-Control'] == 'no-store'
+    assert response.json()['data']['hub']['status'] == 'awaiting_report'
+    http.service.lab_route_status.assert_called_once_with('abcdefghij', instructor)
+
+
 def test_teacher_remote_lab_settings_save_and_conflict_contract(http):
     user = SimpleNamespace(is_admin=False, email='teacher@example.edu')
     http.app.dependency_overrides[teacher_required] = lambda: user
@@ -274,3 +287,20 @@ def test_remote_peer_http_conflicting_lan_aliases_are_rejected(http):
         **enrollment(), 'remote_network_cidr': '192.168.1.0/24'})
     assert response.status_code == 422
     http.service.enroll_remote_peer.assert_not_called()
+
+
+def test_hub_locator_exposes_only_the_effective_hub_address(http):
+    http.registry.get.return_value = endpoint()
+    http.service.get_lease.return_value = lifecycle_lease(hub_port=52008, hub_session='secret', boot_id='secret')
+    response = http.client.get('/wireguard/endpoints/10000/')
+    assert response.status_code == 200
+    assert response.json()['data'] == {
+        'hostname': 'wg.agoge-labs.com.', 'port': 52008, 'id': '10000', 'status': 'active'}
+    assert http.registry.get.return_value.hostname == 'wg10000.example.edu.'
+
+
+@pytest.mark.parametrize('session', [None, 'stale'])
+def test_hub_locator_is_unavailable_without_a_matching_session(http, session):
+    http.registry.get.return_value = endpoint()
+    http.service.get_lease.return_value = lifecycle_lease(hub_port=52008, hub_session=session, boot_id='current')
+    assert http.client.get('/wireguard/endpoints/10000/').status_code == 404

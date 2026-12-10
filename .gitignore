@@ -40,6 +40,7 @@ frontend/node_modules/.cache/default-development/index.pack
 frontend/.env*
 /.staging/
 /.deploy_logs/
+/gha-creds-*.json
 venv
 *.log
 api/.env.bak

@@ -8,7 +8,7 @@ from common.exceptions import BadRequest, Conflict, NotFound, NotReady, Unauthor
 from common.models.response import AgogeResponse
 from common.models.wireguard import WireGuardPublicEndpointModel
 from common.models.wireguard_provisioning import (
-    WireGuardHealthReport, WireGuardKitCreate, WireGuardRemotePeerCreate,
+    HUB_HOSTNAME, WireGuardHealthReport, WireGuardKitCreate, WireGuardRemotePeerCreate,
     WireGuardRemotePeerUpdate, WireGuardLabSettingsUpdate,
 )
 from common.services.wireguard_endpoint import WireGuardEndpointRegistry
@@ -52,7 +52,10 @@ async def resolve_wireguard_endpoint(
                 raise NotFound('WireGuard endpoint is not ready')
         # Never cache readiness: a stopped/revoked gateway must disappear at once.
         response.headers['Cache-Control'] = 'no-store'
-        return AgogeResponse(data=WireGuardPublicEndpointModel.from_record(record))
+        public = WireGuardPublicEndpointModel.from_record(record)
+        if getattr(lease, 'hub_port', None):
+            public = public.model_copy(update={'hostname': HUB_HOSTNAME + '.', 'port': lease.hub_port})
+        return AgogeResponse(data=public)
     except (NotFound, BadRequest) as error:
         raise _http_error(error)
 
@@ -61,9 +64,11 @@ async def resolve_wireguard_endpoint(
 async def list_wireguard_kits(
     env_dict: dict = Depends(get_cloud_env), current_user=Depends(teacher_required),
 ):
-    service = WireGuardProvisioningService(env_dict)
-    kits = service.list_kits(current_user)
-    return AgogeResponse(data={'items': kits, 'total': len(kits)})
+    try:
+        kits = WireGuardProvisioningService(env_dict).list_kits(current_user)
+        return AgogeResponse(data={'items': kits, 'total': len(kits)})
+    except NotReady as error:
+        raise _http_error(error)
 
 
 @wireguard_router.post('/kits/', status_code=201)
@@ -83,9 +88,12 @@ async def list_wireguard_remote_peers(
     env_dict: dict = Depends(get_cloud_env), current_user=Depends(teacher_required),
 ):
     """Instructor inventory uses remote-peer names without migrating legacy records."""
-    peers = WireGuardProvisioningService(env_dict).list_remote_peers(current_user)
-    return AgogeResponse(data={'items': [peer.model_dump(by_alias=True) for peer in peers],
-                               'total': len(peers)})
+    try:
+        peers = WireGuardProvisioningService(env_dict).list_remote_peers(current_user)
+        return AgogeResponse(data={'items': [peer.model_dump(by_alias=True) for peer in peers],
+                                   'total': len(peers)})
+    except NotReady as error:
+        raise _http_error(error)
 
 
 @wireguard_router.post('/remote-peers/', status_code=201)
@@ -110,7 +118,7 @@ async def create_wireguard_lab(
     try:
         build_id = WireGuardLab(env_dict=env_dict).build(requester=current_user, data=data)
         return AgogeResponse(data={'build_id': build_id})
-    except (BadRequest, Conflict, NotFound, Unauthorized, ValidationError) as error:
+    except (BadRequest, Conflict, NotFound, NotReady, Unauthorized, ValidationError) as error:
         raise _http_error(error)
 
 
@@ -140,6 +148,18 @@ async def get_wireguard_lab_settings(
         raise _http_error(error)
 
 
+@wireguard_router.get('/labs/{unit_id}/route-status/')
+def get_wireguard_lab_route_status(
+    response: Response, unit_id: str = Path(..., pattern=r'^[a-z]{10}$'),
+    env_dict: dict = Depends(get_cloud_env), current_user=Depends(teacher_required),
+):
+    response.headers['Cache-Control'] = 'no-store'
+    try:
+        return AgogeResponse(data=WireGuardProvisioningService(env_dict).lab_route_status(unit_id, current_user))
+    except (BadRequest, NotFound, Unauthorized) as error:
+        raise _http_error(error)
+
+
 @wireguard_router.patch('/labs/{unit_id}/remote-peer/')
 async def update_wireguard_lab_settings(
     data: WireGuardLabSettingsUpdate, response: Response,
@@ -149,7 +169,7 @@ async def update_wireguard_lab_settings(
     response.headers['Cache-Control'] = 'no-store'
     try:
         return AgogeResponse(data=WireGuardProvisioningService(env_dict).update_lab_settings(unit_id, data, current_user))
-    except (BadRequest, Conflict, NotFound, Unauthorized, ValidationError) as error:
+    except (BadRequest, Conflict, NotFound, NotReady, Unauthorized, ValidationError) as error:
         raise _http_error(error)
 
 

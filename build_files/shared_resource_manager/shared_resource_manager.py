@@ -1,121 +1,51 @@
-from argparse import ArgumentParser, ArgumentDefaultsHelpFormatter
-from enum import Enum
-from typing import Callable, Dict
+"""Compatibility entry point for the application hub and legacy numbered tasks."""
 
-from colorama import Fore, Style, init
+import sys
+from argparse import ArgumentParser
+from pathlib import Path
 
-from cloud_deployment.operations.images_and_specs.default_server_image import (
-    DefaultServerImage,
-)
-from cloud_deployment.operations.env_and_quotas.environment_variables import (
-    EnvironmentVariables,
-)
-from cloud_deployment.operations.env_and_quotas.gcloud_environment_manager import (
-    GcloudEnvironmentManager,
-)
+# Support running this file directly, as well as importing the package.
+if __name__ == '__main__':
+    root = Path(__file__).resolve().parents[2]
+    sys.path[:0] = [str(root), str(root / 'build_files'), str(root / 'cloud_functions')]
 
-init(autoreset=True)
-
-class CentralOps(Enum):
-    ALL = 0
-    SYNC_LABS = 1
-    SYNC_IMAGES = 2
-    SYNC_ENV = 3
-    EXIT = 99
-
-    @property
-    def label(self) -> str:
-        return {
-            self.ALL: "Run ALL maintenance tasks",
-            self.SYNC_LABS: "Synchronize upstream labs (Firestore)",
-            self.SYNC_IMAGES: "Refresh/copy default server images",
-            self.SYNC_ENV: "Synchronize environment variables",
-            self.EXIT: "Exit",
-        }[self]
+from cloud_deployment.operations.app_install_updates.shared_server_setup import interactive
+from cloud_deployment.operations.env_and_quotas.environment_variables import EnvironmentVariables
+from cloud_deployment.operations.env_and_quotas.gcloud_environment_manager import GcloudEnvironmentManager
+from cloud_deployment.operations.env_and_quotas.project_menu import configured_shared_project
+from cloud_deployment.operations.images_and_specs.default_server_image import DefaultServerImage
+from cloud_deployment.operations.lab_management.shared_lab_manager import SharedLabManager
+from cloud_deployment.utilities import console as ui
+from common.exceptions import AgogeValidationError
 
 
-# Lambdas here let you add new operations with one line
-operation_map: Dict[CentralOps, Callable[[str], None]] = {
-    CentralOps.SYNC_IMAGES: lambda pid: DefaultServerImage(project=pid).run(),
-    CentralOps.SYNC_ENV: lambda pid: EnvironmentVariables(project=pid).run(),
-}
-
-def set_account_and_project() -> str:
-    """
-    • Uses the shared-resource configuration only.
-    • Requires an authenticated gcloud account.
-    • Always offers the user a chance to switch accounts.
-    • Switches to the single shared-resource environment and returns its
-      project-id.
-    """
-    env_mgr = GcloudEnvironmentManager()
-
-    # ----- Account ------------------------------------------------------
-    current = env_mgr.get_current_account()
-    if not current:
-        print(
-            Fore.RED
-            + "[!!] No gcloud account authenticated. Run `gcloud auth login`."
-            + Style.RESET_ALL
-        )
-        raise SystemExit(1)
-
-    print(Fore.CYAN + f"Using account: {current}" + Style.RESET_ALL)
-    env_mgr.set_account()        # always offer an interactive switch
-
-    sel_env   = env_mgr.select_environment()
-    project_id = env_mgr.switch_environment(sel_env)
-
-    print(Fore.GREEN + f"Active GCP project → {project_id}" + Style.RESET_ALL)
-    return project_id
-
-
-# ── Main driver ───────────────────────────────────────────────────────────
 def main() -> None:
-    parser = ArgumentParser(formatter_class=ArgumentDefaultsHelpFormatter)
-    parser.add_argument(
-        "--task",
-        "-t",
-        type=int,
-        choices=[op.value for op in CentralOps],
-        help="Run a single task (numeric enum value) and exit (good for cron)",
-    )
-    args = parser.parse_args()
+    parser = ArgumentParser(description='Manage the configured application hub. Prefer python setup.py.')
+    parser.add_argument('--task', '-t', type=int, choices=[0, 1, 2, 3, 99],
+                        help='Legacy maintenance tasks (0 all, 1 labs, 2 images, 3 environment, 99 exit).')
+    task = parser.parse_args().task
+    if task == 99:
+        return
 
-    # Will raise if auth missing
-    project_id = set_account_and_project()
+    project = configured_shared_project()
+    auth = GcloudEnvironmentManager(load_configurations=False)
+    auth.ensure_credentials(account=auth.set_account(), quota_project=project)
+    if task is None:
+        interactive(auth.get_current_account(), standalone=True)
+        return
 
-    # Determine interactive vs single-shot
-    pending = [CentralOps(args.task)] if args.task is not None else None
-
-    while True:
-        if pending is None:  # Interactive menu
-            print(Fore.YELLOW + "\n=== Central Maintenance Menu ===" + Style.RESET_ALL)
-            for op in CentralOps:
-                print(f"{op.value}. {op.label}")
-            try:
-                choice = CentralOps(int(input("Select task: ").strip()))
-            except (ValueError, KeyError):
-                print(Fore.RED + "Invalid choice; try again." + Style.RESET_ALL)
-                continue
-            pending = [choice]
-
-        # Execute chosen tasks
-        for op in pending:
-            if op == CentralOps.EXIT:
-                print(Fore.YELLOW + "Goodbye!" + Style.RESET_ALL)
-                return
-
-            if op == CentralOps.ALL:
-                for sub in (CentralOps.SYNC_LABS, CentralOps.SYNC_IMAGES, CentralOps.SYNC_ENV):
-                    operation_map[sub](project_id)
-            else:
-                operation_map[op](project_id)
-
-        if args.task is not None:  # single-shot finished
-            break
-        pending = None  # loop back in interactive mode
+    ui.section(f'Legacy shared maintenance in {project}')
+    if task in (0, 1):
+        SharedLabManager(parent_project_id=project).run()
+    if task in (0, 2):
+        DefaultServerImage(project=project).run()
+    if task in (0, 3):
+        EnvironmentVariables(project=project).run(application_hub=True)
 
 
-if __name__ == "__main__":
-    main()
+if __name__ == '__main__':
+    try:
+        main()
+    except AgogeValidationError as exc:
+        ui.error(exc)
+        raise SystemExit(1) from exc

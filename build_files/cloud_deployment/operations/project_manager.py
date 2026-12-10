@@ -17,12 +17,12 @@ from google.api_core.exceptions import (
 from google.auth.exceptions import DefaultCredentialsError, RefreshError
 from google.cloud import billing_v1, resourcemanager_v3
 
-from common.constants.build_constants import BuildConstants
 from common.constants.database import DATABASE_NAME, DbCollections, DatabaseTypes
 from common.document_database.factory import DocumentDatabaseFactory
 from common.exceptions import AgogeValidationError
 from common.models.project_info import ProjectContact, ProjectInfo
 from cloud_deployment.operations.app_install_updates.install_update_manager import InstallUpdateManager
+from cloud_deployment.operations.env_and_quotas.project_menu import configured_shared_project
 
 init(autoreset=True)
 
@@ -73,7 +73,7 @@ class ProjectManager:  # pylint: disable=too-many-public-methods
         self.db = DocumentDatabaseFactory.create_db_object(
             db_type=DatabaseTypes.firestore,
             database_name=DATABASE_NAME,
-            project_id=db_project or BuildConstants.SharedResourceProjects.MAIN_SHARED_RESOURCE_PROJECT,
+            project_id=db_project or configured_shared_project(),
         )
 
     # ------------------------------------------------------------------

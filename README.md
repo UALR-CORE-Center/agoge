@@ -48,6 +48,7 @@ On Windows, use `py -3.12 -m venv venv` and `.\venv\Scripts\pip install -r requi
 - [Instructor Guide](docs/guides/instructor-guide.md)
 - [Learner Guide](docs/guides/learner-guide.md)
 - [Documentation Index](docs/README.md)
+- [Set up the shared server manager and WireGuard hub](docs/operations/shared-server-manager.md)
 - [Managed WireGuard factory labs](docs/operations/wireguard-provisioning.md)
 - [Debug backend builds locally](docs/operations/local-backend-debugging.md)
 - [Run community, solo, and Guacamole TLS functional tests](tools/functional_tests/README.md)
@@ -124,6 +125,13 @@ the system Python lacks the dependencies. On Windows PowerShell:
 ```
 
 Run with `--help` to list the command-line flags.
+
+For a new shared project, choose **Manage the application hub** at the end of
+the environment list. Choose **Prepare APIs and Firestore** before adding
+tenants, or run `python setup.py shared-servers --prepare-only` directly.
+The hub menu is available even before the registry exists. See the
+[application hub setup guide](docs/operations/shared-server-manager.md)
+for Google IAP administrator access and WireGuard deployment.
 
 If setup reports missing/expired credentials, appears to wait for an invisible
 authentication prompt, or you changed Google accounts, run a complete local
@@ -268,8 +276,7 @@ its label to the `category_menu` dictionary.
 Agoge routes multiple child projects through one public entrypoint in the parent project. It uses path based routing
 so each child project is reached through a URL prefix like `/school-one/` or `/project-two/`.
 
-If someone visits `app.<PARENT_DOMAIN>` or `api.<PARENT_DOMAIN>` without a valid child prefix, the request falls back
-to the parent project's default backend bucket (`default-404-backend`).
+The shared app hostname’s exact root (`/`) opens the [shared server manager](docs/operations/shared-server-manager.md) after central setup. The default backend bucket (`default-404-backend`) handles unmatched paths. Each tenant retains its own app and API prefix.
 
 > Placeholders used below:
 > - `<PARENT_DOMAIN>`: parent domain (example: `example.com`)

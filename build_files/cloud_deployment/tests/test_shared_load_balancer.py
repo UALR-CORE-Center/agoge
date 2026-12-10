@@ -86,6 +86,7 @@ def existing_map():
 @pytest.fixture
 def router(monkeypatch):
     result = object.__new__(SharedLoadBalancer)
+    result.noninteractive = False
     result.project = TENANT
     result.parent = PARENT
     result.region = REGION

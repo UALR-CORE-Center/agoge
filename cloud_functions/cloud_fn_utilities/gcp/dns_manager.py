@@ -30,12 +30,14 @@ class DnsManager:
         self.parent_dns_project = self.env.parent_project
         self.parent_dns_zone = self.env.parent_zone
 
-    def add_dns_record(self, dns_record, server_name=None, ip_address=None):
+    def add_dns_record(self, dns_record, server_name=None, ip_address=None, *, replace_existing=True):
         """Idempotently point an A record at a server or a known public IP.
 
         Reserved addresses are known before an instance is created, so callers
         can avoid polling the instance API by supplying ``ip_address``. Existing
         callers that only provide ``server_name`` retain their previous behavior.
+        Use ``replace_existing=False`` when claiming a stable shared hostname: a
+        conflicting A record must be resolved by its owner, including on retry.
         """
         dns_record = self._fqdn(dns_record)
         new_ip_address = ip_address or self._get_external_ip_address(server_name)
@@ -56,6 +58,8 @@ class DnsManager:
 
             if len(existing_rrset) == 1 and existing_rrset[0].get('rrdatas') == [new_ip_address]:
                 return True
+            if existing_rrset and not replace_existing:
+                raise ValueError(f"DNS record {dns_record} already points to a different address")
 
             change_body = {
                 "additions": [
@@ -96,17 +100,24 @@ class DnsManager:
         return False
 
     def _list_a_records(self, dns_record: str) -> list[dict]:
-        response = self.dns.resourceRecordSets().list(
-            project=self.env.parent_project,
-            managedZone=self.env.parent_zone,
-            name=dns_record,
-            type='A',
-        ).execute()
-        return [
-            record
-            for record in response.get('rrsets', [])
-            if record.get('name') == dns_record and record.get('type') == 'A'
-        ]
+        return self.list_record_sets(dns_record, 'A')
+
+    def list_record_sets(self, dns_record: str, record_type: str | None = None) -> list[dict]:
+        """List all matching records at an exact name, including later pages."""
+        name = self._fqdn(dns_record)
+        params = {'project': self.env.parent_project, 'managedZone': self.env.parent_zone, 'name': name}
+        if record_type:
+            params['type'] = record_type
+        matches = []
+        while True:
+            page = self.dns.resourceRecordSets().list(**params).execute()
+            matches.extend(
+                rr for rr in page.get('rrsets', [])
+                if rr.get('name') == name and (not record_type or rr.get('type') == record_type)
+            )
+            if not page.get('nextPageToken'):
+                return matches
+            params['pageToken'] = page['nextPageToken']
 
     @staticmethod
     def _http_status(error: HttpError) -> int | None:

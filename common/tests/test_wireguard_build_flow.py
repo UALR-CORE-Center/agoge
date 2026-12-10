@@ -9,7 +9,7 @@ from google.cloud.compute_v1 import Image
 
 from common.constants.database import DbCollections
 from common.constants.states import UnitStates
-from common.exceptions import BadRequest, Unauthorized
+from common.exceptions import BadRequest, Conflict, Unauthorized
 from common.models.users import AgogeUser
 from common.services.wireguard_endpoint import WireGuardEndpointRegistry
 from common.services.wireguard_lab_spec import default_wireguard_spec
@@ -93,10 +93,43 @@ def test_browser_cannot_choose_arbitrary_routes_or_another_kit(flow):
     assert flow.db.collections['unit'][identifier]['routes'][0]['dest_range'] == '172.30.0.0/24'
 
 
+def test_built_community_uses_only_the_assigned_hub_binding(flow):
+    hub = {'hub_port': 52024, 'hub_public_key': kit_data(key_number=3)['peer_public_key']}
+    flow.service.update_remote_peer('kit-one', hub, SimpleNamespace(is_admin=True))
+    identifier = WireGuardLab(flow.env).build(flow.teacher, {
+        **flow.data, 'hub_port': 52001, 'hub_public_key': None, 'hub_hostname': 'example.org'})
+    built = flow.manager.get(identifier, as_dict=True)
+    lease = built['wireguard_lease']
+    assert lease['hub_port'] == hub['hub_port'] and lease['hub_public_key'] == hub['hub_public_key']
+    assert lease['peer_public_key'] == kit_data()['peer_public_key']
+    assert built['routes'][0]['dest_range'] == lease['equipment_subnet'] == '172.30.0.0/24'
+    assert flow.secrets.payloads[identifier]['peer_public_key'] == hub['hub_public_key']
+    assert 'hub_hostname' not in flow.secrets.payloads[identifier]
+
+
+def test_hub_registration_cannot_revert_to_direct_during_endpoint_allocation(flow):
+    admin = SimpleNamespace(is_admin=True)
+    hub = {'hub_port': 52024, 'hub_public_key': kit_data(key_number=3)['peer_public_key']}
+    flow.service.update_remote_peer('kit-one', hub, admin)
+    original = flow.manager._allocate_wireguard_endpoint
+
+    def change_registration(unit):
+        allocated = original(unit)
+        flow.service.update_remote_peer('kit-one', dict.fromkeys(hub), admin)
+        return allocated
+
+    with patch.object(flow.manager, '_allocate_wireguard_endpoint', side_effect=change_registration), \
+            pytest.raises(Conflict, match='registration changed'):
+        WireGuardLab(flow.env).build(flow.teacher, flow.data)
+    assert not flow.secrets.payloads
+    assert not flow.db.collections['wireguard-endpoint']
+    assert not flow.db.collections['wireguard-lease']
+
+
 def test_failed_build_compensates_secret_kit_and_number(flow):
     original = flow.service.reserve
-    def failed_reserve(*args):
-        original(*args)
+    def failed_reserve(*args, **kwargs):
+        original(*args, **kwargs)
         raise RuntimeError('failure after transactional lease claim')
     with patch.object(flow.service, 'reserve', side_effect=failed_reserve), pytest.raises(RuntimeError):
         WireGuardLab(flow.env).build(flow.teacher, flow.data)

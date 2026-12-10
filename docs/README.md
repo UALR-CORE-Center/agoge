@@ -8,7 +8,7 @@ These pages describe the interface and workflows in the matching deployed revisi
 
 | Audience | Guide | Covers |
 | --- | --- | --- |
-| Instructors | [Instructor Guide](guides/instructor-guide.md) | Building and distributing labs, creating templates, managing learner workouts, reusable server images, and snapshots |
+| Instructors | [Instructor Guide](guides/instructor-guide.md) | Building and distributing labs, checking physical lab connections, managing learner workouts, and creating reusable templates and images |
 | Game masters | [Game Master Guide](guides/game-master-guide.md) | Authoring a lab's `ctf` block, running a CTF event from create to archive, host reset modes, flag plant statuses, and the overnight-stop exemption |
 | Learners | [Learner Guide](guides/learner-guide.md) | Claiming a lab, starting servers, connecting with RDP, SSH, or Guacamole, managing session time, and completing assessments |
 
@@ -17,12 +17,14 @@ These pages describe the interface and workflows in the matching deployed revisi
 - [Register existing GCP server images](operations/import-server-images.md)
 - [Optional rubric support and troubleshooting](troubleshooting/rubric-generation.md)
 - [Project overview and deployment](../README.md)
+- [Set up the shared server manager and WireGuard hub](operations/shared-server-manager.md)
 - [Shared project setup and API secrets](operations/shared-project-setup.md)
+- [Deploy a tenant from GitHub](operations/tenant-github-deployment.md)
 - [Firebase authentication setup and troubleshooting](operations/firebase-authentication.md)
 - [Community WireGuard example](examples/community-wireguard.md)
 - [Connected Lab architecture](operations/connected-lab-architecture.md)
 - [Configure the shared digital twin broker](operations/digital-twin-broker.md)
-- [Managed WireGuard factory labs and deployment](operations/wireguard-provisioning.md)
+- [Provision and troubleshoot WireGuard remote labs](operations/wireguard-provisioning.md)
 - [Debug API and Cloud Function builds locally](operations/local-backend-debugging.md)
 - [Validate community and solo behavior before deployment](operations/local-backend-debugging.md#validate-community-and-solo-behavior-without-gcp)
 - [Troubleshoot Cloud Run deployment and startup](operations/cloud-run-deployment-troubleshooting.md)
