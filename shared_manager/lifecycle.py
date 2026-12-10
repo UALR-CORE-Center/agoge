@@ -243,6 +243,8 @@ class SharedServers:
                     raise LifecycleConflict('This server already has an active checkout.')
                 if target.key == 'wireguard' and _hub_busy(state, time.time()):
                     raise LifecycleConflict('Wait for lab connections and power changes to finish before maintenance.')
+                if target.key == 'mqtt' and (state.get('mqtt_busy_until') or 0) > time.time():
+                    raise LifecycleConflict('Wait for the MQTT power change to finish before maintenance.')
                 if vm['vm_status'] != 'RUNNING':
                     raise LifecycleConflict('Checkout requires a verified, running shared server.')
                 patch.update(owner_sub=subject, owner_email=email, checked_out_at=firestore.SERVER_TIMESTAMP,

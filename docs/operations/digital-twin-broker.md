@@ -1,14 +1,39 @@
 # Configure the shared digital twin broker
 
 Deploy one shared Mosquitto broker before enabling Digital Twin in Agoge. The
-Agoge API creates the publisher and subscriber accounts for each session,
-limits them to the session's topics, and removes the accounts when it cleans
-up the session. Use a dedicated broker under the Agoge deployment team’s
-control. The Dynamic Security management identity administers accounts for
-every Agoge site on that broker. See the
+broker administrator assigns each physical lab a persistent publish-only
+account. The Agoge API creates temporary subscriber and monitoring accounts
+for a viewer session, limits them to the lab's topic, and removes them when
+it cleans up the session. Use a dedicated broker under the Agoge deployment
+team’s control. The Dynamic Security management identity administers accounts
+for every Agoge site on that broker. See the
 [Connected Lab architecture](connected-lab-architecture.md).
 
-An existing broker VM in the shared project can be registered in the [shared server manager](shared-server-manager.md) for maintenance checkout. Use the broker configuration below for MQTT listeners, TLS and session accounts.
+The Agoge Hub can manage the broker VM in the shared project. The private hub
+controller starts it when an enrolled site starts a digital twin session. An
+instructor can also check broker status and choose **Start MQTT broker** from
+**Teachers → Connected Labs**, even before a session exists. A raw MQTT
+connection to a stopped broker cannot power it on. Physical publishers should
+retry the connection after Agoge starts the broker.
+
+## Register the broker with the hub
+
+1. Install the [MQTT delivery observer](../../build_files/server_config/shared_mqtt/README.md)
+   on the shared VM and verify its `agoge-mqtt/status` guest report.
+2. Save a JSON object that maps each authorized child project ID to its Cloud
+   Run API service account email. Deploy the hub with `--mqtt-instance`,
+   `--mqtt-zone`, and `--mqtt-tenants FILE`. The arguments bind the controller to
+   the VM's numeric Compute ID and authorize only the listed API identities.
+3. In each enrolled site's `agoge-v1` Firestore database, set the `controller_url`
+   field on `admin-info/mqtt-hub` to the private Cloud Run controller URL printed
+   by setup. Deploy the updated site API and frontend. Use the same broker URLs
+   and credentials from the site's Digital Twin settings.
+
+The scheduler stops the VM after 30 minutes without an Agoge telemetry delivery
+to a subscriber. MQTT keepalives, publisher connections, and instructor
+monitoring do not reset the timer. The scheduler checks every five minutes
+and leaves the VM running when it lacks a fresh report. A maintenance checkout
+suspends automated power changes.
 
 ## Configure Mosquitto
 
@@ -41,14 +66,16 @@ An existing broker VM in the shared project can be registered in the [shared ser
    ```
 
 Set `retain_available false` to disable retained messages on the dedicated
-telemetry broker. If the broker requires retained snapshots, have MQTT v5
-publishers set a short Message
-Expiry Interval. See the [Mosquitto configuration reference](https://mosquitto.org/man/mosquitto-conf-5.html).
+telemetry broker. Physical publishers reuse the same topics across sessions,
+so publish live updates with retain disabled. If the broker requires retained
+snapshots, use MQTT v5 with a short Message Expiry Interval. See the
+[Mosquitto configuration reference](https://mosquitto.org/man/mosquitto-conf-5.html).
 
 ## Configure Digital Twin in Project Settings
 
 Open **Admin → Project Settings → Digital Twin → Edit** for the Agoge site.
-Enter the broker URL and broker management username and password. Set the
+Enter the shared broker URL and broker management username and password. Use
+the same broker that the site's physical lab publishers connect to. Set the
 headset WebSocket URL to the broker's `wss://` listener for students using
 the browser join page. Generate a random **Session credential key** of at
 least 32 bytes once for the site, for example with `openssl rand -hex 32`.
@@ -86,9 +113,9 @@ saved for the site. The cleanup token is managed by the deployment.
 | `AGOGE_MQTT_CLEANUP_TOKEN` | Random bearer token from Secret Manager for the cleanup job |
 
 Grant the Cloud Run runtime identity access to the referenced secrets and pin
-the environment variables to secret versions. Active publisher and subscriber
-accounts depend on the credential key. Plan key rotation after ending the
-active sessions. See [Cloud Run secret configuration](https://cloud.google.com/run/docs/configuring/services/secrets).
+the environment variables to secret versions. The generated session accounts
+depend on the credential key. Plan key rotation after ending active sessions.
+See [Cloud Run secret configuration](https://cloud.google.com/run/docs/configuring/services/secrets).
 
 ## Schedule cleanup
 
@@ -99,31 +126,70 @@ five minutes using `*/5 * * * *`. Set the custom HTTP header
 value as the Cloud Run service and restrict access to the job configuration.
 Verify that the job succeeds before starting sessions. The API stops issuing
 credentials at expiration. The next successful cleanup run removes the
-existing credentials from the broker and disconnects their clients. Monitor
-failed cleanup runs to limit how long already-issued credentials remain usable.
+expired session accounts from the broker and disconnects their clients. A physical
+lab's publisher keeps its account and can continue publishing. Monitor failed
+cleanup runs to limit how long already-issued session credentials remain usable.
 See [Cloud Scheduler HTTP targets](https://cloud.google.com/scheduler/docs/creating).
 
-## Connect a publisher and headsets
+## Configure a physical lab publisher
+
+1. In the Agoge Hub, register or edit the **Physical lab**. Assign its fixed
+   **MQTT topic ID** and grant access to the intended sites. Verify the number
+   before saving. It stays assigned to that physical lab. See
+   [Register or edit a physical lab](shared-server-manager.md#register-or-edit-a-physical-lab).
+2. On the shared broker, create a separate Dynamic Security client for the
+   lab with the username `agoge-physical-<topic-id>-publisher`. Set a strong
+   random password unique to that lab. Give the client a role that allows only
+   `publishClientSend` on `agoge/twin/physical/<topic-id>/#`.
+3. Install the broker's native TLS endpoint, trusted CA, publisher username
+   and password, and fixed topic root on the equipment or simulator. Keep the
+   publisher password in its protected local configuration. Publish with TLS
+   certificate validation to a topic such as `agoge/twin/physical/90042/state`.
+   The hub stores the topic ID and site access. The lab operator uses the same
+   publisher configuration across sessions.
+
+For a new lab with topic ID `90042`, these commands create the client and
+role. Substitute the broker hostname, CA bundle and administrator username.
+Enter the new account's password and the broker administrator password as
+prompted.
+
+```sh
+mqtt_admin() {
+  mosquitto_ctrl -h mqtt.example.edu -p 8883 --cafile /path/to/ca.pem -u agoge-admin dynsec "$@"
+}
+
+mqtt_admin createClient agoge-physical-90042-publisher &&
+  mqtt_admin createRole agoge-physical-90042-publisher &&
+  mqtt_admin addRoleACL agoge-physical-90042-publisher publishClientSend 'agoge/twin/physical/90042/#' allow 5 &&
+  mqtt_admin addClientRole agoge-physical-90042-publisher agoge-physical-90042-publisher 5
+```
+
+Rotate a lab password through the broker's `setClientPassword` command and
+update the publisher's local configuration. To retire a publisher, disable its
+broker account and its availability in the hub. The lab's assigned ID stays
+reserved in the hub. See the [Mosquitto Dynamic Security guide](https://mosquitto.org/documentation/dynamic-security/).
+
+## Connect headsets to a physical lab
 
 1. The instructor starts a session in **Teachers → Connected Labs** or adds
-   one to a WireGuard cloud lab.
-2. The lab operator retrieves the publisher settings on the instructor page.
-   The equipment or simulator connects with TLS certificate validation and
-   publishes to a topic under the supplied `topic_root`, for example
-   `<topic_root>/state`.
-3. The instructor shares the site's headset join link and five-digit **Lab
+   one to a WireGuard cloud lab. In either case, select the registered
+   **Physical lab**. The join code is its MQTT topic ID.
+2. The instructor shares the site's headset join link and five-digit **Lab
    Connection ID**. For UALR, students open
    `https://app.agoge-labs.com/ualr/digital-twins/join/` in their headset
    browser and enter the code. Anyone with the site's active code can join
    as a viewer without an account.
-4. A native viewer can make the same join request to the **site API**.
+3. A native viewer can make the same join request to the **site API**.
    For UALR this is `POST https://api.agoge-labs.com/ualr/digital-twins/join/`
-   with JSON `{"connection_id":"10042"}` and no Authorization header.
+   with JSON `{"connection_id":"90042"}` and no Authorization header.
    The response's `data` object contains `broker_url`, `topic_root`,
    `username`, `password`, and `expires_at`. Use the returned TLS endpoint and a
    unique MQTT client ID on each headset. Subscribe to `<topic_root>/#` with
    the returned receive-only credentials. Leave Mosquitto’s
    `use_username_as_clientid` setting disabled to preserve the unique headset IDs.
+
+Existing sessions created without a physical lab still use their session-specific
+settings under **Configure publisher** until the instructor ends them or they expire.
 
 If a client receives HTTP 429 after repeated incorrect codes, pause for the
 indicated retry interval and confirm the current site and code with the
@@ -168,10 +234,11 @@ Content-Type: application/json
 
 ### Verify with two viewers
 
-Start a short Digital Twin Only session and connect the lab publisher. With
-the monitor open, enter the same code on two headsets, or run two instances
-of the test viewer from the repository root. Each run registers a distinct
-test device. Use the site's API base URL, including its site path.
+Verify the physical lab publisher is connected and sending updates. Start a
+short Digital Twin Only session for that lab. With the monitor open, enter
+the same ID on two headsets, or run two instances of the test viewer from the
+repository root. Each run registers a distinct test device. Use the site's
+API base URL, including its site path.
 
 ```sh
 python -m tools.functional_tests.digital_twin_headset \
@@ -181,5 +248,6 @@ python -m tools.functional_tests.digital_twin_headset \
 Check that the publisher shows as connected, the headset count is two, and
 live test telemetry updates the observation and both receipt times. Disconnect
 one viewer and refresh to see the headset count drop. End the session and
-verify the broker disconnects the remaining clients and rejects reconnect
-attempts with the old credentials.
+verify the broker disconnects the remaining viewer and rejects reconnect
+attempts with the old credentials. Start a new session for the same lab and join
+again with the same ID. Verify telemetry from the existing publisher.

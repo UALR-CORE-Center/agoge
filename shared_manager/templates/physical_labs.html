@@ -8,10 +8,18 @@
   </label>
   <label>Name <input name="name" maxlength="80" required value="{{ lab.name if lab else '' }}"></label>
   <label>Router WireGuard public key
-    <input name="physical_key" maxlength="44" required value="{{ lab.physical_key if lab else '' }}">
+    <input name="physical_key" maxlength="44" value="{{ lab.physical_key or '' if lab else '' }}">
   </label>
   <label>Equipment subnet <input name="equipment_subnet" maxlength="18" placeholder="192.168.50.0/24"
-                                  required value="{{ lab.equipment_subnet if lab else '' }}"></label>
+                                  value="{{ lab.equipment_subnet or '' if lab else '' }}">
+    <small>Leave both WireGuard fields blank for a Digital Twin-only lab.</small>
+  </label>
+  {% set topic_id = lab.mqtt_topic_id|default('') if lab else '' %}
+  <label>MQTT topic ID (optional)
+    <input name="mqtt_topic_id" inputmode="numeric" pattern="9[0-9]{4}" maxlength="5"
+           value="{{ topic_id }}"{% if topic_id %} readonly{% endif %}>
+    <small>Choose 90000–99999. Headsets enter this ID, and it stays fixed after you save it.</small>
+  </label>
   <fieldset>
     <legend>Child site access</legend>
     <label class="catalog-option"><input type="radio" name="access" value="all"
@@ -30,7 +38,7 @@
 {% block main %}
   <div class="heading"><div>
     <h1>Physical labs</h1>
-    <p>Register each WireGuard router once and choose which child sites can use it.</p>
+    <p>Register physical labs, set their headset codes, and choose which child sites can use them.</p>
   </div></div>
   {% if not tenants %}
     <section class="empty"><h2>Controller setup required</h2>
@@ -45,8 +53,11 @@
             <span class="status {{ 'running' if lab.enabled }}">{{ 'Enabled' if lab.enabled else 'Disabled' }}</span>
           </div>
           <dl><dt>Lab ID</dt><dd>{{ lab.kit_id }}</dd>
-            <dt>Equipment subnet</dt><dd>{{ lab.equipment_subnet }}</dd>
-            <dt>Relay port</dt><dd>{{ lab.port }}/UDP</dd>
+            {% if lab.physical_key %}
+              <dt>Equipment subnet</dt><dd>{{ lab.equipment_subnet }}</dd>
+              <dt>Relay port</dt><dd>{{ lab.port }}/UDP</dd>
+            {% endif %}
+            {% if lab.mqtt_topic_id %}<dt>MQTT topic ID</dt><dd>{{ lab.mqtt_topic_id }}</dd>{% endif %}
             <dt>Child sites</dt><dd>{{ lab.projects|join(', ') if lab.projects else 'All approved sites' }}</dd></dl>
           <details><summary>Edit lab</summary>
             <form class="physical-lab-form" method="post" action="{{ url_for('save_physical_lab') }}">{{ fields(lab) }}</form>

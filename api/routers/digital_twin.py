@@ -7,6 +7,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from common.exceptions import BadRequest, Conflict, NotFound, NotReady, RateLimitExceeded, Unauthorized
 from common.models.response import AgogeResponse
+from common.services.wireguard_hub import DigitalTwinPhysicalLab
 from core.digital_twin import (
     SESSION_ID_PATTERN,
     DigitalTwinCreate,
@@ -18,6 +19,7 @@ from core.digital_twin import (
     DigitalTwinViewerCredentials,
     DigitalTwins,
 )
+from core.mqtt_hub import MqttBrokerStatus, MqttPowerStatus
 from dependencies import get_cloud_env, teacher_required
 
 
@@ -82,6 +84,27 @@ def list_digital_twins(response: Response, env_dict: dict = Depends(get_cloud_en
         return {'sessions': service.list(requester), 'enabled': True}
 
     return _request(response, list_sessions)
+
+
+@digital_twin_router.get('/physical-labs/', response_model=AgogeResponse[list[DigitalTwinPhysicalLab]])
+def list_physical_labs(
+    response: Response, env_dict: dict = Depends(get_cloud_env), requester=Depends(teacher_required),
+):
+    return _request(response, lambda: DigitalTwins(env_dict, defer_broker=True).physical_labs())
+
+
+@digital_twin_router.get('/broker/', response_model=AgogeResponse[MqttBrokerStatus])
+def digital_twin_broker_status(
+    response: Response, env_dict: dict = Depends(get_cloud_env), requester=Depends(teacher_required),
+):
+    return _request(response, lambda: MqttBrokerStatus(power=DigitalTwins(env_dict, defer_broker=True).mqtt_hub.status()))
+
+
+@digital_twin_router.post('/broker/start/', response_model=AgogeResponse[MqttPowerStatus])
+def start_digital_twin_broker(
+    response: Response, env_dict: dict = Depends(get_cloud_env), requester=Depends(teacher_required),
+):
+    return _request(response, lambda: DigitalTwins(env_dict, defer_broker=True).start_broker())
 
 
 @digital_twin_router.post('/', status_code=201, response_model=AgogeResponse[DigitalTwinSession])

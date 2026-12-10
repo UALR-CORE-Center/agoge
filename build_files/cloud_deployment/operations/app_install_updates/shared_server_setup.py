@@ -102,6 +102,8 @@ def _parser():
     parser.add_argument('--admin', action='append', help='Grant IAP access to user:EMAIL or group:EMAIL; repeatable.')
     parser.add_argument('--mqtt-instance', help='Name of an existing shared MQTT VM to manage.')
     parser.add_argument('--mqtt-zone', help='Zone of the existing MQTT VM.')
+    parser.add_argument('--mqtt-tenants', type=Path, metavar='FILE',
+                        help='Set the child projects and API service accounts authorized to start the broker from a JSON object.')
     parser.add_argument('--manager-only', action='store_true',
                         help='Deploy the web manager for an already provisioned hub. Skip VM and DNS setup.')
     parser.add_argument('--enable-catalog-distribution', action='store_true',
@@ -216,12 +218,13 @@ def _check_controller_tenants(project, tenants):
             raise AgogeValidationError(f'{tenant} must be registered as a child site in {project}.')
 
 
-def _controller_invokers(services, resource, sites, scheduler, tenants=None):
+def _controller_invokers(services, resource, sites, scheduler, tenants=None, mqtt_tenants=None):
     # The controller is dedicated to these service identities. Replace the
     # invoker binding on each deploy so removed sites lose their direct grant.
     policy = services.getIamPolicy(resource=resource, options_requestedPolicyVersion=3).execute()
     members = {'serviceAccount:' + site['service_account'] for site in sites}
     members.update('serviceAccount:' + account for account in (tenants or {}).values())
+    members.update('serviceAccount:' + account for account in (mqtt_tenants or {}).values())
     members.add('serviceAccount:' + scheduler)
     bindings = [item for item in policy.get('bindings', []) if item['role'] != 'roles/run.invoker']
     bindings.append({'role': 'roles/run.invoker', 'members': sorted(members)})
@@ -251,8 +254,9 @@ def _schedule_controller(parent, audience, scheduler):
             ui.warning(f'{name} is paused. Resume it to reconcile expired lab connections.')
 
 
-def _deploy_controller(project, number, region, zone, sites, builder, manager, *, tenants=None, hub_key=None):
-    ui.info('Deploying the private WireGuard lab controller.')
+def _deploy_controller(project, number, region, zone, sites, builder, manager, *, tenants=None, hub_key=None,
+                       mqtt_target=None, mqtt_tenants=None):
+    ui.info('Deploying the private shared-server controller.')
     _gcloud('services', 'enable', 'cloudscheduler.googleapis.com', '--project', project)
     account = _ensure_service_account(project, CONTROLLER, 'Agoge WireGuard lab controller')
     scheduler = _ensure_service_account(project, SCHEDULER, 'Agoge WireGuard reconciliation trigger')
@@ -273,6 +277,12 @@ def _deploy_controller(project, number, region, zone, sites, builder, manager, *
         env['AGOGE_HUB_TENANTS'] = json.dumps(tenants, separators=(',', ':'))
     if hub_key:
         env['AGOGE_HUB_PUBLIC_KEY'] = hub_key
+    if mqtt_target and mqtt_tenants:
+        mqtt, mqtt_zone, mqtt_id = mqtt_target
+        _instance_rights(project, [(mqtt, mqtt_zone)], member, 'agogeMqttController', 'Control the Agoge MQTT broker',
+                         {'compute.instances.' + action for action in ('get', 'getGuestAttributes', 'start', 'stop')})
+        env.update(AGOGE_MQTT_INSTANCE=mqtt, AGOGE_MQTT_ZONE=mqtt_zone, AGOGE_MQTT_INSTANCE_ID=mqtt_id,
+                   AGOGE_MQTT_TENANTS=json.dumps(mqtt_tenants, separators=(',', ':')))
     # JSON is valid YAML. A file avoids delimiter escaping and platform argv
     # size limits, and keeps site identities out of process arguments.
     with tempfile.TemporaryDirectory() as temp:
@@ -292,7 +302,7 @@ def _deploy_controller(project, number, region, zone, sites, builder, manager, *
     if (service.get('invokerIamDisabled') or service.get('iapEnabled') or service.get('defaultUriDisabled')
             or not SharedLoadBalancer._run_service_ready(service)):
         raise AgogeValidationError('Check controller readiness, IAM authentication and the run.app URL.')
-    _controller_invokers(services, resource, sites, scheduler, tenants)
+    _controller_invokers(services, resource, sites, scheduler, tenants, mqtt_tenants)
     _schedule_controller(parent, audience, scheduler)
     ui.success(f'Private hub controller URL for tenant setup: {audience}')
     ui.info('Verify the upgraded guest is running before starting students. Configure the controller URL '
@@ -369,7 +379,8 @@ def _validate(args):
     if args.prepare_only and any((args.manager_only, args.app_host, args.manager_host, args.hostname, args.dns_zone,
                                   args.url_map, args.network, args.subnet, args.first_start_script,
                                   args.admin, args.mqtt_instance, args.mqtt_zone, args.hub_sites,
-                                  args.enable_catalog_distribution, args.hub_tenants, args.hub_public_key)):
+                                  args.enable_catalog_distribution, args.hub_tenants, args.hub_public_key,
+                                  args.mqtt_tenants)):
         raise AgogeValidationError('--prepare-only accepts only --project and --zone.')
     for host in (args.app_host, args.manager_host, args.hostname):
         if host and not re.fullmatch(DNS_HOST, host):
@@ -386,6 +397,8 @@ def _validate(args):
         raise AgogeValidationError('The MQTT server and WireGuard hub must be separate instances.')
     if args.manager_only and (args.hub_sites or args.hub_tenants or args.hub_public_key):
         raise AgogeValidationError('Use a full deployment to change the private WireGuard controller.')
+    if args.manager_only and args.mqtt_tenants:
+        raise AgogeValidationError('Use a full deployment to change the MQTT controller allowlist.')
     if args.manager_only and args.first_start_script:
         raise AgogeValidationError('--first-start-script applies only when provisioning the WireGuard hub.')
     for admin in args.admin or []:
@@ -411,6 +424,7 @@ def deploy(args, account_email):
 
     _validate(args)
     supplied = _sites(args.hub_sites.read_text(encoding='utf-8')) if args.hub_sites else None
+    supplied_mqtt = parse_tenants(args.mqtt_tenants.read_text(encoding='utf-8')) if args.mqtt_tenants else None
     hook = args.first_start_script.read_text(encoding='utf-8') if args.first_start_script else None
     project = args.project
     ui.section(f'Prepare the application hub in {project}')
@@ -456,6 +470,16 @@ def deploy(args, account_email):
         raise AgogeValidationError('The configured shared hostnames are invalid.')
     mqtt = args.mqtt_instance or prior.get('AGOGE_MQTT_INSTANCE')
     mqtt_zone = args.mqtt_zone or prior.get('AGOGE_MQTT_ZONE')
+    mqtt_tenants = parse_tenants(controller.get('AGOGE_MQTT_TENANTS')) if supplied_mqtt is None else supplied_mqtt
+    if supplied_mqtt is not None:
+        _check_controller_tenants(project, supplied_mqtt)
+        if len(json.dumps(supplied_mqtt, separators=(',', ':')).encode()) > 32768:
+            raise AgogeValidationError('The MQTT tenant list exceeds the Cloud Run environment variable limit.')
+    if mqtt_tenants and not (mqtt and mqtt_zone):
+        raise AgogeValidationError('Register the MQTT broker VM and its zone before authorizing MQTT tenants.')
+    if (args.manager_only and mqtt_tenants and args.mqtt_instance
+            and (mqtt, mqtt_zone) != (controller.get('AGOGE_MQTT_INSTANCE'), controller.get('AGOGE_MQTT_ZONE'))):
+        raise AgogeValidationError('Use a full deployment to move the managed MQTT broker.')
     initial_access = not prior or prior.get('_initial_access_pending', False)
     admins = args.admin or []
     if initial_access and not admins:
@@ -478,11 +502,20 @@ def deploy(args, account_email):
     routing = SharedRootRouting(project, app_host, manager_host, args.url_map or prior.get('AGOGE_SHARED_URL_MAP'),
                                 region=region, alias_host=alias_host)
     routing.preflight()
+    mqtt_target = None
     if mqtt:
         if not mqtt_zone:
             raise AgogeValidationError('Supply the MQTT instance and zone to repair its saved configuration.')
-        _gcloud('compute', 'instances', 'describe', mqtt, '--zone', mqtt_zone, '--project', project,
-                '--format=value(name)')
+        field = 'id' if mqtt_tenants and not args.manager_only else 'name'
+        instance = _gcloud('compute', 'instances', 'describe', mqtt, '--zone', mqtt_zone, '--project', project,
+                           f'--format=value({field})')
+        if field == 'id':
+            if not re.fullmatch(r'[1-9][0-9]{0,19}', instance):
+                raise AgogeValidationError('Could not resolve the MQTT broker VM’s numeric instance ID.')
+            saved_id = controller.get('AGOGE_MQTT_INSTANCE_ID')
+            if saved_id and saved_id != instance and not args.mqtt_instance:
+                raise AgogeValidationError('The broker VM changed. Explicitly register its instance and zone.')
+            mqtt_target = (mqtt, mqtt_zone, instance)
     if args.manager_only:
         role = _gcloud('compute', 'instances', 'describe', INSTANCE, '--zone', zone, '--project', project,
                        '--format=value(labels.agoge-role)')
@@ -535,9 +568,11 @@ def deploy(args, account_email):
         '--member', 'serviceAccount:' + builder, '--condition=None',
         missing=f'Service account {builder} does not exist',
     )
-    if sites is not None:
+    if not args.manager_only and (sites is not None or mqtt_target or supplied_mqtt is not None):
         controller_options = {'tenants': tenants, 'hub_key': hub_key} if tenants or hub_key else {}
-        _deploy_controller(project, number, region, zone, sites, builder, runtime, **controller_options)
+        if mqtt_target:
+            controller_options.update(mqtt_target=mqtt_target, mqtt_tenants=mqtt_tenants)
+        _deploy_controller(project, number, region, zone, sites or [], builder, runtime, **controller_options)
     _gcloud('beta', 'services', 'identity', 'create', '--service=iap.googleapis.com', '--project', project)
     ingress = 'internal-and-cloud-load-balancing' if alias_host else 'all'
     values = [f'{key}={value}' for key, value in env.items()]

@@ -1,0 +1,15 @@
+[Unit]
+Description=Publish Agoge MQTT activity to GCE guest attributes
+After=mosquitto.service network-online.target
+
+[Service]
+Type=oneshot
+User=mosquitto
+Group=mosquitto
+ExecStart=/usr/bin/python3 /usr/local/lib/agoge-mqtt-activity/report_activity.py
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+RestrictAddressFamilies=AF_INET AF_UNIX
+TimeoutStartSec=10

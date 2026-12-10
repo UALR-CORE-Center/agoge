@@ -110,9 +110,9 @@ def idle_sample(previous, report, revision, links, now):
 
 
 class Registry:
-    def __init__(self, project):
+    def __init__(self, project, key='wireguard'):
         self.client = firestore.Client(project=project, database=DATABASE)
-        self.ref = self.client.collection(COLLECTION).document('wireguard')
+        self.ref = self.client.collection(COLLECTION).document(key)
 
     def change(self, callback):
         @firestore.transactional
@@ -140,6 +140,18 @@ class Hub:
     def _authorized(sites, row):
         site = sites.get((row['project'], row['kit_id']))
         return site and all(row[k] == v for k, v in site.items())
+
+    def list_digital_twin_labs(self, email, project):
+        if not email or email != self.tenants.get(project):
+            raise PermissionError()
+        labs = self.registry.snapshot().get(LABS_FIELD, {}).values()
+        records = [
+            {'id': lab['kit_id'], 'name': lab['name'], 'mqtt_topic_id': lab['mqtt_topic_id']}
+            for lab in labs
+            if lab['enabled'] and lab.get('mqtt_topic_id')
+            and (lab['projects'] is None or project in lab['projects'])
+        ]
+        return sorted(records, key=lambda lab: (lab['name'].casefold(), lab['id']))
 
     def list_labs(self, email, project):
         if not email or email != self.tenants.get(project):

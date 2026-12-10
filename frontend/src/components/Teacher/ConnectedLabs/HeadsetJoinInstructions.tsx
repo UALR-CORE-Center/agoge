@@ -4,7 +4,7 @@ import {useClipboard} from "../../../hooks/useClipboard";
 import {URL_DIGITAL_TWIN_JOIN} from "../../../router/urls";
 import {absoluteUrl} from "../../../utilities/appContext";
 
-export default function HeadsetJoinInstructions({connectionId}: {connectionId: string}) {
+export default function HeadsetJoinInstructions({connectionId, fixedTopic}: {connectionId: string; fixedTopic?: boolean}) {
     const {copy} = useClipboard();
     const joinUrl = absoluteUrl(URL_DIGITAL_TWIN_JOIN);
     return (
@@ -12,7 +12,8 @@ export default function HeadsetJoinInstructions({connectionId}: {connectionId: s
             <Typography component="h3" variant="subtitle1" fontWeight={700}>Join from a VR headset</Typography>
             <Typography variant="body2">
                 Open <Link href={joinUrl} sx={{overflowWrap: "anywhere"}}>{joinUrl}</Link> in the headset browser,
-                enter the five-digit Lab Connection ID, and select <strong>Join</strong>. Anyone with the code can join without signing in.
+                enter the five-digit Lab Connection ID, and select <strong>Join</strong>.
+                {fixedTopic && " This is the physical lab’s MQTT topic ID."} Anyone with the code can join without signing in.
             </Typography>
             <Box sx={{display: "flex", alignItems: "center", columnGap: 1}}>
                 <Typography variant="body2">Lab Connection ID</Typography>

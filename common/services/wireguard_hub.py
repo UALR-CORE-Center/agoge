@@ -8,12 +8,21 @@ from google.auth.exceptions import GoogleAuthError
 from google.auth.transport.requests import Request
 from google.cloud import firestore
 from google.oauth2 import id_token
+from pydantic import BaseModel, ConfigDict, Field
 
 from common.constants.database import DATABASE_NAME, DbCollections
 from common.exceptions import NotReady
 from common.models.wireguard_provisioning import WireGuardHubLab, WireGuardHubRoute
+from common.services.lab_connection_number import PHYSICAL_LAB_MQTT_TOPIC_ID_PATTERN
 
 HUB_DOCUMENT = 'wireguard-hub'
+
+
+class DigitalTwinPhysicalLab(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    id: str = Field(pattern=r'^[a-z][a-z0-9-]{0,39}$')
+    name: str = Field(min_length=1, max_length=80)
+    mqtt_topic_id: str = Field(pattern=PHYSICAL_LAB_MQTT_TOPIC_ID_PATTERN)
 
 
 def controller_url(value):
@@ -44,23 +53,39 @@ class HubClient:
 
     def list_labs(self, configured_url):
         try:
-            url = controller_url(configured_url)
-            token = id_token.fetch_id_token(Request(), url)
-            response = requests.post(url + '/labs', json={'project': self.project},
-                                     headers=self._headers(token), allow_redirects=False, timeout=(5, 10))
-            # During a rolling upgrade the controller may have only the legacy
-            # link API, which does not publish a catalog.
-            if response.status_code == 404:
-                return []
-            if response.status_code == 200:
-                result = response.json()
-                if isinstance(result, dict) and result.get('ok') is True and isinstance(result.get('labs'), list):
-                    labs = [WireGuardHubLab.model_validate(record) for record in result['labs']]
-                    if len({lab.kit_id for lab in labs}) == len(labs):
-                        return labs
+            labs = [WireGuardHubLab.model_validate(record) for record in self._catalog(configured_url, 'labs')]
+            if len({lab.kit_id for lab in labs}) == len(labs):
+                return labs
         except (requests.RequestException, GoogleAuthError, ValueError):
             pass
         raise NotReady('The shared WireGuard physical lab catalog is unavailable. Check the hub controller.')
+
+    def list_digital_twin_labs(self) -> list[DigitalTwinPhysicalLab]:
+        try:
+            config = settings_ref(self.project).get(retry=None, timeout=5).to_dict() or {}
+            if not config.get('controller_url'):
+                return []
+            records = self._catalog(config['controller_url'], 'digital-twin-labs')
+            labs = [DigitalTwinPhysicalLab.model_validate(record) for record in records]
+            if len({lab.id for lab in labs}) == len({lab.mqtt_topic_id for lab in labs}) == len(labs):
+                return labs
+        except (GoogleAPIError, GoogleAuthError, requests.RequestException, ValueError):
+            pass
+        raise NotReady('The physical lab Digital Twin catalog is unavailable. Check the hub controller.')
+
+    def _catalog(self, configured_url, action):
+        url = controller_url(configured_url)
+        token = id_token.fetch_id_token(Request(), url)
+        response = requests.post(f'{url}/{action}', json={'project': self.project},
+                                 headers=self._headers(token), allow_redirects=False, timeout=(5, 10))
+        # A controller that has yet to be upgraded may lack this catalog.
+        if response.status_code == 404:
+            return []
+        if response.status_code == 200:
+            result = response.json()
+            if isinstance(result, dict) and result.get('ok') is True and isinstance(result.get('labs'), list):
+                return result['labs']
+        raise ValueError('Invalid hub catalog response.')
 
     def route_status(self, lease):
         try:

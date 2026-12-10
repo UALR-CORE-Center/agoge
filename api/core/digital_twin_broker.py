@@ -12,6 +12,7 @@ from uuid import uuid4
 from paho.mqtt import client as mqtt
 
 from common.exceptions import NotReady
+from common.services.lab_connection_number import PHYSICAL_LAB_MQTT_TOPIC_ID_PATTERN
 from .mqtt_project_settings import parse_tls_url
 
 
@@ -19,6 +20,7 @@ CONTROL_TOPIC = "$CONTROL/dynamic-security/v1"
 RESPONSE_TOPIC = CONTROL_TOPIC + "/response"
 SESSION_ID = re.compile(r"[0-9a-f]{32}")
 TOPIC_ROOT = re.compile(r"agoge/twin/[a-z][a-z0-9-]{4,28}[a-z0-9]/[0-9a-f]{32}")
+PHYSICAL_TOPIC_ROOT = re.compile(r"agoge/twin/physical/9[0-9]{4}")
 ROLES = ("publisher", "subscriber")
 OBSERVER_ROLE = "observer"
 TELEMETRY_SAMPLE_SECONDS = 1.5
@@ -85,19 +87,25 @@ class DigitalTwinBroker:
         message = f'agoge-headset-receipt:{project}:{session_id}:{device_id}'.encode()
         return hmac.new(self._credential_key, message, hashlib.sha256).hexdigest()
 
+    @staticmethod
+    def _validate_topic(session_id: str, topic_root: str) -> bool:
+        if SESSION_ID.fullmatch(session_id):
+            if PHYSICAL_TOPIC_ROOT.fullmatch(topic_root):
+                return True
+            if TOPIC_ROOT.fullmatch(topic_root) and topic_root.endswith(f"/{session_id}"):
+                return False
+        raise ValueError("Invalid digital twin topic root.")
+
     def provision(self, session_id: str, topic_root: str) -> None:
-        if not TOPIC_ROOT.fullmatch(topic_root) or not topic_root.endswith(f"/{session_id}"):
-            raise ValueError("Invalid digital twin topic root.")
+        physical = self._validate_topic(session_id, topic_root)
         topic_filter = f"{topic_root}/#"
-        publisher = self.credentials(session_id, "publisher")
-        subscriber = self.credentials(session_id, "subscriber")
         self._require_restricted_defaults()
-        role_acls = (
-            (publisher, ("publishClientSend",)),
-            (subscriber, ("subscribeLiteral", "publishClientReceive")),
-        )
+        role_acls = [("subscriber", ("subscribeLiteral", "publishClientReceive"))]
+        if not physical:
+            role_acls.insert(0, ("publisher", ("publishClientSend",)))
         commands = []
-        for account, acl_types in role_acls:
+        for role, acl_types in role_acls:
+            account = self.credentials(session_id, role)
             commands.extend(
                 [
                     {
@@ -132,17 +140,24 @@ class DigitalTwinBroker:
             "roles": [{"rolename": self._username(session_id, "subscriber")}],
         }
 
-    def revoke(self, session_id: str) -> None:
-        usernames = [self._username(session_id, role) for role in ROLES]
+    def revoke(self, session_id: str, *, viewers_only=False) -> None:
+        roles = ("subscriber",) if viewers_only else ROLES
+        usernames = [self._username(session_id, role) for role in roles]
         clients = [*usernames, self._username(session_id, OBSERVER_ROLE)]
         commands = [{"command": "deleteClient", "username": name} for name in clients]
         commands.extend({"command": "deleteRole", "rolename": name} for name in usernames)
         self._apply(commands, {"deleteClient": "Client not found", "deleteRole": "Role not found"})
 
-    def connection_counts(self, session_id: str) -> tuple[int | None, int | None]:
+    def connection_counts(self, session_id: str, *, physical_topic_id: str | None = None) -> tuple[int | None, int | None]:
+        if physical_topic_id is None:
+            publisher_name = self._username(session_id, "publisher")
+        elif re.fullmatch(PHYSICAL_LAB_MQTT_TOPIC_ID_PATTERN, physical_topic_id):
+            publisher_name = f"agoge-physical-{physical_topic_id}-publisher"
+        else:
+            raise ValueError("Invalid physical lab MQTT topic ID.")
         commands = [
-            {"command": "getClient", "username": self._username(session_id, role)}
-            for role in ROLES
+            {"command": "getClient", "username": publisher_name},
+            {"command": "getClient", "username": self._username(session_id, "subscriber")},
         ]
         publisher, subscriber = self._apply(commands, {"getClient": "Client not found"})
         return self._connection_count(publisher), self._connection_count(subscriber)
@@ -155,8 +170,7 @@ class DigitalTwinBroker:
         return len(connections) if isinstance(connections, list) else None
 
     def sample_telemetry(self, session_id: str, topic_root: str) -> bool:
-        if not TOPIC_ROOT.fullmatch(topic_root) or not topic_root.endswith(f"/{session_id}"):
-            raise ValueError("Invalid digital twin topic root.")
+        self._validate_topic(session_id, topic_root)
         observer = self.credentials(session_id, OBSERVER_ROLE)
         client = self._mqtt_client(observer.username, observer.password)
         subscribed = None

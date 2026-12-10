@@ -20,6 +20,7 @@ Choose expiration dates and capacities conservatively. Allow time for late work,
 | --- | --- |
 | View active or expired Labs | **Teachers → Existing Labs** |
 | Build a Lab from a template | **Teachers → Lab Catalog** |
+| Start or monitor a digital twin | **Teachers → Connected Labs** |
 | Inspect a physical lab connection | **Teachers → Existing Labs → select the Lab → WireGuard route** |
 | Create a specification | **Teachers → Lab Catalog → Create specification → Lab type → Continue** |
 | View, edit, or download a specification | **Teachers → Lab Catalog → select the specification name** |
@@ -51,21 +52,27 @@ For Canvas, configure the **API Key (Canvas)** and **URL (Canvas)** under **Sett
 
 Select **Build** on a **Digital Twin Only** specification in the Lab Catalog
 to open the session form with its name filled in. To start a session directly,
-open **Teachers → Connected Labs** and choose **Start digital twin**. Set the
-duration and choose **Start session**. Give the publisher configuration to the
-person who operates the equipment or simulator.
+open **Teachers → Connected Labs** and choose **Start digital twin**. Select
+the **Physical lab**, set the duration, and choose **Start session**. The lab's
+five-digit MQTT topic ID is the **Lab Connection ID** students enter. The
+equipment or simulator publishes using the settings installed by the lab operator.
+
+If your lab is missing, ask the hub administrator to confirm its MQTT topic ID
+and access for your site. See [Register or edit a physical lab](../operations/shared-server-manager.md#register-or-edit-a-physical-lab).
 
 For a cloud-connected lab with a digital twin, build the cloud lab first.
 Open **Manage digital twin** on its instructor details page and choose
-**Enable digital twin** to set the duration. The digital twin uses
-the cloud lab's gateway number as its Lab Connection ID. You can also use
-these steps to add a digital twin to an existing WireGuard cloud lab.
+**Enable digital twin**. Confirm the **Physical lab** and set the duration.
+Agoge preselects the cloud lab's registered physical lab when it is available
+for Digital Twin. Share the **Lab Connection ID** shown for the digital twin.
+The cloud gateway has its own connection number. You can also use these steps
+to add a digital twin to an existing WireGuard cloud lab.
 
 ### Have students join on a VR headset
 
 1. Share the headset join link shown for the session and its five-digit **Lab Connection ID** with your class.
 2. On each headset, open the link in the browser, enter the code and join. Students can use the same code on several headsets without signing in. For UALR, the join page is `https://app.agoge-labs.com/ualr/digital-twins/join/`.
-3. Open **Monitor connections** in **Connected Labs** to check headset connections and telemetry. Anyone with the site link and active code can view the session. End the session when the class finishes.
+3. Open **Monitor connections** in **Connected Labs** to check headset connections and telemetry. Anyone with the site link and active code can view the session. End the session when the class finishes. The same physical lab uses the same code the next time you start a session.
 
 See the [Connected Lab architecture](../operations/connected-lab-architecture.md)
 for the connectivity and resource requirements of each lab configuration.
@@ -272,7 +279,7 @@ configuration issue before saving. After saving a cloud lab template, use
 | **Community lab** | Learner Workouts on a shared network, optionally with shared servers |
 | **Cloud-connected lab** | Cloud Workouts and a WireGuard connection to a registered remote lab |
 | **Digital Twin Only** | A VR telemetry session using the shared broker, without lab VMs |
-| **Cloud-connected lab with digital twin** | A cloud-connected lab with a VR telemetry session using the same Lab Connection ID |
+| **Cloud-connected lab with digital twin** | A cloud-connected lab with a VR telemetry session for the selected physical lab |
 
 In the editor, **Workspace type** under **Lab Summary** controls how
 learner workspaces run. Its choices depend on the **Lab type** you chose
@@ -281,8 +288,8 @@ at creation and include Solo, Community, and CTF where applicable.
 For cloud-connected specifications, choose the student workstation image in the
 editor and select the remote lab when you build. A **Digital Twin Only**
 specification contains summary and instruction fields. The editor describes
-the connection and telemetry settings for the selected lab type. You set the
-digital twin session duration when you [start the session](#start-a-digital-twin).
+the connection and telemetry settings for the selected lab type. You choose the
+physical lab and digital twin session duration when you [start the session](#start-a-digital-twin).
 Use **Editor drafts** to resume an earlier edit. See the
 [Connected Lab architecture](../operations/connected-lab-architecture.md)
 for the resources each configuration uses.

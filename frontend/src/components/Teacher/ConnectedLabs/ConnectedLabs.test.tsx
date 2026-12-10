@@ -9,7 +9,8 @@ import ConnectedLabs from "./ConnectedLabs";
 import UnitDigitalTwin from "../Unit/UnitDigitalTwin";
 
 const {service, copy} = vi.hoisted(() => ({
-    service: {list: vi.fn(), create: vi.fn(), end: vi.fn(), publisher: vi.fn(), retry: vi.fn(), monitor: vi.fn()},
+    service: {list: vi.fn(), listPhysicalLabs: vi.fn(), create: vi.fn(), end: vi.fn(),
+        publisher: vi.fn(), retry: vi.fn(), monitor: vi.fn(), getBrokerStatus: vi.fn(), startBroker: vi.fn()},
     copy: vi.fn(),
 }));
 vi.mock("../../../services/DigitalTwin/digital-twin.service", () => ({digitalTwinService: service}));
@@ -21,12 +22,19 @@ const session: DigitalTwinSession = {
     broker_url: "mqtts://mqtt.example.edu:8883", topic_root: "agoge/twins/site/twin-01",
 };
 
-const renderPage = (search = "", state?: {digitalTwinName: string}) => render(
+const physicalLab = {id: "factory-lab", name: "Factory Lab", mqtt_topic_id: "94021"};
+const physicalSession = {
+    ...session, connection_id: physicalLab.mqtt_topic_id, physical_lab_id: physicalLab.id, physical_lab_name: physicalLab.name,
+};
+
+const renderPage = (search = "", state?: {digitalTwinName?: string; physicalLabId?: string}) => render(
     <MemoryRouter initialEntries={[{pathname: URL_TEACHER_CONNECTED_LABS, search, state}]}><ConnectedLabs /></MemoryRouter>,
 );
 
 beforeEach(() => {
     service.list.mockResolvedValue({enabled: true, sessions: []});
+    service.listPhysicalLabs.mockResolvedValue([physicalLab]);
+    service.getBrokerStatus.mockResolvedValue({power: null});
 });
 
 afterEach(() => {
@@ -35,24 +43,50 @@ afterEach(() => {
 });
 
 describe("instructor digital twin sessions", () => {
-    it("starts a Digital Twin Only session and shows the instructor a shareable connection ID", async () => {
-        service.create.mockResolvedValue(session);
+    it("shows managed MQTT power and starts the server before any session exists", async () => {
+        const ready = {vm_status: "RUNNING", broker_ready: true};
+        service.getBrokerStatus.mockResolvedValueOnce({power: {vm_status: "TERMINATED", broker_ready: false}})
+            .mockResolvedValue({power: ready});
+        service.startBroker.mockResolvedValue(ready);
+        renderPage();
+
+        const server = within(await screen.findByRole("region", {name: "Shared MQTT server"}));
+        expect(server.getByRole("status").textContent).toBe("Stopped");
+        expect(service.startBroker).not.toHaveBeenCalled();
+        fireEvent.click(server.getByRole("button", {name: "Start MQTT server"}));
+        await waitFor(() => expect(server.getByRole("status").textContent).toBe("Ready"));
+        expect(service.startBroker).toHaveBeenCalledTimes(1);
+        expect(service.create).not.toHaveBeenCalled();
+        expect(server.queryByRole("button", {name: "Start MQTT server"})).toBeNull();
+    });
+
+    it("starts a Digital Twin Only session for a physical lab using its fixed MQTT topic ID", async () => {
+        service.create.mockResolvedValue(physicalSession);
         renderPage();
         fireEvent.click(await screen.findByRole("button", {name: "Start digital twin"}));
         fireEvent.change(screen.getByRole("textbox", {name: "Session name"}), {target: {value: "Factory twin"}});
         expect(screen.queryByRole("textbox", {name: "Viewer emails"})).toBeNull();
-        fireEvent.click(screen.getByRole("button", {name: "Start session"}));
+        const startButton = screen.getByRole<HTMLButtonElement>("button", {name: "Start session"});
+        expect(startButton.disabled).toBe(true);
+        await screen.findByRole("option", {name: "Factory Lab · 94021"});
+        fireEvent.change(screen.getByRole("combobox", {name: "Physical lab"}), {target: {value: physicalLab.id}});
+        expect(screen.getByText(/enter this lab’s MQTT topic ID/)).toBeTruthy();
+        fireEvent.click(startButton);
 
-        expect(await screen.findByText("14021")).toBeTruthy();
+        expect(await screen.findByText(physicalLab.mqtt_topic_id)).toBeTruthy();
         expect(service.create).toHaveBeenCalledWith({name: "Factory twin", duration_hours: 2,
+            physical_lab_id: physicalLab.id,
             request_id: expect.stringMatching(/^[a-f0-9]{32}$/)});
+        expect(screen.queryByRole("button", {name: "Configure publisher"})).toBeNull();
         fireEvent.click(screen.getByRole("button", {name: "Copy Lab Connection ID"}));
-        expect(copy).toHaveBeenCalledWith("14021");
+        expect(copy).toHaveBeenCalledWith(physicalLab.mqtt_topic_id);
         const joinUrl = "https://app.agoge-labs.com/ualr/digital-twins/join/";
         expect(screen.getByRole("link", {name: joinUrl}).getAttribute("href")).toBe(joinUrl);
         expect(screen.getByText(/join without signing in/)).toBeTruthy();
         fireEvent.click(screen.getByRole("button", {name: "Copy headset instructions"}));
-        expect(copy).toHaveBeenCalledWith(expect.stringContaining(`${joinUrl} in your VR headset browser, enter 14021`));
+        expect(copy).toHaveBeenCalledWith(expect.stringContaining(
+            `${joinUrl} in your VR headset browser, enter ${physicalLab.mqtt_topic_id}`,
+        ));
     });
 
     it("shows only the active twin's headset instructions on the instructor's cloud lab page", async () => {
@@ -78,21 +112,27 @@ describe("instructor digital twin sessions", () => {
     });
 
     it("opens standalone session settings with the catalog specification name", async () => {
+        service.listPhysicalLabs.mockResolvedValue([]);
         renderPage("", {digitalTwinName: "Catalog twin"});
         const setup = await screen.findByRole("dialog", {name: "Start Digital Twin Only session"});
         expect(within(setup).getByDisplayValue("Catalog twin")).toBeTruthy();
+        expect(await within(setup).findByText(/authorize this site/)).toBeTruthy();
+        expect(within(setup).getByRole<HTMLButtonElement>("button", {name: "Start session"}).disabled).toBe(true);
         expect(service.create).not.toHaveBeenCalled();
     });
 
-    it("uses the existing cloud lab ID to enable a digital twin and retains the gateway number returned by Agoge", async () => {
-        service.create.mockResolvedValue({...session, unit_id: "cloud-01", connection_id: "12532"});
-        renderPage("?unit=cloud-01");
+    it("preselects the cloud lab’s physical lab and displays the physical topic ID for headsets", async () => {
+        service.create.mockResolvedValue({...physicalSession, unit_id: "cloud-01"});
+        renderPage("?unit=cloud-01", {physicalLabId: physicalLab.id});
         fireEvent.click(await screen.findByRole("button", {name: "Enable digital twin"}));
         fireEvent.change(screen.getByRole("textbox", {name: "Session name"}), {target: {value: "Factory twin"}});
+        await waitFor(() => expect(screen.getByRole<HTMLSelectElement>("combobox", {name: "Physical lab"}).value).toBe(physicalLab.id));
         fireEvent.click(screen.getByRole("button", {name: "Start session"}));
 
-        expect(await screen.findByText("12532")).toBeTruthy();
-        expect(service.create).toHaveBeenCalledWith(expect.objectContaining({unit_id: "cloud-01"}));
+        expect(await screen.findByText(physicalLab.mqtt_topic_id)).toBeTruthy();
+        expect(service.create).toHaveBeenCalledWith(expect.objectContaining({
+            unit_id: "cloud-01", physical_lab_id: physicalLab.id,
+        }));
     });
 
     it("requests credentials only when configuring the publisher and ends the selected session", async () => {

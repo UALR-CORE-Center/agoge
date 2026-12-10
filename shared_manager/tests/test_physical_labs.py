@@ -79,6 +79,34 @@ def test_rejects_duplicate_or_unapproved_registration(manager):
     assert set(manager.registry.snapshot()[LABS_FIELD]) == {'lab-a'}
 
 
+def test_mqtt_topic_id_is_unique_even_when_disabled_and_stays_fixed(manager):
+    save(manager)
+    assert save(manager, mqtt_topic_id='90001')['mqtt_topic_id'] == '90001'
+    assert save(manager, enabled=False)['mqtt_topic_id'] == '90001'
+    for topic_id in ('90002', ''):
+        with pytest.raises(LabConflict, match='is fixed'):
+            save(manager, mqtt_topic_id=topic_id)
+    with pytest.raises(LabConflict, match='assigned to another physical lab'):
+        save(manager, 'lab-b', physical_key=SECOND_KEY, mqtt_topic_id='90001')
+    with pytest.raises(ValueError, match='five-digit MQTT topic ID'):
+        save(manager, 'lab-b', physical_key=SECOND_KEY, mqtt_topic_id='80001')
+    assert save(manager, 'lab-b', physical_key=SECOND_KEY, mqtt_topic_id='90002')['mqtt_topic_id'] == '90002'
+
+
+def test_mqtt_only_lab_can_add_wireguard_later(manager):
+    with pytest.raises(ValueError, match='both the WireGuard public key'):
+        save(manager, physical_key=None, mqtt_topic_id='90001')
+    with pytest.raises(ValueError, match='Configure WireGuard or enter'):
+        save(manager, physical_key=None, equipment_subnet=None)
+    lab = save(manager, physical_key=None, equipment_subnet=None, mqtt_topic_id='90001')
+    assert lab['port'] is None
+    assert authorized_sites(manager.registry.snapshot(), TENANTS) == []
+    lab = save(manager)
+    assert lab['port'] == 52000
+    assert lab['mqtt_topic_id'] == '90001'
+    assert len(authorized_sites(manager.registry.snapshot(), TENANTS)) == 2
+
+
 def test_adopts_legacy_registration_without_changing_existing_port():
     legacy = [{
         'kit_id': 'lab-a', 'project': 'campus-a', 'service_account': TENANTS['campus-a'],

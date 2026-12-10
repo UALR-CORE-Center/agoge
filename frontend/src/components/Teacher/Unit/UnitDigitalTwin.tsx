@@ -6,7 +6,13 @@ import {URL_TEACHER_CONNECTED_LABS} from "../../../router/urls";
 import {digitalTwinService, DigitalTwinSession} from "../../../services/DigitalTwin/digital-twin.service";
 import HeadsetJoinInstructions from "../ConnectedLabs/HeadsetJoinInstructions";
 
-export default function UnitDigitalTwin({unitId, unitName}: {unitId: string; unitName?: string}) {
+interface Props {
+    unitId: string;
+    unitName?: string;
+    physicalLabId?: string;
+}
+
+export default function UnitDigitalTwin({unitId, unitName, physicalLabId}: Props) {
     const [session, setSession] = useState<DigitalTwinSession>();
     const [loadFailed, setLoadFailed] = useState(false);
     useEffect(() => {
@@ -23,7 +29,7 @@ export default function UnitDigitalTwin({unitId, unitName}: {unitId: string; uni
     return (
         <Stack spacing={1} alignItems="flex-start">
             {session?.unit_id === unitId && Date.parse(session.expires_at) > Date.now() && (
-                <HeadsetJoinInstructions connectionId={session.connection_id} />
+                <HeadsetJoinInstructions connectionId={session.connection_id} fixedTopic={Boolean(session.physical_lab_id)} />
             )}
             {loadFailed && (
                 <Typography variant="body2" role="status">
@@ -32,7 +38,7 @@ export default function UnitDigitalTwin({unitId, unitName}: {unitId: string; uni
             )}
             <Button component={Link} variant="outlined" startIcon={<SettingsInputAntenna />}
                 to={{pathname: URL_TEACHER_CONNECTED_LABS, search: new URLSearchParams({unit: unitId}).toString()}}
-                state={{unitName}}>Manage digital twin</Button>
+                state={{unitName, physicalLabId}}>Manage digital twin</Button>
         </Stack>
     );
 }

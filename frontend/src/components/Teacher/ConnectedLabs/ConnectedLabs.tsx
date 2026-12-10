@@ -14,6 +14,7 @@ import {
 import DigitalTwinMonitor from "./DigitalTwinMonitor";
 import StartDigitalTwinDialog from "./StartDigitalTwinDialog";
 import HeadsetJoinInstructions from "./HeadsetJoinInstructions";
+import MqttBrokerControl from "./MqttBrokerControl";
 
 const statusLabels: Record<DigitalTwinSession["status"], string> = {
     active: "Session active",
@@ -29,6 +30,8 @@ export default function ConnectedLabs() {
     const location = useLocation();
     const unitId = params.get("unit");
     const unitName = typeof location.state?.unitName === "string" ? location.state.unitName : undefined;
+    const preferredLabId = unitId && typeof location.state?.physicalLabId === "string"
+        ? location.state.physicalLabId : undefined;
     const digitalTwinName = !unitId && typeof location.state?.digitalTwinName === "string"
         ? location.state.digitalTwinName : undefined;
     const [sessions, setSessions] = useState<DigitalTwinSession[]>([]);
@@ -115,9 +118,11 @@ export default function ConnectedLabs() {
                     </MuiLink>
                 )}
                 <Typography component="p">
-                    {unitId ? "Connect this cloud lab’s telemetry to a VR headset using its existing gateway number."
-                        : "Start a Digital Twin Only session for headset viewing without building cloud lab resources."}
+                    {unitId
+                        ? "Choose a physical lab to share its telemetry with headsets. Its headset ID is separate from the cloud gateway number."
+                        : "Choose a physical lab to share its telemetry with headsets."}
                 </Typography>
+                <MqttBrokerControl />
                 <Stack direction={{xs: "column", sm: "row"}} spacing={1} alignItems={{sm: "center"}}>
                     {enabled && (!unitId || visibleSessions.length === 0) && (
                         <Button variant="contained" startIcon={<Add />} disabled={loading || Boolean(listError) || busyId !== null}
@@ -156,9 +161,11 @@ export default function ConnectedLabs() {
                                 </Box>
                                 <Typography variant="body2" color="text.secondary">
                                     {session.unit_id ? "Cloud Network Connection and Digital Twin" : "Digital Twin Only"}
+                                    {session.physical_lab_id && ` · ${session.physical_lab_name || session.physical_lab_id}`}
                                     {` · Expires ${new Date(session.expires_at).toLocaleString()}`}
                                 </Typography>
-                                {available && <HeadsetJoinInstructions connectionId={session.connection_id} />}
+                                {available && <HeadsetJoinInstructions connectionId={session.connection_id}
+                                    fixedTopic={Boolean(session.physical_lab_id)} />}
                                 <Stack direction={{xs: "column", sm: "row"}} alignItems={{sm: "center"}} spacing={1}>
                                     {available && (
                                         <Button variant="outlined" startIcon={<MonitorHeartOutlined />}
@@ -167,7 +174,7 @@ export default function ConnectedLabs() {
                                             {monitorOpen ? "Hide connection monitor" : "Monitor connections"}
                                         </Button>
                                     )}
-                                    {available && (
+                                    {available && !session.physical_lab_id && (
                                         <Button variant="outlined" startIcon={<SettingsInputAntenna />} disabled={busyId !== null}
                                             onClick={() => void handleAction(session, "publisher")}>Configure publisher</Button>
                                     )}
@@ -186,7 +193,7 @@ export default function ConnectedLabs() {
                 })}
             </Stack>
             {starting && enabled && <StartDigitalTwinDialog key={unitId ?? "standalone"} unitId={unitId} unitName={unitName ?? launchName?.slice(0, 100)}
-                onClose={() => setStarting(false)} onStart={startSession} />}
+                preferredLabId={preferredLabId} onClose={() => setStarting(false)} onStart={startSession} />}
             <Dialog open={endSession !== null} onClose={busyId ? undefined : () => setEndSession(null)}
                 aria-labelledby="end-digital-twin-title">
                 <DialogTitle id="end-digital-twin-title">End digital twin session?</DialogTitle>

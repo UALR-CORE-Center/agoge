@@ -109,6 +109,9 @@ const TeacherUnit: React.FC = () => {
 
     const memoizedRosterSize = useMemo(() => rosterSize?.roster, [rosterSize]);
     const unit = unitFull.value?.id === build_id ? unitFull.value : null;
+    const unitName = typeof unit?.summary?.name === "string" ? unit.summary.name : undefined;
+    const lease = unit?.wireguard_lease;
+    const physicalLabId = lease?.hub_port ? lease.remote_peer_id ?? lease.kit_id : undefined;
     const incidents = unit?.build_incidents ?? [];
     usePolling(fetchData, {
         enabled: !!firebaseUser.user && (!isExpired || incidents.some(incident => incident.status === 'open')),
@@ -199,7 +202,8 @@ const TeacherUnit: React.FC = () => {
                             onRemoteLabSettingsSaved={() => fetchData()}
                         />
                         {digitalTwinEnabled && unit.wireguard_endpoint && !isExpired && (
-                            <UnitDigitalTwin key={build_id} unitId={String(build_id)} unitName={unit.summary?.name} />
+                            <UnitDigitalTwin key={build_id} unitId={String(build_id)} unitName={unitName}
+                                physicalLabId={physicalLabId} />
                         )}
                         <Box sx={{ mt: 2, width: '100%' }}>
                             <UnitTable
