@@ -14,6 +14,7 @@ import {
 import DigitalTwinMonitor from "./DigitalTwinMonitor";
 import StartDigitalTwinDialog from "./StartDigitalTwinDialog";
 import HeadsetJoinInstructions from "./HeadsetJoinInstructions";
+import MqttBrokerControl from "./MqttBrokerControl";
 
 const statusLabels: Record<DigitalTwinSession["status"], string> = {
     active: "Session active",
@@ -121,6 +122,7 @@ export default function ConnectedLabs() {
                         ? "Choose a physical lab to share its telemetry with headsets. Its headset ID is separate from the cloud gateway number."
                         : "Choose a physical lab to share its telemetry with headsets."}
                 </Typography>
+                <MqttBrokerControl />
                 <Stack direction={{xs: "column", sm: "row"}} spacing={1} alignItems={{sm: "center"}}>
                     {enabled && (!unitId || visibleSessions.length === 0) && (
                         <Button variant="contained" startIcon={<Add />} disabled={loading || Boolean(listError) || busyId !== null}

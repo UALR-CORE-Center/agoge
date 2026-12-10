@@ -39,6 +39,7 @@ export async function joinHeadset(code: string, device: string, signal: AbortSig
     });
     if (response.status === 429) throw new HeadsetJoinError('Too many join attempts. Wait a minute and try again.');
     if ([404, 409, 422].includes(response.status)) throw new HeadsetJoinError('This code is unavailable. Check the code and that the lab is active.');
+    if (response.status === 503) throw new HeadsetJoinError('The lab broker is unavailable. Ask your instructor to check Connected Labs, then try again.');
     if (!response.ok) throw new HeadsetJoinError('Agoge could not join the lab. Try again or ask your instructor.');
     return (await response.json()).data;
 }

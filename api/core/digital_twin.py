@@ -23,12 +23,13 @@ from common.services.wireguard_hub import HubClient
 from common.utilities.gcp.cloud_logger import LoggerNames
 from core.digital_twin_broker import DigitalTwinBroker
 from core.digital_twin_join import lookup_connection
+from core.mqtt_hub import MqttHub
 from core.mqtt_project_settings import MqttProjectSettings
 from core.unit_access import UnitAccess
 
 
 SESSION_ID_PATTERN = r'^[a-f0-9]{32}$'
-BROKER_OPERATION_SECONDS = 180
+BROKER_OPERATION_SECONDS = 225
 NUMBER_SCAN_SIZE = 50
 CLEANUP_BATCH_SIZE = 20
 HEADSET_REPORT_INTERVAL_SECONDS = 10
@@ -137,6 +138,7 @@ class DigitalTwins:
         self.clock = clock
         self.numbers = LabConnectionNumberPool(self.db.db)
         self.hub = HubClient(env_dict)
+        self.mqtt_hub = MqttHub(self.project, db)
 
     @cached_property
     def broker(self):
@@ -223,6 +225,7 @@ class DigitalTwins:
                 'topic_root': topic_root,
                 'open': True,
                 'status': 'provisioning',
+                'broker_provisioning_attempted': False,
             }
             if physical_lab:
                 record['physical_lab_name'] = physical_lab.name
@@ -252,22 +255,30 @@ class DigitalTwins:
             return self._view(record)
         try:
             self._require_matching_broker(record)
+            self.mqtt_hub.acquire(session_id, record['expires_at'])
+            self._mark_broker_attempt(session_id, token)
             self.broker.provision(session_id, record['topic_root'])
         except Exception:
             self._finish_operation(session_id, token, complete=False, ending=False)
             raise
         return self._view(self._finish_operation(session_id, token, complete=True, ending=False))
 
-    def end(self, session_id, requester=None):
+    def end(self, session_id, requester=None, *, wake_broker=None):
         token, record = self._start_operation(session_id, requester, ending=True)
         if token is None:
             return
         try:
-            self._require_matching_broker(record)
-            if record.get('physical_lab_id'):
-                self.broker.revoke(session_id, viewers_only=True)
-            else:
-                self.broker.revoke(session_id)
+            # Sessions created before the marker may have provisioned accounts.
+            if record.get('broker_provisioning_attempted', True):
+                self._require_matching_broker(record)
+                if wake_broker is None:
+                    self._acquire_for_site_action(f'end:{session_id}')
+                else:
+                    wake_broker()
+                if record.get('physical_lab_id'):
+                    self.broker.revoke(session_id, viewers_only=True)
+                else:
+                    self.broker.revoke(session_id)
         except Exception:
             self._finish_operation(session_id, token, complete=False, ending=True)
             raise
@@ -390,6 +401,18 @@ class DigitalTwins:
             headsets=headsets,
         )
 
+    def start_broker(self):
+        status = self.mqtt_hub.status()
+        if status is None:
+            raise NotReady('This site does not use managed MQTT power. Contact your Agoge administrator.')
+        if status.broker_ready:
+            return status
+        return self._acquire_for_site_action('instructor-start')
+
+    def _acquire_for_site_action(self, action):
+        reference = hashlib.sha256(f'{self.project}:mqtt:{action}'.encode()).hexdigest()[:32]
+        return self.mqtt_hub.acquire(reference, self.clock() + 3600)
+
     def _prepare_observer(self, session_id, requester):
         token, record = self._start_operation(session_id, requester, ending=False, prepare_observer=True)
         if token is None:
@@ -450,9 +473,23 @@ class DigitalTwins:
         candidates.sort(key=lambda record: record['expires_at'])
         revoked = 0
         failed = 0
+        wake_attempted = False
+        wake_error = None
+
+        def wake_broker():
+            nonlocal wake_attempted, wake_error
+            if not wake_attempted:
+                wake_attempted = True
+                try:
+                    self._acquire_for_site_action('cleanup')
+                except NotReady as error:
+                    wake_error = error
+            if wake_error:
+                raise wake_error
+
         for record in candidates[:CLEANUP_BATCH_SIZE]:
             try:
-                self.end(record['id'])
+                self.end(record['id'], wake_broker=wake_broker)
                 revoked += 1
             except (Conflict, NotReady):
                 failed += 1
@@ -561,6 +598,21 @@ class DigitalTwins:
             raise Conflict('The digital twin expired while connecting to the broker')
         return record
 
+    def _mark_broker_attempt(self, session_id, token):
+        session = self._session_document(session_id)
+
+        def mark(transaction):
+            record = self._read(session, transaction)
+            if record.get('operation_token') != token:
+                raise Conflict('The digital twin operation expired or was replaced')
+            if not self._usable(record, self.clock(), transaction):
+                raise Conflict('The digital twin expired while connecting to the broker')
+            # A partial DynSec reply can still leave accounts on the broker.
+            if record.get('broker_provisioning_attempted') is False:
+                transaction.set(session, {'broker_provisioning_attempted': True}, merge=True)
+
+        self.db.transaction(mark)
+
     def _usable(self, record, now, transaction=None):
         return (
             record['open'] and record['status'] != 'ending'
@@ -571,6 +623,15 @@ class DigitalTwins:
     def _credentials(self, record, role: MQTT_ROLE):
         self._require_active(record, self.clock())
         self._require_matching_broker(record)
+        if role == 'publisher':
+            if self.mqtt_hub.acquire(record['id'], record['expires_at']) is not None:
+                self._require_active(self._session(record['id']), self.clock())
+        else:
+            status = self.mqtt_hub.status(record['id'])
+            if status is not None:
+                if not status.broker_ready:
+                    raise NotReady('The shared MQTT broker is unavailable. Ask your instructor to check Connected Labs.')
+                self._require_active(self._session(record['id']), self.clock())
         credential = self.broker.credentials(record['id'], role)
         return DigitalTwinCredentials(
             broker_url=self.broker.subscriber_url if role == 'subscriber' else self.broker.broker_url,

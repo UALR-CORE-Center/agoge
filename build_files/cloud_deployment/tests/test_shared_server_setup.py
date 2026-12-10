@@ -527,7 +527,8 @@ def test_invalid_site_allowlist_fails_before_mutations(cloud, tmp_path, extra):
     cloud[3].assert_not_called()
 
 
-def test_private_controller_deployment_and_invoker_replacement(cloud, monkeypatch):
+@pytest.mark.parametrize('with_mqtt', [False, True])
+def test_private_controller_deployment_and_invoker_replacement(cloud, monkeypatch, with_mqtt):
     _, _, gcloud, _, api = cloud
     manager = 'manager@shared-project.iam.gserviceaccount.com'
     controller = 'agoge-hub-controller@shared-project.iam.gserviceaccount.com'
@@ -552,8 +553,13 @@ def test_private_controller_deployment_and_invoker_replacement(cloud, monkeypatc
             env.update(json.loads(Path(args[args.index('--env-vars-file') + 1]).read_text()))
         return ''
     gcloud.side_effect = capture
+    mqtt_account = 'agoge-api@mqtt-site.iam.gserviceaccount.com'
+    mqtt_args = {
+        'mqtt_target': ('mqtt-broker', 'us-central1-a', '1234567890123'),
+        'mqtt_tenants': {'mqtt-site': mqtt_account},
+    } if with_mqtt else {}
     setup._deploy_controller('shared-project', '12345', 'us-central1', 'us-central1-a', [SITE],
-                             'builder@example.com', manager)
+                             'builder@example.com', manager, **mqtt_args)
     calls = [c.args for c in gcloud.call_args_list]
     run = next(c for c in calls if c[:2] == ('run', 'deploy'))
     assert run[2] == 'agoge-hub-controller'
@@ -567,18 +573,27 @@ def test_private_controller_deployment_and_invoker_replacement(cloud, monkeypatc
     assert env['AGOGE_HUB_SCHEDULER'] == scheduler
     assert env['AGOGE_WIREGUARD_INSTANCE'] == setup.INSTANCE
     grants = [c for c in calls if c[:3] == ('compute', 'instances', 'add-iam-policy-binding')]
-    assert len(grants) == 2 and all(c[3] == setup.INSTANCE for c in grants)
+    assert [c[3] for c in grants] == [setup.INSTANCE, setup.INSTANCE] + (['mqtt-broker'] if with_mqtt else [])
     assert 'serviceAccount:' + controller in grants[0] and 'serviceAccount:' + manager in grants[1]
     roles = [c[c.index('--permissions') + 1] for c in calls if c[:3] == ('iam', 'roles', 'create')]
-    assert roles == ['compute.instances.get,compute.instances.getGuestAttributes,compute.instances.setMetadata,'
-                     'compute.instances.start,compute.instances.stop', 'compute.instances.getGuestAttributes']
+    expected_roles = ['compute.instances.get,compute.instances.getGuestAttributes,compute.instances.setMetadata,'
+                      'compute.instances.start,compute.instances.stop', 'compute.instances.getGuestAttributes']
+    invokers = ['serviceAccount:' + scheduler, 'serviceAccount:' + SITE['service_account']]
+    if with_mqtt:
+        assert (env['AGOGE_MQTT_INSTANCE'], env['AGOGE_MQTT_ZONE'], env['AGOGE_MQTT_INSTANCE_ID']) == mqtt_args['mqtt_target']
+        assert json.loads(env['AGOGE_MQTT_TENANTS']) == mqtt_args['mqtt_tenants']
+        assert 'serviceAccount:' + controller in grants[2]
+        expected_roles.append('compute.instances.get,compute.instances.getGuestAttributes,compute.instances.start,compute.instances.stop')
+        invokers.append('serviceAccount:' + mqtt_account)
+    else:
+        assert 'AGOGE_MQTT_INSTANCE' not in env
+    assert roles == expected_roles
     db = next(c for c in calls if 'roles/datastore.user' in c)
     assert 'serviceAccount:' + controller in db and '/databases/agoge-shared-management' in db[-1]
     policy = services.setIamPolicy.call_args.kwargs['body']['policy']
     assert policy['etag'] == 'etag'
     assert policy['bindings'] == [
-        other, {'role': 'roles/run.invoker',
-                'members': sorted(['serviceAccount:' + scheduler, 'serviceAccount:' + SITE['service_account']])},
+        other, {'role': 'roles/run.invoker', 'members': sorted(invokers)},
     ]
     job = jobs.create.call_args.kwargs['body']
     assert job['schedule'] == '*/5 * * * *'

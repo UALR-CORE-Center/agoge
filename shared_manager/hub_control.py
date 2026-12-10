@@ -110,9 +110,9 @@ def idle_sample(previous, report, revision, links, now):
 
 
 class Registry:
-    def __init__(self, project):
+    def __init__(self, project, key='wireguard'):
         self.client = firestore.Client(project=project, database=DATABASE)
-        self.ref = self.client.collection(COLLECTION).document('wireguard')
+        self.ref = self.client.collection(COLLECTION).document(key)
 
     def change(self, callback):
         @firestore.transactional

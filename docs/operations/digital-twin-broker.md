@@ -9,7 +9,31 @@ team’s control. The Dynamic Security management identity administers accounts
 for every Agoge site on that broker. See the
 [Connected Lab architecture](connected-lab-architecture.md).
 
-An existing broker VM in the shared project can be registered in the [shared server manager](shared-server-manager.md) for maintenance checkout. Use the broker configuration below for MQTT listeners, TLS and account permissions.
+The Agoge Hub can manage the broker VM in the shared project. The private hub
+controller starts it when an enrolled site starts a digital twin session. An
+instructor can also check broker status and choose **Start MQTT broker** from
+**Teachers → Connected Labs**, even before a session exists. A raw MQTT
+connection to a stopped broker cannot power it on. Physical publishers should
+retry the connection after Agoge starts the broker.
+
+## Register the broker with the hub
+
+1. Install the [MQTT delivery observer](../../build_files/server_config/shared_mqtt/README.md)
+   on the shared VM and verify its `agoge-mqtt/status` guest report.
+2. Save a JSON object that maps each authorized child project ID to its Cloud
+   Run API service account email. Deploy the hub with `--mqtt-instance`,
+   `--mqtt-zone`, and `--mqtt-tenants FILE`. The arguments bind the controller to
+   the VM's numeric Compute ID and authorize only the listed API identities.
+3. In each enrolled site's `agoge-v1` Firestore database, set the `controller_url`
+   field on `admin-info/mqtt-hub` to the private Cloud Run controller URL printed
+   by setup. Deploy the updated site API and frontend. Use the same broker URLs
+   and credentials from the site's Digital Twin settings.
+
+The scheduler stops the VM after 30 minutes without an Agoge telemetry delivery
+to a subscriber. MQTT keepalives, publisher connections, and instructor
+monitoring do not reset the timer. The scheduler checks every five minutes
+and leaves the VM running when it lacks a fresh report. A maintenance checkout
+suspends automated power changes.
 
 ## Configure Mosquitto
 

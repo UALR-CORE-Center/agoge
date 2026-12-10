@@ -52,12 +52,20 @@ export interface DigitalTwinConnectionStatus {
     }[];
 }
 
+export interface MqttPowerStatus {
+    vm_status: "PROVISIONING" | "STAGING" | "RUNNING" | "STOPPING" | "SUSPENDING" | "SUSPENDED"
+        | "REPAIRING" | "TERMINATED" | null;
+    broker_ready: boolean;
+}
+
 const sessionPath = (sessionId: string) => `digital-twins/${encodeURIComponent(sessionId)}/`;
 
 export const digitalTwinService = {
     getConfig: () => apiService.get<{enabled: boolean}>("digital-twins/config/"),
     list: () => apiService.get<{enabled: boolean; sessions: DigitalTwinSession[]}>("digital-twins/"),
     listPhysicalLabs: () => apiService.get<DigitalTwinPhysicalLab[]>("digital-twins/physical-labs/"),
+    getBrokerStatus: () => apiService.get<{power: MqttPowerStatus | null}>("digital-twins/broker/"),
+    startBroker: () => apiService.post<MqttPowerStatus>("digital-twins/broker/start/", {}),
     create: (request: DigitalTwinRequest) => apiService.post<DigitalTwinSession>("digital-twins/", request),
     retry: (sessionId: string) => apiService.post<DigitalTwinSession>(`${sessionPath(sessionId)}retry/`, {}),
     publisher: (sessionId: string) => apiService.post<PublisherSettings>(`${sessionPath(sessionId)}publisher/`, {}),

@@ -10,7 +10,7 @@ import UnitDigitalTwin from "../Unit/UnitDigitalTwin";
 
 const {service, copy} = vi.hoisted(() => ({
     service: {list: vi.fn(), listPhysicalLabs: vi.fn(), create: vi.fn(), end: vi.fn(),
-        publisher: vi.fn(), retry: vi.fn(), monitor: vi.fn()},
+        publisher: vi.fn(), retry: vi.fn(), monitor: vi.fn(), getBrokerStatus: vi.fn(), startBroker: vi.fn()},
     copy: vi.fn(),
 }));
 vi.mock("../../../services/DigitalTwin/digital-twin.service", () => ({digitalTwinService: service}));
@@ -34,6 +34,7 @@ const renderPage = (search = "", state?: {digitalTwinName?: string; physicalLabI
 beforeEach(() => {
     service.list.mockResolvedValue({enabled: true, sessions: []});
     service.listPhysicalLabs.mockResolvedValue([physicalLab]);
+    service.getBrokerStatus.mockResolvedValue({power: null});
 });
 
 afterEach(() => {
@@ -42,6 +43,23 @@ afterEach(() => {
 });
 
 describe("instructor digital twin sessions", () => {
+    it("shows managed MQTT power and starts the server before any session exists", async () => {
+        const ready = {vm_status: "RUNNING", broker_ready: true};
+        service.getBrokerStatus.mockResolvedValueOnce({power: {vm_status: "TERMINATED", broker_ready: false}})
+            .mockResolvedValue({power: ready});
+        service.startBroker.mockResolvedValue(ready);
+        renderPage();
+
+        const server = within(await screen.findByRole("region", {name: "Shared MQTT server"}));
+        expect(server.getByRole("status").textContent).toBe("Stopped");
+        expect(service.startBroker).not.toHaveBeenCalled();
+        fireEvent.click(server.getByRole("button", {name: "Start MQTT server"}));
+        await waitFor(() => expect(server.getByRole("status").textContent).toBe("Ready"));
+        expect(service.startBroker).toHaveBeenCalledTimes(1);
+        expect(service.create).not.toHaveBeenCalled();
+        expect(server.queryByRole("button", {name: "Start MQTT server"})).toBeNull();
+    });
+
     it("starts a Digital Twin Only session for a physical lab using its fixed MQTT topic ID", async () => {
         service.create.mockResolvedValue(physicalSession);
         renderPage();
