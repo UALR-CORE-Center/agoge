@@ -7,9 +7,9 @@ Hub administrators sign in through Google Identity-Aware Proxy (IAP).
 
 | Component | Role |
 | --- | --- |
-| Shared Cloud Run manager | Shows child-site status and releases, manages shared VMs and WireGuard connections, and distributes shared catalog entries. |
+| Shared Cloud Run manager | Shows child-site status and releases, manages physical lab registrations and shared VMs, and distributes shared catalog entries. |
 | WireGuard hub VM | Relays each community through an isolated pair of WireGuard peers on a dedicated UDP port at `wg.agoge-labs.com`. |
-| Shared Cloud Run controller | Authorizes tenant service accounts, tracks active lab sessions and manages hub VM power. |
+| Shared Cloud Run controller | Authorizes tenant service accounts, serves each site's physical lab catalog, tracks active WireGuard connections and manages hub VM power. |
 | Existing MQTT VM | Runs the shared Mosquitto broker. Register its actual instance name and zone to enable maintenance checkout. See [broker setup](digital-twin-broker.md) for TLS, Dynamic Security and tenant credentials. |
 
 ## Prepare the application hub
@@ -25,7 +25,7 @@ Setup checks the metadata for both Firestore databases before creating either on
 | Firestore Native database | Purpose |
 | --- | --- |
 | `agoge-v1` | Shared tenant registry and lab catalog |
-| `agoge-shared-management` | Server maintenance checkouts, WireGuard sessions and site release summaries. |
+| `agoge-shared-management` | Server maintenance checkouts, physical lab registrations, WireGuard sessions and site release summaries. |
 
 To prepare without opening the environment list, run the following command. Add `--zone us-west1-b` to use a different region for new databases.
 
@@ -87,7 +87,7 @@ Setup grants read access to the hub catalog, verifies each child's project and p
 
 ## Deploy from central setup
 
-Choose **Deploy the shared manager and WireGuard hub** in the hub menu. Deployment includes API and database preparation. For later changes, choose **Update the manager or register an existing MQTT server**. The standalone commands remain available via `python setup.py shared-servers --help`.
+Choose **Deploy the shared manager and WireGuard hub** in the hub menu. Deployment includes API and database preparation. Use this option when upgrading an existing hub to publish MQTT topic IDs to sites, then deploy the matching tenant API and frontend. For web-only changes or maintenance registration of a broker VM, choose **Update the manager or register an existing MQTT server**. The standalone commands remain available via `python setup.py shared-servers --help`.
 
 Deployment needs a VPC and subnet in the VM region, a public managed DNS zone for the hub hostname and a shared HTTPS load balancer with a matching app host rule. The operator needs permission to build and deploy Cloud Run, configure IAP and IAM, and manage Compute Engine, Firestore, the shared HTTPS URL map and Cloud DNS. If your administrators use Google accounts outside the project's organization, configure an [external OAuth client for IAP](https://docs.cloud.google.com/run/docs/securing/identity-aware-proxy-cloud-run#configure_a_custom_oauth_client).
 
@@ -111,14 +111,17 @@ gcloud compute instances remove-iam-policy-binding OLD_MQTT --zone=OLD_ZONE --pr
 
 ## Manage physical labs from the hub
 
-A hub administrator registers the physical router once and grants access to the
-appropriate child sites. Agoge assigns the router a stable relay port and gives
-one community at a time an active connection.
+A hub administrator registers a physical lab once and grants access to the
+appropriate child sites. For a WireGuard connection, Agoge assigns the router a
+stable relay port and gives one community at a time an active connection. For
+Digital Twin, the administrator assigns the lab a fixed MQTT topic ID.
 
 ### Enable a child site
 
 The deployment operator configures the private controller once, then connects
-each child site to it.
+each child site to it. The controller supplies access to both WireGuard and
+MQTT physical lab registrations. An MQTT-only lab needs no local WireGuard
+router, cloud gateway or active relay.
 
 1. Save a JSON object mapping registered child project IDs to their Agoge
    runtime service accounts.
@@ -158,19 +161,29 @@ each child site to it.
 ### Register or edit a physical lab
 
 1. Sign in to the Agoge Hub with an authorized account and open **Physical labs**.
-2. Under **Register a physical lab**, enter the lab ID, name, router WireGuard
-   public key, and private equipment subnet. For example, use `192.168.50.0/24`
-   for a router that serves that network. Keep its private key on the router.
-3. Choose **All approved sites** or **Selected sites**, leave **Available to
+2. Under **Register a physical lab**, enter the lab ID and name. For a WireGuard
+   connection, enter the router's public key and private equipment subnet, such
+   as `192.168.50.0/24`. Keep the private key on the router. For an MQTT-only
+   physical lab, leave both WireGuard fields blank.
+3. For Digital Twin, enter an **MQTT topic ID (optional)** from `90000` through
+   `99999`. The number must be unique across the hub, including unavailable
+   labs. Before saving, choose a number that participating sites are not using
+   for an existing WireGuard gateway or digital twin session. It stays assigned
+   to the lab once saved. Instructors use it as the headset **Lab Connection ID**.
+4. Choose **All approved sites** or **Selected sites**, leave **Available to
    child sites** selected, and choose **Register lab**.
-4. Give the physical lab operator the assigned relay port and hub public key.
-   Tell the instructor the registered lab name so they can select it from their
-   site's WireGuard lab form.
+5. For WireGuard, give the physical lab operator the assigned relay port and hub
+   public key. For Digital Twin, provision the lab's publisher on the shared
+   broker and have the operator install its static configuration. Tell the
+   instructor the registered lab name so they can select it on their site.
+   See [Configure a physical lab publisher](digital-twin-broker.md#configure-a-physical-lab-publisher).
 
-For an existing registration, use **Edit lab**. Changes to active connections
-require stopping the affected community first. An instructor who cannot see
-the registration should confirm its name, availability, and their child site's
-access with the hub administrator.
+For an existing registration, use **Edit lab**. You can add an MQTT topic ID
+to an existing WireGuard lab. Changes to active WireGuard connections require
+stopping the affected community first. An instructor who cannot see the
+registration should confirm its name, availability, and their child site's
+access with the hub administrator. To close an existing viewer session, end
+it in the tenant's **Connected Labs**.
 
 ### Configure the physical router
 

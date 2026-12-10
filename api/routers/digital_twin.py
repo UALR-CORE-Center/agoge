@@ -7,6 +7,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from common.exceptions import BadRequest, Conflict, NotFound, NotReady, RateLimitExceeded, Unauthorized
 from common.models.response import AgogeResponse
+from common.services.wireguard_hub import DigitalTwinPhysicalLab
 from core.digital_twin import (
     SESSION_ID_PATTERN,
     DigitalTwinCreate,
@@ -82,6 +83,13 @@ def list_digital_twins(response: Response, env_dict: dict = Depends(get_cloud_en
         return {'sessions': service.list(requester), 'enabled': True}
 
     return _request(response, list_sessions)
+
+
+@digital_twin_router.get('/physical-labs/', response_model=AgogeResponse[list[DigitalTwinPhysicalLab]])
+def list_physical_labs(
+    response: Response, env_dict: dict = Depends(get_cloud_env), requester=Depends(teacher_required),
+):
+    return _request(response, lambda: DigitalTwins(env_dict, defer_broker=True).physical_labs())
 
 
 @digital_twin_router.post('/', status_code=201, response_model=AgogeResponse[DigitalTwinSession])

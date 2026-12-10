@@ -5,8 +5,10 @@ from common.exceptions import BadRequest
 
 
 MIN_LAB_CONNECTION_NUMBER = 10000
-MAX_LAB_CONNECTION_NUMBER = 99999
+# Reserve 90000–99999 for fixed physical-lab MQTT IDs. Existing IDs still resolve.
+MAX_LAB_CONNECTION_NUMBER = 89999
 LAB_CONNECTION_NUMBER_PATTERN = r'^[1-9][0-9]{4}$'
+PHYSICAL_LAB_MQTT_TOPIC_ID_PATTERN = r'^9[0-9]{4}$'
 
 
 class LabConnectionNumberPool:

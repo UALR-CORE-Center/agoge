@@ -191,20 +191,22 @@ def create_app():
         if not lab_tenants or request.mimetype != "application/x-www-form-urlencoded":
             abort(400)
         required = {"kit_id", "name", "physical_key", "equipment_subnet", "access", "mode"}
-        if (set(request.form) - (required | {"projects", "enabled"})
+        if (set(request.form) - (required | {"projects", "enabled", "mqtt_topic_id"})
                 or any(len(request.form.getlist(key)) != 1 for key in required)
                 or request.form["mode"] not in {"create", "edit"}
                 or request.form["access"] not in {"all", "selected"}
+                or len(request.form.getlist("mqtt_topic_id")) > 1
                 or request.form.getlist("enabled") not in ([], ["yes"])):
             abort(400)
         try:
             PhysicalLabs(project, lab_tenants, legacy_labs).save(
                 request.form["kit_id"], name=request.form["name"],
-                physical_key=request.form["physical_key"].strip(),
-                equipment_subnet=request.form["equipment_subnet"].strip(),
+                physical_key=request.form["physical_key"].strip() or None,
+                equipment_subnet=request.form["equipment_subnet"].strip() or None,
                 projects=None if request.form["access"] == "all" else request.form.getlist("projects"),
                 enabled="enabled" in request.form,
                 create_only=request.form["mode"] == "create",
+                mqtt_topic_id=request.form.get("mqtt_topic_id"),
             )
         except ValueError as error:
             return render_template("error.html", title="Lab registration could not be saved",

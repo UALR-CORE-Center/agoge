@@ -104,6 +104,37 @@ def test_connection_counts_use_sockets_and_keep_older_broker_count_unknown(broke
     assert broker.connection_counts(SESSION) == (None, 2)
 
 
+def test_physical_twin_broker_only_manages_session_viewers(broker, monkeypatch):
+    controls = []
+
+    def exchange(batch, _expected):
+        controls.extend(batch)
+        if batch[0]["command"] == "getDefaultACLAccess":
+            return [{**batch[0], "data": {"acls": DEFAULT_ACLS}}]
+        return [{**control, "data": {"client": {"connections": []}}} for control in batch]
+
+    monkeypatch.setattr(broker, "_exchange", exchange)
+    topic = "agoge/twin/physical/90042"
+    broker.provision(SESSION, topic)
+    assert [control["command"] for control in controls] == [
+        "getDefaultACLAccess", "createRole", "createClient", "createClient",
+    ]
+    assert controls[1]["acls"] == [
+        {"acltype": "subscribeLiteral", "topic": f"{topic}/#", "allow": True},
+        {"acltype": "publishClientReceive", "topic": f"{topic}/#", "allow": True},
+    ]
+    assert controls[2]["username"].endswith("-subscriber")
+    assert controls[3]["username"].endswith("-observer")
+
+    controls.clear()
+    assert broker.connection_counts(SESSION, physical_topic_id="90042") == (0, 0)
+    assert controls[0]["username"] == "agoge-physical-90042-publisher"
+    controls.clear()
+    broker.revoke(SESSION, viewers_only=True)
+    assert [control["command"] for control in controls] == ["deleteClient", "deleteClient", "deleteRole"]
+    assert all("publisher" not in str(control) for control in controls)
+
+
 def test_sample_ignores_retained_and_unrelated_messages(broker, monkeypatch):
     client = Mock()
     broker_client = Mock(return_value=client)

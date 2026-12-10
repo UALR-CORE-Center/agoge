@@ -86,13 +86,22 @@ def test_physical_lab_registration_uses_iap_and_same_origin(setup, monkeypatch):
     assert "Register a physical lab" in client.get(path, base_url=ORIGIN, headers=ASSERTION).text
     fields = {"kit_id": "remote-lab", "name": "Remote lab", "physical_key": "public-key",
               "equipment_subnet": "192.168.50.0/24", "access": "selected", "mode": "create",
-              "projects": "tenant-example", "enabled": "yes"}
+              "projects": "tenant-example", "enabled": "yes", "mqtt_topic_id": "90001"}
     assert client.post(path, base_url=ORIGIN, headers=ASSERTION, data=fields).status_code == 403
     registry.save.assert_not_called()
     assert client.post(path, base_url=ORIGIN, headers=FORM, data=fields).status_code == 303
     registry.save.assert_called_once_with("remote-lab", name="Remote lab", physical_key="public-key",
                                           equipment_subnet="192.168.50.0/24", projects=["tenant-example"],
-                                          enabled=True, create_only=True)
+                                          enabled=True, create_only=True, mqtt_topic_id="90001")
+
+    registry.list_labs.return_value = [{
+        'kit_id': 'telemetry', 'name': 'Telemetry Lab', 'enabled': True, 'mqtt_topic_id': '90001',
+        'physical_key': None, 'port': None, 'equipment_subnet': None, 'projects': None,
+    }]
+    page = client.get(path, base_url=ORIGIN, headers=ASSERTION)
+    assert '<dt>MQTT topic ID</dt><dd>90001</dd>' in page.text
+    assert 'value="90001" readonly' in page.text
+    assert 'None/UDP' not in page.text
 
 
 def test_dashboard_checks_signed_identity_for_exact_service_and_displays_two_targets(web):

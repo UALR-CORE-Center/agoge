@@ -9,6 +9,7 @@ from .hub_config import private_network, public_key
 LABS_FIELD = 'hub_labs'
 KIT_ID = re.compile(r'[a-z][a-z0-9-]{0,39}')
 PROJECT_ID = re.compile(r'[a-z][a-z0-9-]{4,28}[a-z0-9]')
+MQTT_TOPIC_ID = re.compile(r'9[0-9]{4}')
 RELAY_PORTS = range(52000, 53000)
 CATALOG_BYTES = 240 * 1024
 
@@ -39,7 +40,7 @@ def authorized_sites(state, tenants, legacy_sites=()):
     labs = state.get(LABS_FIELD, {})
     sites = [site for site in legacy_sites if site['kit_id'] not in labs]
     for lab in labs.values():
-        if not lab['enabled']:
+        if not lab['enabled'] or not lab.get('physical_key'):
             continue
         projects = tenants if lab['projects'] is None else lab['projects']
         for project in projects:
@@ -67,14 +68,21 @@ class PhysicalLabs:
         return sorted(self.registry.snapshot().get(LABS_FIELD, {}).values(),
                       key=lambda lab: (lab['name'].casefold(), lab['kit_id']))
 
-    def save(self, kit_id, *, name, physical_key, equipment_subnet, projects, enabled=True, create_only=False):
+    def save(self, kit_id, *, name, physical_key=None, equipment_subnet=None, projects, enabled=True,
+             create_only=False, mqtt_topic_id=None):
         if not isinstance(kit_id, str) or not KIT_ID.fullmatch(kit_id):
             raise ValueError('Use a lab ID of up to 40 lowercase letters, numbers and hyphens, starting with a letter.')
         name = name.strip() if isinstance(name, str) else ''
         if not name or len(name) > 80 or not name.isprintable() or type(enabled) is not bool:
             raise ValueError('Use a printable lab name of up to 80 characters and a valid enabled setting.')
-        key = public_key(physical_key)
-        subnet = str(private_network(equipment_subnet))
+        if mqtt_topic_id is not None and (
+            not isinstance(mqtt_topic_id, str) or (mqtt_topic_id and not MQTT_TOPIC_ID.fullmatch(mqtt_topic_id))
+        ):
+            raise ValueError('Enter a five-digit MQTT topic ID from 90000 to 99999.')
+        if bool(physical_key) != bool(equipment_subnet):
+            raise ValueError('Enter both the WireGuard public key and equipment subnet, or leave both blank.')
+        key = public_key(physical_key) if physical_key else None
+        subnet = str(private_network(equipment_subnet)) if equipment_subnet else None
         if not self.tenants:
             raise ValueError('Configure at least one child project on the private WireGuard controller first.')
         if projects is not None and (
@@ -91,15 +99,23 @@ class PhysicalLabs:
             current = labs.get(kit_id)
             if current and create_only:
                 raise LabConflict('This lab ID is already registered. Use Edit lab to change it.')
+            current_topic_id = current.get('mqtt_topic_id') if current else None
+            topic_id = current_topic_id if mqtt_topic_id is None else mqtt_topic_id
+            if current_topic_id and topic_id != current_topic_id:
+                raise LabConflict('The MQTT topic ID is fixed after it is assigned to a physical lab.')
+            if not key and not topic_id:
+                raise ValueError('Configure WireGuard or enter an MQTT topic ID for this physical lab.')
             older = [site for site in self.legacy_sites if site['kit_id'] == kit_id]
             unadopted = [site for site in self.legacy_sites if site['kit_id'] != kit_id and site['kit_id'] not in labs]
             other_labs = [lab for lab in labs.values() if lab['kit_id'] != kit_id]
+            if topic_id and any(lab.get('mqtt_topic_id') == topic_id for lab in other_labs):
+                raise LabConflict('That MQTT topic ID is already assigned to another physical lab.')
             links = state.get('hub_links', {}).values()
-            if (key == state.get('hub_public_key')
-                    or any(row['cloud_key'] == key for row in links)
-                    or any(row['physical_key'] == key for row in (*other_labs, *unadopted))):
+            if key and (key == state.get('hub_public_key')
+                        or any(row['cloud_key'] == key for row in links)
+                        or any(row['physical_key'] == key for row in (*other_labs, *unadopted))):
                 raise LabConflict('That public key is already in use by the hub, a lab, or a gateway.')
-            if current:
+            if current and current['port'] is not None:
                 port = current['port']
             elif older:
                 port = older[0]['port']
@@ -108,15 +124,19 @@ class PhysicalLabs:
                     raise LabConflict('Use the legacy lab’s existing public key and subnet to adopt its registration.')
                 if any(row['port'] == port for row in (*other_labs, *unadopted)):
                     raise LabConflict('The legacy port is shared with another registration. Resolve its alias before adopting it.')
-            else:
+            elif key:
                 reserved = {row['port'] for row in (*labs.values(), *self.legacy_sites, *links)}
                 port = next((candidate for candidate in RELAY_PORTS if candidate not in reserved), None)
                 if port is None:
                     raise LabConflict('No WireGuard relay ports are available.')
+            else:
+                port = None
             result = {
                 'kit_id': kit_id, 'name': name, 'port': port, 'physical_key': key,
                 'equipment_subnet': subnet, 'projects': selected, 'enabled': enabled,
             }
+            if topic_id:
+                result['mqtt_topic_id'] = topic_id
             if result == current:
                 return None
             for row in links:

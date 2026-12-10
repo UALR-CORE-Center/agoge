@@ -23,8 +23,8 @@ Lab usernames and passwords are temporary exercise credentials. Do not reuse you
 ## Join a digital twin on a headset
 
 1. Open the headset's browser and go to the join link your instructor shared. Each Agoge site has its own link ending in `/digital-twins/join/`.
-2. Enter the five-digit **Lab Connection ID** and join. You can join without an Agoge account or email address.
-3. Keep the page open to receive live telemetry. If the code is unavailable, confirm the site and current code with your instructor.
+2. Enter the five-digit **Lab Connection ID** your instructor shared and join. For a registered physical lab, this is the lab's MQTT topic ID and stays the same across sessions. You can join without an Agoge account or email address.
+3. Keep the page open to receive live telemetry. If the code is unavailable, confirm with your instructor that the session is active and you are using the right site link and ID.
 
 ## Claim your Lab
 

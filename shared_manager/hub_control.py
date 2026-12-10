@@ -141,6 +141,18 @@ class Hub:
         site = sites.get((row['project'], row['kit_id']))
         return site and all(row[k] == v for k, v in site.items())
 
+    def list_digital_twin_labs(self, email, project):
+        if not email or email != self.tenants.get(project):
+            raise PermissionError()
+        labs = self.registry.snapshot().get(LABS_FIELD, {}).values()
+        records = [
+            {'id': lab['kit_id'], 'name': lab['name'], 'mqtt_topic_id': lab['mqtt_topic_id']}
+            for lab in labs
+            if lab['enabled'] and lab.get('mqtt_topic_id')
+            and (lab['projects'] is None or project in lab['projects'])
+        ]
+        return sorted(records, key=lambda lab: (lab['name'].casefold(), lab['id']))
+
     def list_labs(self, email, project):
         if not email or email != self.tenants.get(project):
             raise PermissionError()

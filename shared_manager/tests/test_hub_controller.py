@@ -383,6 +383,31 @@ def test_central_acquisition_uses_live_catalog_and_pinned_hub_key(env):
     assert api.writes == 0
 
 
+def test_digital_twin_catalog_is_tenant_scoped_and_independent_of_wireguard(monkeypatch, env):
+    _, state, api, _, hub = env
+    hub.tenants = {site(i)['project']: site(i)['service_account'] for i in (1, 2)}
+    assert hub.hub_public_key is None
+    mqtt_only = {
+        'kit_id': 'water', 'name': 'Water system', 'mqtt_topic_id': '90001',
+        'enabled': True, 'projects': ['tenant-1'], 'physical_key': None,
+    }
+    state['hub_labs'] = {
+        'water': mqtt_only,
+        'disabled': dict(mqtt_only, kit_id='disabled', enabled=False, mqtt_topic_id='90002'),
+        'wireguard': dict(mqtt_only, kit_id='wireguard', mqtt_topic_id=None, physical_key=key(1)),
+    }
+    monkeypatch.setattr(controller, 'controller', lambda: hub)
+    monkeypatch.setattr(controller, 'identity', lambda: site(1)['service_account'])
+    client = controller.app.test_client()
+    assert client.post('/digital-twin-labs', json={'project': 'tenant-2'}).status_code == 403
+    assert client.post('/digital-twin-labs', json={'project': 'tenant-1', 'kit_id': 'water'}).status_code == 400
+    assert client.post('/digital-twin-labs', json={'project': 'tenant-1'}).get_json() == {
+        'ok': True, 'labs': [{'id': 'water', 'name': 'Water system', 'mqtt_topic_id': '90001'}],
+    }
+    assert hub.list_digital_twin_labs(site(2)['service_account'], 'tenant-2') == []
+    assert api.writes == 0 and not api.power
+
+
 def test_guest_status_invalid_or_expired_is_unavailable(env, monkeypatch):
     invoke, _, api, _, hub = env
     invoke('acquire')

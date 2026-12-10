@@ -98,6 +98,37 @@ def test_catalog_authenticates_and_accepts_only_verified_registration_data(tenan
     assert hub.list_labs(URL) == []
 
 
+def test_digital_twin_catalog_uses_configured_hub_and_validates_topic_ids(tenant):
+    hub, settings, token, post = tenant
+    record = {'id': 'assembly-line', 'name': 'Assembly line', 'mqtt_topic_id': '90001'}
+    post.return_value = Mock(status_code=200, json=lambda: {'ok': True, 'labs': [record]})
+    assert hub.list_digital_twin_labs()[0].model_dump() == record
+    settings.assert_called_once_with('tenant-a')
+    token.assert_called_once()
+    assert token.call_args.args[1] == URL
+    assert post.call_args.args == (URL + '/digital-twin-labs',)
+    assert post.call_args.kwargs['json'] == {'project': 'tenant-a'}
+    assert not post.call_args.kwargs['allow_redirects']
+
+    post.return_value = Mock(status_code=200, json=lambda: {'ok': True, 'labs': [
+        record, dict(record, id='another-lab'),
+    ]})
+    with pytest.raises(NotReady, match='Digital Twin catalog is unavailable'):
+        hub.list_digital_twin_labs()
+    post.return_value = Mock(status_code=200, json=lambda: {'ok': True, 'labs': [
+        dict(record, mqtt_topic_id='80001'),
+    ]})
+    with pytest.raises(NotReady, match='Digital Twin catalog is unavailable'):
+        hub.list_digital_twin_labs()
+
+    post.return_value = Mock(status_code=404)
+    assert hub.list_digital_twin_labs() == []
+    post.reset_mock()
+    settings.return_value.get.return_value.to_dict.return_value = {}
+    assert hub.list_digital_twin_labs() == []
+    post.assert_not_called()
+
+
 @pytest.mark.parametrize('status', [200, 302, 403, 409, 500])
 def test_failed_refresh_does_not_follow_redirects_or_echo_response(tenant, status):
     hub, _, _, post = tenant

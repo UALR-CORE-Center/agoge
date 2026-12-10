@@ -15,7 +15,11 @@ except ModuleNotFoundError:  # Keep model/service unit tests hermetic.
 from common.constants.database import DATABASE_NAME, DatabaseTypes, DbCollections, DbOperators
 from common.exceptions import BadRequest, NotFound
 from common.models.wireguard import WireGuardEndpointModel, WireGuardEndpointRecordModel
-from common.services.lab_connection_number import LabConnectionNumberPool
+from common.services.lab_connection_number import (
+    MAX_LAB_CONNECTION_NUMBER,
+    MIN_LAB_CONNECTION_NUMBER,
+    LabConnectionNumberPool,
+)
 from common.utilities.gcp.cloud_logger import Logger, LoggerNames
 from common.utilities.timestamps import Timestamps
 
@@ -47,8 +51,8 @@ class WireGuardEndpointRegistry:
         log_name: LoggerNames = LoggerNames.API,
         peer_id_factory: Optional[Callable[[], str]] = None,
         timestamp_factory: Optional[Callable[[], float]] = None,
-        number_min: int = 10000,
-        number_max: int = 99999,
+        number_min: int = MIN_LAB_CONNECTION_NUMBER,
+        number_max: int = MAX_LAB_CONNECTION_NUMBER,
     ) -> None:
         self.env_dict = env_dict
         if db is None:

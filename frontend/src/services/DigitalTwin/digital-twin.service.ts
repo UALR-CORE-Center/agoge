@@ -5,6 +5,8 @@ export interface DigitalTwinSession {
     name: string;
     connection_id: string;
     unit_id: string | null;
+    physical_lab_id?: string | null;
+    physical_lab_name?: string | null;
     status: "active" | "provisioning" | "ending";
     viewer_emails: string[];
     broker_url: string;
@@ -12,9 +14,16 @@ export interface DigitalTwinSession {
     expires_at: string;
 }
 
+export interface DigitalTwinPhysicalLab {
+    id: string;
+    name: string;
+    mqtt_topic_id: string;
+}
+
 export interface DigitalTwinRequest {
     name: string;
     duration_hours: number;
+    physical_lab_id: string;
     unit_id?: string;
     request_id: string;
 }
@@ -48,6 +57,7 @@ const sessionPath = (sessionId: string) => `digital-twins/${encodeURIComponent(s
 export const digitalTwinService = {
     getConfig: () => apiService.get<{enabled: boolean}>("digital-twins/config/"),
     list: () => apiService.get<{enabled: boolean; sessions: DigitalTwinSession[]}>("digital-twins/"),
+    listPhysicalLabs: () => apiService.get<DigitalTwinPhysicalLab[]>("digital-twins/physical-labs/"),
     create: (request: DigitalTwinRequest) => apiService.post<DigitalTwinSession>("digital-twins/", request),
     retry: (sessionId: string) => apiService.post<DigitalTwinSession>(`${sessionPath(sessionId)}retry/`, {}),
     publisher: (sessionId: string) => apiService.post<PublisherSettings>(`${sessionPath(sessionId)}publisher/`, {}),

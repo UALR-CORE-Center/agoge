@@ -54,7 +54,7 @@ def identity():
 
 @app.post('/<action>')
 def handle(action):
-    if action not in ('acquire', 'release', 'refresh', 'reconcile', 'labs', 'route-status'):
+    if action not in ('acquire', 'release', 'refresh', 'reconcile', 'labs', 'digital-twin-labs', 'route-status'):
         return {}, 404
     try:
         email = identity()
@@ -67,10 +67,11 @@ def handle(action):
             if not isinstance(data, dict):
                 return {}, 400
         hub = controller()
-        if action == 'labs':
+        if action in ('labs', 'digital-twin-labs'):
             if set(data) != {'project'} or not isinstance(data['project'], str):
                 return {}, 400
-            return {'ok': True, 'labs': hub.list_labs(email, data['project'])}
+            list_labs = hub.list_labs if action == 'labs' else hub.list_digital_twin_labs
+            return {'ok': True, 'labs': list_labs(email, data['project'])}
         if action == 'route-status':
             if set(data) != {'project', 'kit_id', 'unit_id', 'session'}:
                 return {}, 400

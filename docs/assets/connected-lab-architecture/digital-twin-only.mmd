@@ -4,12 +4,12 @@ sequenceDiagram
     participant P as Lab publisher
     participant M as Shared MQTT broker
     participant H as VR headsets
-    I->>A: Start digital twin session
-    A->>M: Provision session access
-    I-->>P: Share publisher settings
-    I-->>H: Share headset link and five-digit code
-    H->>A: Join with session code
+    P->>M: Publish to fixed lab topic
+    I->>A: Select physical lab and start session
+    A->>M: Provision viewer access
+    I-->>H: Share site link and lab topic ID
+    H->>A: Join with lab topic ID
     A-->>H: Return subscriber credentials
-    H->>M: Subscribe to session topic
-    P->>M: Publish telemetry over TLS
+    H->>M: Subscribe to fixed lab topic
+    P->>M: Publish live telemetry over TLS
     M-->>H: Deliver telemetry
